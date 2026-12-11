@@ -64,6 +64,8 @@ Total: about **22–26 weeks** for one developer. Phases 7 and 8 could overlap w
 - Blocked: Atlas and real Google OAuth, until `.env.local` is provided.
 
 ### Phase 3: Canvas rendering engine (2.5–3 wk)
+> **Revised plan (approved 2026-12-12):** see [PHASE_3_IMPLEMENTATION_PLAN](PHASE_3_IMPLEMENTATION_PLAN.md). Recommended Option A moves pressure input, 4 brushes + eraser, basic layers and the eyedropper into Phase 3. Its estimate is about 4–5 weeks.
+
 **Scope:**
 - The `packages/engine` skeleton, a WebGL2 context, the tile cache and the compositor.
 - Camera (wheel/pinch zoom, pan, rotate, fit, reset), HiDPI, grid overlay, background.

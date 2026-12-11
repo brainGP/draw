@@ -91,17 +91,21 @@ docs/                     Planning documents (architecture, security, roadmap, â
 
 ## Planning documents
 
-| #   | Document                                                               | Contents                                                            |
-| --- | ---------------------------------------------------------------------- | ------------------------------------------------------------------- |
-| 1   | [PROJECT_OVERVIEW](docs/PROJECT_OVERVIEW.md)                           | Vision, scope, requirement traceability, status                     |
-| 2   | [SYSTEM_ARCHITECTURE](docs/SYSTEM_ARCHITECTURE.md)                     | Diagrams, monorepo layout, routes, components, error/fetch strategy |
-| 3   | [DATABASE_DESIGN](docs/DATABASE_DESIGN.md)                             | Mongoose schemas, indexes, GridFS, compression, backups             |
-| 4   | [DRAWING_ENGINE_DESIGN](docs/DRAWING_ENGINE_DESIGN.md)                 | Input pipeline, brushes, pressure, WebGL2 renderer, tools           |
-| 5   | [REALTIME_COLLABORATION_DESIGN](docs/REALTIME_COLLABORATION_DESIGN.md) | Yjs/Hocuspocus, event flows, conflicts, undo, reconnect             |
-| 6   | [UI_UX_DESIGN](docs/UI_UX_DESIGN.md)                                   | Design language, desktop/tablet/mobile layouts, a11y                |
-| 7   | [SECURITY_PLAN](docs/SECURITY_PLAN.md)                                 | Threat model, authz matrix, sessions, sharing links                 |
-| 8   | [IMPLEMENTATION_ROADMAP](docs/IMPLEMENTATION_ROADMAP.md)               | 10 phases, exit criteria, testing, risks                            |
-| 9   | [TECHNICAL_DECISIONS](docs/TECHNICAL_DECISIONS.md)                     | ADRs comparing alternatives                                         |
+| #   | Document                                                               | Contents                                                             |
+| --- | ---------------------------------------------------------------------- | -------------------------------------------------------------------- |
+| 1   | [PROJECT_OVERVIEW](docs/PROJECT_OVERVIEW.md)                           | Vision, scope, requirement traceability, status                      |
+| 2   | [SYSTEM_ARCHITECTURE](docs/SYSTEM_ARCHITECTURE.md)                     | Diagrams, monorepo layout, routes, components, error/fetch strategy  |
+| 3   | [DATABASE_DESIGN](docs/DATABASE_DESIGN.md)                             | Mongoose schemas, indexes, GridFS, compression, backups              |
+| 4   | [DRAWING_ENGINE_DESIGN](docs/DRAWING_ENGINE_DESIGN.md)                 | Input pipeline, brushes, pressure, WebGL2 renderer, tools            |
+| 5   | [REALTIME_COLLABORATION_DESIGN](docs/REALTIME_COLLABORATION_DESIGN.md) | Yjs/Hocuspocus, event flows, conflicts, undo, reconnect              |
+| 6   | [UI_UX_DESIGN](docs/UI_UX_DESIGN.md)                                   | Design language, desktop/tablet/mobile layouts, a11y                 |
+| 7   | [SECURITY_PLAN](docs/SECURITY_PLAN.md)                                 | Threat model, authz matrix, sessions, sharing links                  |
+| 8   | [IMPLEMENTATION_ROADMAP](docs/IMPLEMENTATION_ROADMAP.md)               | 10 phases, exit criteria, testing, risks                             |
+| 9   | [TECHNICAL_DECISIONS](docs/TECHNICAL_DECISIONS.md)                     | ADRs comparing alternatives                                          |
+| 10  | [DRAWING_DOCUMENT_FORMAT](docs/DRAWING_DOCUMENT_FORMAT.md)             | Yjs document schema, op records, binary stroke codec, versioning     |
+| 11  | [RENDERING_PERFORMANCE](docs/RENDERING_PERFORMANCE.md)                 | Performance targets, memory budgets, measurement, recovery           |
+| 12  | [DRAWING_WORKSPACE_UX](docs/DRAWING_WORKSPACE_UX.md)                   | Desktop, tablet and phone workspace layouts                          |
+| 13  | [PHASE_3_IMPLEMENTATION_PLAN](docs/PHASE_3_IMPLEMENTATION_PLAN.md)     | Phase 2 review findings, Phase 3 scope, milestones, tests (approved) |
 
 ### Phase 1 deviations from the plan
 
