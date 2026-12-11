@@ -87,15 +87,16 @@ async function withTxn<T>(fn: (session: ClientSession) => Promise<T>): Promise<T
 async function loadForAction(
   userId: string,
   projectId: string,
-  action: ProjectAction,
+  action: ProjectAction | readonly ProjectAction[],
   { allowDeleted = false } = {},
 ): Promise<{ project: LeanProject; role: NonNullable<ReturnType<typeof roleFor>> }> {
+  const actions: readonly ProjectAction[] = typeof action === "string" ? [action] : action;
   await connectDB();
   const project = await Project.findById(oid(projectId)).lean<LeanProject>();
   const role = project ? roleFor(project, userId) : null;
   if (!project || !role) throw ApiError.notFound("Project not found");
   if (project.deletedAt && !allowDeleted) throw ApiError.notFound("Project not found");
-  if (!can(role, action, project)) {
+  if (!actions.every((a) => can(role, a, project))) {
     // Viewers can see the project exists, so a 403 is not an information leak here.
     throw ApiError.forbidden("You don't have permission to do that");
   }
@@ -385,10 +386,9 @@ export async function updateProject(
   raw: unknown,
 ): Promise<ProjectDTO> {
   const input = UpdateProjectInput.parse(raw);
-  const resizing = input.canvasWidth !== undefined;
-  const onlyName = Object.keys(input).every((k) => k === "name");
-  const action: ProjectAction = resizing ? "resize" : onlyName ? "rename" : "edit";
-  const { project } = await loadForAction(userId, projectId, action);
+  // Every field present must be allowed, so a mixed request can't borrow a weaker field's
+  // permission (F17: background is owner-only, like resize).
+  const { project } = await loadForAction(userId, projectId, updateActions(input));
   const touchesCanvas = CANVAS_FIELDS.some((k) => input[k] !== undefined);
   if (touchesCanvas && project.drawingStartedAt) throw canvasLocked();
 
@@ -411,6 +411,18 @@ export async function updateProject(
     throw ApiError.notFound("Project not found");
   }
   return (await toDTOs([updated], userId))[0];
+}
+
+/** The actions an update needs: one per kind of field present (docs/SECURITY_PLAN.md §7.2). */
+function updateActions(input: Record<string, unknown>): ProjectAction[] {
+  const has = (...keys: string[]) => keys.some((k) => input[k] !== undefined);
+  const actions = new Set<ProjectAction>();
+  if (has("name")) actions.add("rename");
+  if (has("description")) actions.add("edit");
+  if (has("backgroundColor", "backgroundTransparent")) actions.add("changeBackground");
+  if (has("canvasWidth", "canvasHeight")) actions.add("resize");
+  if (actions.size === 0) actions.add("edit");
+  return [...actions];
 }
 
 /** Fields that describe the canvas itself; frozen once drawing has started (F8). */

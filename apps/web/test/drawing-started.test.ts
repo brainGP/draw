@@ -251,7 +251,7 @@ describe("F8: canvas settings are frozen once drawing has started", () => {
     expect((await stored(p.id)).canvasWidth).toBe(640);
   });
 
-  it("7. after drawing starts, background color or transparency changes are 409 too (owner and editor)", async () => {
+  it("7. after drawing starts, background color or transparency changes are 409 too (editor still 403, F17)", async () => {
     as("Ada");
     const p = await create();
     await share(p.id, users.Bob, "editor");
@@ -261,10 +261,13 @@ describe("F8: canvas settings are frozen once drawing has started", () => {
       { backgroundTransparent: true },
       { name: "x", backgroundColor: "#ffffff" },
     ]) {
-      for (const who of ["Ada", "Bob"]) {
+      for (const [who, status] of [
+        ["Ada", 409],
+        ["Bob", 403],
+      ] as const) {
         as(who);
         const res = await patch(p.id, body);
-        expect(res.status, `${who} ${JSON.stringify(body)}`).toBe(409);
+        expect(res.status, `${who} ${JSON.stringify(body)}`).toBe(status);
       }
     }
     expect((await stored(p.id)).backgroundColor).toBe("#ffffff");
@@ -382,5 +385,132 @@ describe("F8: duplicates and existing behavior", () => {
     // Retry succeeds; later retries return the same value.
     const first = (await (await markStarted(p.id)).json()).drawingStartedAt;
     expect((await (await markStarted(p.id)).json()).drawingStartedAt).toBe(first);
+  });
+});
+
+describe("F17: canvas background is owner-only", () => {
+  beforeEach(async () => {
+    await user("Ada");
+    await user("Bob");
+    await user("Vic");
+  });
+
+  async function shared() {
+    as("Ada");
+    const p = await create();
+    await share(p.id, users.Bob, "editor");
+    await share(p.id, users.Vic, "viewer");
+    return p;
+  }
+
+  it("1. the owner can change the background before drawing starts", async () => {
+    const p = await shared();
+    as("Ada");
+    const res = await patch(p.id, { backgroundColor: "#102030", backgroundTransparent: true });
+    expect(res.status).toBe(200);
+    expect((await res.json()).project).toMatchObject({
+      backgroundColor: "#102030",
+      backgroundTransparent: true,
+    });
+  });
+
+  it("2. an editor cannot change the background before drawing starts", async () => {
+    const p = await shared();
+    as("Bob");
+    for (const body of [{ backgroundColor: "#000000" }, { backgroundTransparent: true }]) {
+      const res = await patch(p.id, body);
+      expect(res.status, JSON.stringify(body)).toBe(403);
+      expect((await res.json()).error).toMatchObject({
+        code: "FORBIDDEN",
+        message: "You don't have permission to do that",
+      });
+    }
+    const s = await stored(p.id);
+    expect(s.backgroundColor).toBe("#ffffff");
+  });
+
+  it("3. a viewer cannot change the background", async () => {
+    const p = await shared();
+    as("Vic");
+    expect((await patch(p.id, { backgroundColor: "#000000" })).status).toBe(403);
+    expect((await patch(p.id, { backgroundTransparent: true })).status).toBe(403);
+    expect((await stored(p.id)).backgroundColor).toBe("#ffffff");
+  });
+
+  it("4. nobody can change the background after drawing starts", async () => {
+    const p = await shared();
+    as("Ada");
+    expect((await markStarted(p.id)).status).toBe(200);
+    for (const [who, status] of [
+      ["Ada", 409],
+      ["Bob", 403],
+      ["Vic", 403],
+    ] as const) {
+      as(who);
+      expect((await patch(p.id, { backgroundColor: "#000000" })).status, who).toBe(status);
+    }
+    expect((await stored(p.id)).backgroundColor).toBe("#ffffff");
+  });
+
+  it("5. an editor can still rename, edit the description and mark drawing started", async () => {
+    const p = await shared();
+    as("Bob");
+    const res = await patch(p.id, { name: "Bob's title", description: "notes" });
+    expect(res.status).toBe(200);
+    expect((await res.json()).project).toMatchObject({ name: "Bob's title", description: "notes" });
+    expect((await markStarted(p.id)).status).toBe(200);
+    expect((await patch(p.id, { description: "after start" })).status).toBe(200);
+  });
+
+  it("6. the owner can still rename after drawing starts", async () => {
+    const p = await shared();
+    as("Ada");
+    await markStarted(p.id);
+    const res = await patch(p.id, { name: "Final name" });
+    expect(res.status).toBe(200);
+    expect((await res.json()).project.name).toBe("Final name");
+  });
+
+  it("7. mixed requests can't bypass the check, and nothing in them is written", async () => {
+    const p = await shared();
+    as("Bob");
+    for (const body of [
+      { name: "sneaky", backgroundColor: "#000000" },
+      { description: "sneaky", backgroundTransparent: true },
+      { name: "sneaky", description: "sneaky", backgroundColor: "#000000" },
+      { name: "sneaky", canvasWidth: 100, canvasHeight: 100 },
+    ]) {
+      const res = await patch(p.id, body);
+      expect(res.status, JSON.stringify(body)).toBe(403);
+    }
+    as("Vic");
+    expect((await patch(p.id, { name: "sneaky", backgroundColor: "#000000" })).status).toBe(403);
+    const s = await Project.findById(p.id).lean<{ name: string; description: string }>();
+    expect(s?.name).toBe("Canvas");
+    expect(s?.description ?? "").toBe("");
+    expect((await stored(p.id)).backgroundColor).toBe("#ffffff");
+    expect((await stored(p.id)).canvasWidth).toBe(640);
+  });
+
+  it("8. a first save landing between the check and the write still blocks the owner's background change (atomic)", async () => {
+    const p = await shared();
+    as("Ada");
+    const original = Project.findById.bind(Project);
+    const spy = vi.spyOn(Project, "findById").mockImplementationOnce(((id: unknown) => ({
+      lean: async () => {
+        const snapshot = await original(id as string).lean();
+        await Project.collection.updateOne(
+          { _id: new Types.ObjectId(p.id) },
+          { $set: { drawingStartedAt: new Date() } },
+        );
+        return snapshot;
+      },
+    })) as never);
+    const res = await patch(p.id, { name: "renamed too", backgroundColor: "#000000" });
+    spy.mockRestore();
+    expect(res.status).toBe(409);
+    expect((await res.json()).error.code).toBe("CANVAS_LOCKED");
+    const s = await Project.findById(p.id).lean<{ name: string; backgroundColor: string }>();
+    expect(s).toMatchObject({ name: "Canvas", backgroundColor: "#ffffff" });
   });
 });

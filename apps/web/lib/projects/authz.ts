@@ -3,9 +3,10 @@ import type { ProjectRole } from "./schemas";
 /** Actions on a project (docs/SECURITY_PLAN.md §7.2). */
 export type ProjectAction =
   | "view"
-  | "edit" // draw, change layers, background (Phase 3+)
+  | "edit" // draw, change layers, description
   | "rename"
   | "resize"
+  | "changeBackground"
   | "delete"
   | "restore"
   | "duplicate"
@@ -16,6 +17,7 @@ const MATRIX: Record<ProjectAction, readonly ProjectRole[]> = {
   edit: ["owner", "editor"],
   rename: ["owner", "editor"],
   resize: ["owner"],
+  changeBackground: ["owner"], // F17
   delete: ["owner"],
   restore: ["owner"],
   duplicate: ["owner", "editor", "viewer"],

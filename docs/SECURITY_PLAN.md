@@ -18,7 +18,7 @@ Attacker profiles: an anonymous internet user, an authenticated user without acc
 | Open canvas / receive updates | ✅ | ✅ | ✅ (read-only) | ❌ 404 |
 | Draw / edit layers / upload patch | ✅ | ✅ | ❌ | ❌ |
 | Rename project | ✅ | ✅ | ❌ | ❌ |
-| Resize canvas, change background | ✅ | ❌ | ❌ | ❌ |
+| Resize canvas, change background (F17; before drawing starts only, F8) | ✅ | ❌ | ❌ | ❌ |
 | Mark "drawing started" (F8; metadata only) | ✅ | ✅ | ❌ | ❌ |
 | Create/revoke invite links, change roles, remove members | ✅ | ❌ | ❌ | ❌ |
 | Delete project / restore version | ✅ | ❌ | ❌ | ❌ |
@@ -28,6 +28,7 @@ Attacker profiles: an anonymous internet user, an authenticated user without acc
 
 - **One authorization function**, `can(user, project, action)` in `packages/shared/authz.ts`, is used by the API **and** the realtime server.
 - Non-members get **404, not 403**, so project existence isn't revealed.
+- **Project updates check every field** (F17). `PATCH /api/projects/[id]` needs the action for each field present: `rename` for name, `edit` for description, `changeBackground` for background colour or transparency, `resize` for size. A request mixing an allowed field with a forbidden one is refused whole (403), so a rename can't carry a background change. After drawing has started (F8), size and background are refused for everyone (409 `CANVAS_LOCKED`). That check is part of the atomic write, so it holds against a simultaneous first save.
 - The realtime server sets `connection.readOnly = true` for viewers, and Hocuspocus drops document updates from read-only connections. Awareness from viewers is allowed (cursors) but size-capped.
 
 ## 7.3 Authentication & sessions

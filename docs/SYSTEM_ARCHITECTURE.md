@@ -90,7 +90,7 @@ drawtogether/
 | `GET /api/projects/quota` ✅ | user | `{ used, limit }` |
 | `POST /api/projects` ✅ | user | Create (201). Enforces the 100 cap; returns 409 `PROJECT_LIMIT_REACHED` when full. |
 | `GET /api/projects/[id]` ✅ | member | Read |
-| `PATCH /api/projects/[id]` ✅ | owner/editor | Name, description, background, dimensions. Resize is owner only. Size and background return 409 `CANVAS_LOCKED` once drawing has started (F8). |
+| `PATCH /api/projects/[id]` ✅ | owner/editor | Name, description, background, dimensions. Resize and background are owner only (F17); every field in a request must be allowed, otherwise 403 and nothing is written. Size and background return 409 `CANVAS_LOCKED` once drawing has started (F8). Permission is checked first, so an editor gets 403, not 409. |
 | `POST /api/projects/[id]/rename` ✅ | owner/editor | Rename |
 | `DELETE /api/projects/[id]` ✅ | owner | Soft delete (204). `?permanent=true` purges, only from the trash. |
 | `POST /api/projects/[id]/restore` ✅ | owner | Restore from the trash (needs a free slot) |

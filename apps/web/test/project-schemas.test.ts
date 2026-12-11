@@ -91,6 +91,7 @@ describe("authorization matrix", () => {
     ["rename", [true, true, false, false]],
     ["edit", [true, true, false, false]],
     ["resize", [true, false, false, false]],
+    ["changeBackground", [true, false, false, false]],
     ["delete", [true, false, false, false]],
     ["restore", [true, false, false, false]],
     ["duplicate", [true, true, true, false]],

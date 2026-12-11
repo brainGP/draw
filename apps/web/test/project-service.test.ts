@@ -233,7 +233,9 @@ describe("update and rename", () => {
     await expectApiError(updateProject(ed, p.id, { canvasWidth: 800, canvasHeight: 600 }), 403);
     const resized = await updateProject(ada, p.id, { canvasWidth: 800, canvasHeight: 600 });
     expect([resized.canvasWidth, resized.canvasHeight]).toEqual([800, 600]);
-    const bg = await updateProject(ed, p.id, { backgroundTransparent: true });
+    // F17: background is owner-only, like resize.
+    await expectApiError(updateProject(ed, p.id, { backgroundTransparent: true }), 403);
+    const bg = await updateProject(ada, p.id, { backgroundTransparent: true });
     expect(bg.backgroundTransparent).toBe(true);
     await expect(updateProject(ada, p.id, { ownerId: ed })).rejects.toThrow();
     expect((await Project.findById(p.id).lean())?.ownerId.toString()).toBe(ada);
