@@ -19,6 +19,7 @@
 import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { createServer } from "node:net";
+import { fileURLToPath } from "node:url";
 import { MongoMemoryServer } from "mongodb-memory-server";
 import mongoose from "mongoose";
 
@@ -51,7 +52,10 @@ const env = {
   AUTH_GOOGLE_SECRET: "smoke-test-placeholder",
 };
 
+// Run `next start` in apps/web no matter where this script is invoked from.
+const appDir = fileURLToPath(new URL("..", import.meta.url));
 const server = spawn("npx", ["next", "start", "-p", String(port)], {
+  cwd: appDir,
   env,
   stdio: ["ignore", "pipe", "pipe"],
 });
@@ -257,6 +261,119 @@ try {
       html.includes("/login?callbackUrl=") ||
         (lobby.headers.get("location") ?? "").includes("/login"),
     );
+  }
+
+  // 6b. UI server actions on /settings, submitted exactly as the rendered HTML form does
+  //     (progressive-enhancement POST with the $ACTION_ID field; same code path as the button).
+  {
+    const sessions = db.collection("sessions");
+    const newSession = async (uid) => {
+      const t = randomBytes(32).toString("hex");
+      await sessions.insertOne({
+        sessionToken: t,
+        userId: uid,
+        expires: new Date(Date.now() + 30 * 86400e3),
+      });
+      return `authjs.session-token=${t}`;
+    };
+    const { insertedId: bobId } = await db.collection("users").insertOne({
+      name: "Bob",
+      email: "bob@example.com",
+      projectCount: 0,
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    });
+    const bob = await newSession(bobId);
+
+    /** The server-action field of the /settings form whose button text is exactly `label`. */
+    const findActionField = async (cookie, label) => {
+      const html = await (await get("/settings", cookie)).text();
+      const form = [...html.matchAll(/<form[\s\S]*?<\/form>/g)]
+        .map((m) => m[0])
+        .find((f) => f.includes(`>${label}</button>`));
+      const field = form?.match(/name="(\$ACTION_ID_[^"]+)"/)?.[1];
+      if (!field) throw new Error(`form "${label}" not found on /settings`);
+      return field;
+    };
+    /** Submits that form as the browser would, from `origin` (same-origin by default). */
+    const submitSettingsForm = async (cookie, label, origin = base) => {
+      const body = new FormData();
+      body.set(await findActionField(cookie, label), "");
+      return fetch(`${base}/settings`, {
+        method: "POST",
+        redirect: "manual",
+        headers: { cookie, origin },
+        body,
+      });
+    };
+    const clearsCookie = (res) =>
+      res.headers
+        .getSetCookie()
+        .some((c) =>
+          /^authjs\.session-token=;|authjs\.session-token=[^;]*;.*(Max-Age=0|Expires=Thu, 01 Jan 1970)/i.test(
+            c,
+          ),
+        );
+
+    // "Sign out" (this device only)
+    const deviceA = await newSession(userId);
+    const deviceB = await newSession(userId);
+    {
+      const res = await submitSettingsForm(deviceA, "Sign out");
+      const a = await get("/api/me", deviceA);
+      const b = await get("/api/me", deviceB);
+      check(
+        'settings "Sign out" ends only this device\'s session',
+        res.status >= 300 &&
+          res.status < 400 &&
+          clearsCookie(res) &&
+          a.status === 401 &&
+          b.status === 200,
+        `status ${res.status}`,
+      );
+    }
+
+    // "Sign out everywhere" (all of this user's devices, nobody else's)
+    const deviceC = await newSession(userId);
+    const deviceD = await newSession(userId);
+    {
+      const before = await sessions.countDocuments({ userId });
+      const res = await submitSettingsForm(deviceC, "Sign out everywhere");
+      const after = await sessions.countDocuments({ userId });
+      const loc = res.headers.get("location") ?? "";
+      check(
+        '"Sign out everywhere" deletes every session of the user and clears the cookie',
+        res.status >= 300 && res.status < 400 && clearsCookie(res) && before >= 3 && after === 0,
+        `status ${res.status}, sessions ${before} → ${after}, → ${loc || "(no location)"}`,
+      );
+      const results = await Promise.all([deviceB, deviceC, deviceD].map((c) => get("/api/me", c)));
+      check(
+        "every other device is signed out after sign-out-everywhere",
+        results.every((r) => r.status === 401),
+      );
+      const bobMe = await get("/api/me", bob);
+      check("another user's session is untouched", bobMe.status === 200);
+    }
+
+    // Cross-site submission of the server action is refused (Next.js Origin check).
+    {
+      const victim = await newSession(userId);
+      const victimSecond = await newSession(userId);
+      const res = await submitSettingsForm(
+        victim,
+        "Sign out everywhere",
+        "https://evil.example",
+      ).catch(() => null);
+      const [still, stillSecond] = await Promise.all([
+        get("/api/me", victim),
+        get("/api/me", victimSecond),
+      ]);
+      check(
+        "cross-site POST of sign-out-everywhere is rejected",
+        still.status === 200 && stillSecond.status === 200 && (res === null || res.status >= 400),
+        res ? `status ${res.status}` : "connection refused",
+      );
+    }
   }
 
   // 7. Expired sessions are rejected
