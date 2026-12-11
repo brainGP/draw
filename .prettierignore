@@ -4,3 +4,4 @@ package-lock.json
 apps/web/next-env.d.ts
 apps/web/AGENTS.md
 docs
+packages/engine/src/render/shaders/index.generated.ts

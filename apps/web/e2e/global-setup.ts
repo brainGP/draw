@@ -30,6 +30,8 @@ export default async function globalSetup() {
       // Placeholders: Google is never contacted in these tests (sessions are seeded).
       AUTH_GOOGLE_ID: "e2e-placeholder.apps.googleusercontent.com",
       AUTH_GOOGLE_SECRET: "e2e-placeholder",
+      // Expose developer-only pages (Phase 3 capability probe) to the E2E server only.
+      DRAWTOGETHER_DEV_PAGES: "1",
     },
     stdio: ["ignore", "ignore", "inherit"],
     detached: false,

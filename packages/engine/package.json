@@ -1,0 +1,24 @@
+{
+  "name": "@drawtogether/engine",
+  "version": "0.0.0",
+  "private": true,
+  "description": "DrawTogether WebGL2 drawing engine (framework-free). See docs/DRAWING_ENGINE_DESIGN.md.",
+  "type": "module",
+  "sideEffects": false,
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "shaders": "node scripts/build-shaders.mjs",
+    "shaders:check": "node scripts/build-shaders.mjs --check",
+    "typecheck": "npm run shaders:check && tsc --noEmit",
+    "lint": "eslint",
+    "test": "vitest run"
+  },
+  "devDependencies": {
+    "eslint": "^10.16.0",
+    "eslint-config-next": "^16.5.1",
+    "typescript": "~6.0.3",
+    "vitest": "^5.1.2"
+  }
+}

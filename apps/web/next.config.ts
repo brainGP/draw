@@ -14,6 +14,8 @@ const nextConfig: NextConfig = {
   cacheComponents: true,
   partialPrefetching: true,
   poweredByHeader: false,
+  // The drawing engine workspace package ships TypeScript source (packages/engine).
+  transpilePackages: ["@drawtogether/engine"],
   turbopack: {
     rules: {
       "*.css": {

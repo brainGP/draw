@@ -2,7 +2,7 @@
 
 Related: [Engine](DRAWING_ENGINE_DESIGN.md) · [Document format](DRAWING_DOCUMENT_FORMAT.md) · [Rendering performance](RENDERING_PERFORMANCE.md) · [Workspace UX](DRAWING_WORKSPACE_UX.md) · [Roadmap](IMPLEMENTATION_ROADMAP.md)
 
-> **Status: approved 2026-12-12 (Option A). No Phase 3 code has been written.** The pre-Phase 3 hardening (§2) is a separate `fix:` commit.
+> **Status: approved 2026-12-12 (Option A). M0 (spikes and scaffolding) is complete; M1–M8 have not started.** The pre-Phase 3 hardening (§2) is a separate `fix:` commit. M0 results: [perf/M0_SPIKE_RESULTS.md](perf/M0_SPIKE_RESULTS.md).
 
 ## 1. Decisions (approved 2026-12-12)
 
@@ -59,6 +59,20 @@ Repository state:
 | F14 | P3 | Security | There's no CSP yet (planned for Phase 9). Phase 3 adds module workers, so the future CSP needs `worker-src 'self'`. Don't introduce `blob:` workers. | Code review | Note in SECURITY_PLAN when Phase 9 starts; Phase 3 uses `new Worker(new URL(...), {type:'module'})` only. |
 | F15 | P3 | Operations | There's no repair job for `users.projectCount` drift (for example after manual database edits). There's no rate limit on thumbnail `PUT` or on `open`. | Code review | A read-only drift report script now; repair and rate limits in Phase 9. |
 | F16 | P2 | Tests | Gaps: F1–F4 aren't covered. E2E runs only on Chromium. There's no test that collaborators can't see the owner's trash. | Review | Add regression tests with the fixes. Add Playwright WebKit and Firefox projects for the workspace smoke tests in Phase 3. |
+
+**Status after M0 (2026-12-12): open findings and the milestone each must be resolved by.** None blocks M0.
+
+| Finding | Blocks | Note |
+|---|---|---|
+| F6 | Phase 10 (deployment) | Deployment checklist item; unaffected by Phase 3. |
+| F8 | **Decision needed before M1** | Design gap found in M0: the planned guard (“409 when the project has drawing data, `hasDocument` flag”) needs the server to know a drawing exists, but Phase 3 persistence is local-only (D3), so the server never learns it. Options: (a) the client sets a server-side `hasDocument` flag on its first local commit (one small `PATCH`, no artwork leaves the device); (b) treat `width`/`height`/`background` as immutable from Phase 3 on; (c) the client reconciles `meta` from the project on open, so the project record stays authoritative. M1 defines `meta`, so this must be chosen then. Recommendation: (a). |
+| F9 | M7 | Duplicate no longer copies thumbnails (D5, fixed). The local-copy cleanup on purge/sign-out remains M7 work. |
+| F10 | M7 | The placeholder thumbnail generator stays until the engine thumbnail pipeline replaces it. |
+| F11, F13 | Not Phase 3 | Lobby efficiency and optimistic-update polish; can be done any time. |
+| F12 | Not Phase 3 | Only the “Shared with me” index part remains. |
+| F14 | Phase 9 | M0 confirmed same-origin module workers only (no `blob:`). The future CSP needs `worker-src 'self'`. |
+| F15 | Phase 9 | Drift report, repair and rate limits. |
+| F16 | **M5 (workspace E2E)** | The F1–F4 and trash-privacy test gaps are closed. Firefox and WebKit E2E projects are blocked: the Playwright 1.66 builds of those browsers are not installed, and downloading them (~200 MB) awaits approval. |
 
 **Checked with no issues found:**
 - Ownership and authorization matrix (non-members get 404, insufficient roles get 403).
