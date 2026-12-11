@@ -1,0 +1,157 @@
+# 5. Real-Time Collaboration Design
+
+Related: [Engine](DRAWING_ENGINE_DESIGN.md) · [Database](DATABASE_DESIGN.md) · [Security](SECURITY_PLAN.md) · [ADR-003](TECHNICAL_DECISIONS.md#adr-003-realtime-yjs--hocuspocus)
+
+## 5.1 Principles
+1. **Sync operations, never images.** Peers exchange small op records (a stroke is about 1 KB) and ephemeral live-stroke samples. Raster data moves only for fill/transform patches, uploaded once over HTTP and referenced by id.
+2. **The shared document is a CRDT (Yjs).** Ordering and merging are deterministic on every client without a central lock. The server holds the persisted copy and enforces policy.
+3. **Every client is optimistic.** Local strokes appear instantly, and the network catches up.
+4. **Undo is per user** and never removes other people's work.
+
+## 5.2 Shared document schema (Yjs)
+```
+Y.Doc
+├─ meta: Y.Map            { width, height, background, schemaVersion }
+├─ layerOrder: Y.Array<string>        // layer ids, bottom → top
+├─ layers: Y.Map<string, Y.Map>       // layerId → layer
+│   └─ layer: Y.Map { name, visible, opacity, locked, blend, deleted: boolean, createdBy,
+│                     ops: Y.Array<OpRecord> }
+└─ (no selection, camera or tool state, which are local or awareness only)
+
+OpRecord (plain object, immutable once inserted):
+{ id: string (nanoid), k: 'stroke'|'shape'|'text'|'fill'|'rasterEdit'|'merge',
+  by: userId, t: epochMs, bbox: [x,y,w,h], seed?: number,
+  brush?: BrushParams, samples?: Uint8Array /* encoded */, color?: string,
+  shape?: {...}, text?: {...}, patch?: {fileId, bbox}, pickup?: Uint8Array }
+```
+- **Merge down** is an op on the lower layer: `{k:'merge', fromLayer, ops:[...copied OpRecords], opacity, blend}`. The upper layer is then soft-deleted. Undo restores the layer and removes the merge op.
+- **Duplicate layer** creates a new layer whose `ops` copies the source's records. They are cheap, small records; no pixels are copied.
+- **Layer delete** sets `deleted: true` (a soft delete) so that undo, and concurrent edits on the layer, can be restored. Fully deleted layers are purged at compaction.
+
+## 5.3 Transport
+- **Hocuspocus server** (`apps/realtime`, Node 26, `ws`) using the y-protocols sync and awareness messages, which are binary. Message compression uses `permessage-deflate` threshold 1 KB.
+- **Client:** `@hocuspocus/provider`, which handles connect, backoff reconnect, sync and awareness, plus `y-indexeddb` for offline persistence.
+- **Room** = `project:<projectId>`, with one Y.Doc per room in server memory.
+
+## 5.4 Event flows
+
+### Join
+```mermaid
+sequenceDiagram
+  participant C as Client
+  participant W as Web API
+  participant R as Realtime
+  participant DB as MongoDB
+  C->>C: load local IndexedDB copy (instant render if present)
+  C->>W: POST /api/projects/:id/ticket
+  W-->>C: ticket (60s)
+  C->>R: connect(room, ticket)
+  R->>R: onAuthenticate: verify JWT, re-check membership+role
+  R->>DB: onLoadDocument (if not in memory): canvasdoc → zstd decode → Y.applyUpdate
+  R-->>C: SyncStep1/2 (only missing updates via state vectors)
+  C->>C: replay new ops → tiles; render
+  C->>R: awareness {user, color, cursor:null, tool}
+```
+
+### Drawing (live + commit)
+```mermaid
+sequenceDiagram
+  participant A as Alice
+  participant R as Realtime
+  participant B as Bob
+  A->>A: pointermove → local stroke buffer (instant)
+  loop every ~16-33ms while drawing
+    A->>R: awareness.liveStroke {opId, layerId, brush, seed, samplesDelta}
+    R->>B: awareness broadcast
+    B->>B: render Alice's in-progress stroke into her ghost stroke buffer
+  end
+  A->>A: pointerup → Y transaction(origin LOCAL): ops.push(OpRecord)
+  A->>R: Yjs update (~1KB)
+  R->>R: validate (role, size, layer exists/not locked) → apply → debounce persist
+  R->>B: Yjs update
+  B->>B: drop ghost buffer for opId, replay committed op into tiles
+```
+The live stroke goes through awareness, which is ephemeral: it is never persisted, and it is cleared when the client drops. The committed op is authoritative. Because dabs are deterministic, the ghost and the committed render match.
+
+### Undo
+Alice presses Ctrl+Z. Her UndoManager reverts her last tracked transaction (deleting the op from `ops`), and that produces a normal Yjs update. Bob receives it, and his engine invalidates the op's bbox tiles and rebuilds them. Bob's own undo stack is unaffected.
+
+### Reconnect
+```mermaid
+sequenceDiagram
+  participant C as Client
+  participant R as Realtime
+  C--xR: network drops
+  C->>C: status=Offline; keep drawing (Y.Doc + IndexedDB queue)
+  loop backoff 0.5s → 30s (jitter)
+    C->>C: fetch fresh ticket (if cookie session valid)
+    C->>R: reconnect
+  end
+  R-->>C: SyncStep1 (server state vector)
+  C->>R: SyncStep2 (only ops created offline)
+  R-->>C: ops others made meanwhile
+  C->>C: status=Saved once server acks
+```
+Offline edits merge cleanly because ops are append-only records. If the role was reduced to viewer while the client was offline, the server rejects the update in `beforeHandleMessage`. The client then shows "Your edits could not be saved: access changed" and offers to **export the local copy** or **duplicate it into a new project**, so no work is silently lost.
+
+### Permission change or revocation
+When the owner changes a role or removes a member, the web API writes Mongo and then calls the realtime admin endpoint (an internal, HMAC-signed HTTP call) `POST /internal/rooms/:pid/revalidate`. Realtime then closes or downgrades the affected connections. The client reconnects and gets its new role, or a 403 page.
+
+## 5.5 Ordering & conflict handling
+| Situation | Resolution |
+|---|---|
+| Two users draw on the same layer at the same time | Both ops are kept. Their order in `ops` is the Yjs CRDT order (deterministic on every client). Stacking order between near-simultaneous strokes may differ from wall-clock order, which is invisible in practice and consistent for everyone. |
+| Concurrent edits to the same layer property (opacity, name) | Last-writer-wins per Y.Map key (Yjs client-id tie-break) |
+| Concurrent reorder | Reorder = delete id + insert at index in one transaction. A duplicate id from two concurrent moves is de-duplicated by a deterministic rule: keep the first occurrence by array position, and every client runs the same normalization on observe. |
+| A user deletes a layer that another user is drawing on | Soft delete. A drawer whose commit targets a deleted layer has their op land there anyway; the client then detects `deleted:true`, **un-deletes** the layer in the same transaction, and shows a toast ("Layer restored because Bob was drawing on it"). |
+| Layer locked while someone draws | Local tools check the lock before commit. A commit that races the lock is accepted (the lock is a UI guard, not a security boundary). |
+| Canvas resized while drawing | Ops are in canvas coordinates; content outside the bounds is clipped at render, not destroyed. |
+| Fill computed on stale pixels | A fill is a patch computed from what the user saw. Accepted as a documented, inherent limitation of raster fill in collaborative editing. |
+
+**Server validation** (`beforeHandleMessage` / `onChange`):
+- The role must be editor or owner for any document update.
+- Update ≤ 2 MB, doc ≤ 50 MB, layers ≤ 64.
+- OpRecords that fail zod are rejected; the server decodes the update into a shadow doc to inspect it.
+- `by` must equal the authenticated user id.
+
+A rejected update closes the connection with code `4403` or `4413`, and the client resyncs.
+
+## 5.6 Undo/redo semantics
+- **Scope:** your own transactions only (`trackedOrigins = {LOCAL}`). That covers your strokes, shapes, fills, your layer creations, deletions, renames, opacity changes and reorders.
+- If you undo creating a layer that others have since drawn on, the layer is restored as **soft-deleted**, and the redo stack keeps it. Others see the layer disappear, with a toast ("Alice removed layer 'Sky'"). Their own undo can't bring it back, but the owner can restore it from a version snapshot. This mirrors how Figma and other multiplayer tools treat undo.
+- Undoing a property change restores the previous value only if nobody changed it since. Yjs handles this naturally: undo is a new write, and it is skipped if the key was overwritten.
+- Redo is cleared when you make a new edit.
+- Keyboard: Ctrl/Cmd+Z, Ctrl/Cmd+Shift+Z or Ctrl+Y, two-finger tap (undo), three-finger tap (redo).
+
+## 5.7 Presence & cursors (awareness)
+```ts
+awareness.setLocalState({
+  user: { id, name, avatar, color },          // color assigned from a 12-hue palette per room
+  cursor: { x, y } | null,                    // canvas coords, throttled 30 Hz
+  tool: 'brush'|'eraser'|...,  brushSize: number,
+  layerId: string,
+  liveStroke: { opId, layerId, brush, seed, samples: Uint8Array /* delta since last */ } | null,
+  selection: { kind, path } | null,           // dashed outline only
+  viewport?: { x, y, w, h }                   // for "follow user" (later)
+})
+```
+- Remote cursors are rendered in the overlay layer (DOM/CSS transforms, not WebGL) as a name tag in the user's color, with a brush-size ring.
+- The presence bar shows avatars with a tooltip, and "×N more" when needed.
+- Stale awareness times out after 30 s (Yjs default).
+
+## 5.8 Persistence (realtime side)
+- `onLoadDocument`: canvasdocs → `zstdDecompress` → `Y.applyUpdate`. If a checkpoint exists, its tile references are in `meta.checkpoint` for clients to fetch.
+- `onStoreDocument`: debounce 2 s, maxDebounce 10 s → `Y.encodeStateAsUpdate` → zstd → upsert with `version+1`.
+- Shutdown (SIGTERM): flush all docs, then close sockets with code 1012 (service restart) so clients reconnect.
+- Auto snapshots every 15 minutes of activity, and compaction triggers; see [DB §3.6](DATABASE_DESIGN.md#36-persistence-lifecycle).
+
+## 5.9 Scaling
+- **MVP:** a single realtime instance. The rough capacity estimate is about 2–5k concurrent connections and about 500 active rooms per 2 vCPU/4 GB, dominated by doc memory (average doc 2–10 MB in memory).
+- **Next step:** several instances behind a load balancer with **room-affinity routing**. A consistent hash of `projectId` in the client URL (`wss://rt-{n}`) or a lookup endpoint means each room lives on exactly one instance. The Hocuspocus Redis extension can be added for cross-instance fan-out if affinity isn't enough.
+- **Limits per room:** 50 concurrent editors, 200 viewers. Over that, new viewers get a read-only snapshot with polling.
+
+## 5.10 Testing collaboration
+- **Unit:** conflict normalization (reorder dedupe, the restore-deleted-layer rule) on two Y.Docs exchanging updates in random interleavings (property-based, fast-check).
+- **Integration:** an in-process Hocuspocus with `mongodb-memory-server`. Covers auth rejection, viewer read-only, size limits, persist and reload equality.
+- **E2E (Playwright):** two browser contexts as different users. A draws and B sees it within 1 s; each user's undo is independent; offline (`context.setOffline`) then reconnect merges; a revoked role is downgraded.
+- **Load:** a k6 or custom Node script that simulates 30 editors per room × 50 rooms streaming awareness at 30 Hz and committing a stroke every 2 s. Records p95 fan-out latency and memory.

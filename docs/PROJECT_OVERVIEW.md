@@ -1,0 +1,76 @@
+# 1. Project Overview — DrawTogether
+
+Related: [Architecture](SYSTEM_ARCHITECTURE.md) · [Roadmap](IMPLEMENTATION_ROADMAP.md) · [Decisions](TECHNICAL_DECISIONS.md)
+
+## 1.1 Vision
+DrawTogether is a browser-based digital painting studio. It aims to feel like dedicated desktop painting software, with pressure-sensitive brushes, layers and a responsive canvas, and lets several people paint on the same canvas live. It is an original product: the interface and brushes are our own and do not imitate any specific existing application.
+
+## 1.2 Target users
+| Persona | Needs |
+|---|---|
+| **Illustrator with a tablet** (Wacom/XP-Pen/Huion, iPad + Pencil) | Real pressure and tilt, low latency, good brushes, layers, high-res export |
+| **Casual sketcher** (mouse/touch) | Simple tools, good defaults, works on a phone |
+| **Collaborators** (classes, friends, small studios) | Share a link, see each other's cursors, paint at the same time without conflicts |
+
+## 1.3 Scope
+
+### MVP (Phases 1–9)
+- Google sign-in/out, profile (name, avatar), protected routes, persistent session
+- Lobby: create, rename, duplicate, delete (with confirmation), search, sort, grid/list views, thumbnails, shared indicator, 100-project cap
+- Drawing engine: 10 built-in brush presets plus custom presets, full brush parameters, pressure/tilt, stabilization
+- Tools: brush, eraser, eyedropper, fill, selection (rect, ellipse, lasso), move, transform, rectangle, ellipse/circle, line, polygon, text, hand
+- Color system: wheel, SV square, HEX/RGB/HSL, foreground/background, recent colors, palettes
+- Canvas: zoom (wheel, pinch), pan, fit, reset, rotate view, background, dimensions, grid/guides, HiDPI
+- Layers: add, delete, rename, reorder, hide, opacity, lock, merge down, duplicate, blend modes
+- Realtime: share links with roles, live strokes, cursors, presence, per-user undo, reconnect, offline buffer
+- Save: autosave, manual save (Ctrl+S forces a flush and a snapshot), status indicator, version snapshots, recovery
+- Export: PNG and JPG at 1×/2×/4×, and SVG with the limits described in §4.10 of the engine doc
+- Responsive desktop, tablet and mobile layouts
+
+### Later (post-MVP)
+- Brush texture import, a brush marketplace, animation/onion skin, PSD import/export, comments on the canvas, voice chat, a public gallery, team workspaces, horizontal WS scaling with Redis
+
+### Non-goals
+- Physically simulated wet media (true pigment diffusion). Watercolor and oil are approximated (see [engine](DRAWING_ENGINE_DESIGN.md#45-brush-presets)).
+- Native desktop apps
+- Pressure simulated from mouse velocity (explicitly excluded by the requirements)
+
+## 1.4 Success metrics (targets)
+| Metric | Target |
+|---|---|
+| Input-to-ink latency (local, 60 Hz display) | ≤ 16 ms p95 |
+| Frame rate while painting a 4096² canvas with 20 layers on a mid-range laptop | ≥ 55 fps |
+| Remote stroke visible to a peer (same region) | ≤ 150 ms p95 |
+| Project open time (≤ 5k ops, with checkpoint) | ≤ 2 s |
+| Data loss on crash or network drop | 0 committed strokes (IndexedDB plus server persistence) |
+
+## 1.5 Implemented vs planned
+
+| Area | Status |
+|---|---|
+| Planning documents | ✅ Written |
+| Every application feature | ⏳ Planned. No code yet. |
+
+This table will be updated at the end of every phase. A feature is marked ✅ only when it works end to end and is covered by tests. UI mockups don't count.
+
+## 1.6 Requirement traceability
+
+| Brief § | Requirement | Where designed |
+|---|---|---|
+| 1 | Vision | This doc |
+| 2 | Google auth, sessions, protected routes | [Architecture §2.5](SYSTEM_ARCHITECTURE.md#25-authentication--session-flow), [Security §7.3](SECURITY_PLAN.md#73-authentication--sessions) |
+| 3 | Lobby, 100-project cap | [Architecture §2.4](SYSTEM_ARCHITECTURE.md#24-routes), [DB §3.2](DATABASE_DESIGN.md#32-collections--mongoose-schemas), [UI §6.4](UI_UX_DESIGN.md#64-lobby) |
+| 4 | Brushes, customization, tablets | [Engine §4.3–4.5](DRAWING_ENGINE_DESIGN.md) |
+| 5 | Tools | [Engine §4.8](DRAWING_ENGINE_DESIGN.md#48-tools) |
+| 6 | Color system | [UI §6.6](UI_UX_DESIGN.md#66-color-picker) |
+| 7 | Canvas experience | [Engine §4.7](DRAWING_ENGINE_DESIGN.md#47-viewport-camera--hidpi) |
+| 8 | Layers | [Engine §4.6](DRAWING_ENGINE_DESIGN.md#46-renderer-webgl2-tiles-layers), [Realtime §5.2](REALTIME_COLLABORATION_DESIGN.md#52-shared-document-schema-yjs) |
+| 9 | Realtime collaboration | [Realtime](REALTIME_COLLABORATION_DESIGN.md) |
+| 10 | Save/export | [DB §3.4–3.6](DATABASE_DESIGN.md), [Engine §4.10](DRAWING_ENGINE_DESIGN.md#410-export) |
+| 11 | Responsive | [UI §6.3](UI_UX_DESIGN.md#63-layouts-by-device) |
+| 12 | UI/UX | [UI](UI_UX_DESIGN.md) |
+| 13 | Technology evaluation | [Decisions](TECHNICAL_DECISIONS.md) |
+| 14 | Security, storage limits, backups | [Security](SECURITY_PLAN.md), [DB §3.7–3.8](DATABASE_DESIGN.md#37-limits) |
+| 15 | Deliverables | `docs/` (these 9 files) |
+| 16 | Phases | [Roadmap](IMPLEMENTATION_ROADMAP.md) |
+| 17 | Rules | Followed: no code yet, no deployment, no secrets |
