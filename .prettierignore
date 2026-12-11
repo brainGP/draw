@@ -1,0 +1,6 @@
+node_modules
+.next
+package-lock.json
+apps/web/next-env.d.ts
+apps/web/AGENTS.md
+docs

@@ -1,0 +1,307 @@
+#!/usr/bin/env node
+/**
+ * End-to-end auth smoke test against the PRODUCTION build (`next build` first).
+ *
+ * - Starts a throwaway in-memory MongoDB (never touches Atlas or your .env.local).
+ * - Starts `next start` on a free port with placeholder (non-functional) Google
+ *   credentials. They're only used to check that the OAuth redirect is built correctly;
+ *   Google itself is never contacted.
+ * - Verifies: health/DB, protected-route redirects, OAuth initiation (PKCE/state),
+ *   session cookie auth, session persistence, sign-out (session row deleted),
+ *   expired-session rejection, callback error handling.
+ *
+ * The final step of a real Google sign-in (consent screen) can't be automated without
+ * real credentials and a Google account; a session row is inserted directly instead,
+ * which is exactly what the adapter writes after a successful callback.
+ *
+ * Usage: npm run build && node scripts/smoke-auth.mjs
+ */
+import { spawn } from "node:child_process";
+import { randomBytes } from "node:crypto";
+import { createServer } from "node:net";
+import { MongoMemoryServer } from "mongodb-memory-server";
+import mongoose from "mongoose";
+
+const results = [];
+const check = (name, ok, detail = "") => {
+  results.push({ name, ok });
+  console.log(`${ok ? "PASS" : "FAIL"}  ${name}${detail ? `  (${detail})` : ""}`);
+};
+
+const freePort = () =>
+  new Promise((resolve) => {
+    const s = createServer().listen(0, () => {
+      const { port } = s.address();
+      s.close(() => resolve(port));
+    });
+  });
+
+const mongo = await MongoMemoryServer.create();
+const port = await freePort();
+const base = `http://localhost:${port}`;
+const env = {
+  ...process.env,
+  NODE_ENV: "production",
+  PORT: String(port),
+  MONGODB_URI: mongo.getUri(),
+  MONGODB_DB: "drawtogether_smoke",
+  AUTH_SECRET: randomBytes(32).toString("base64"),
+  AUTH_URL: base,
+  AUTH_GOOGLE_ID: "smoke-test-client-id.apps.googleusercontent.com", // placeholder, not a real client
+  AUTH_GOOGLE_SECRET: "smoke-test-placeholder",
+};
+
+const server = spawn("npx", ["next", "start", "-p", String(port)], {
+  env,
+  stdio: ["ignore", "pipe", "pipe"],
+});
+let serverLog = "";
+server.stdout.on("data", (d) => (serverLog += d));
+server.stderr.on("data", (d) => (serverLog += d));
+
+const cleanup = async () => {
+  server.kill("SIGTERM");
+  await mongoose.disconnect().catch(() => {});
+  await mongo.stop();
+};
+
+try {
+  // Wait for the server.
+  for (let i = 0; i < 60; i++) {
+    try {
+      await fetch(`${base}/api/health`);
+      break;
+    } catch {
+      await new Promise((r) => setTimeout(r, 500));
+    }
+  }
+
+  const get = (path, cookie) =>
+    fetch(base + path, { redirect: "manual", headers: cookie ? { cookie } : {} });
+
+  // 1. Health + DB connection
+  {
+    const res = await get("/api/health");
+    const body = await res.json();
+    check(
+      "GET /api/health reports database up",
+      res.status === 200 && body.db === "up",
+      `${body.dbMs}ms`,
+    );
+  }
+
+  // 2. Protected routes when signed out
+  for (const path of ["/lobby", "/settings", "/canvas/abc"]) {
+    const res = await get(path);
+    const loc = res.headers.get("location") ?? "";
+    check(
+      `signed-out ${path} → /login`,
+      res.status === 307 && loc.includes(`/login?callbackUrl=${encodeURIComponent(path)}`),
+    );
+  }
+  {
+    const res = await get("/api/me");
+    check(
+      "signed-out GET /api/me → 401 JSON error",
+      res.status === 401 && (await res.json()).error?.code === "UNAUTHORIZED",
+    );
+  }
+  {
+    const res = await get("/");
+    check(
+      "landing page renders",
+      res.status === 200 && (await res.text()).includes("DrawTogether"),
+    );
+  }
+  {
+    const res = await get("/login?callbackUrl=%2Flobby");
+    check(
+      "login page renders",
+      res.status === 200 && (await res.text()).includes("Continue with Google"),
+    );
+  }
+
+  // 3. OAuth initiation (Auth.js → Google authorize URL)
+  {
+    const csrfRes = await get("/api/auth/csrf");
+    const { csrfToken } = await csrfRes.json();
+    const csrfCookie = csrfRes.headers
+      .getSetCookie()
+      .map((c) => c.split(";")[0])
+      .join("; ");
+    const res = await fetch(`${base}/api/auth/signin/google`, {
+      method: "POST",
+      redirect: "manual",
+      headers: { "content-type": "application/x-www-form-urlencoded", cookie: csrfCookie },
+      body: new URLSearchParams({ csrfToken, callbackUrl: "/lobby" }),
+    });
+    const loc = new URL(res.headers.get("location") ?? "http://x");
+    const setCookies = res.headers.getSetCookie();
+    check(
+      "sign-in redirects to Google with client_id, PKCE and state",
+      res.status === 302 &&
+        loc.host === "accounts.google.com" &&
+        loc.searchParams.get("client_id") === env.AUTH_GOOGLE_ID &&
+        loc.searchParams.get("redirect_uri") === `${base}/api/auth/callback/google` &&
+        loc.searchParams.get("code_challenge_method") === "S256",
+      loc.host,
+    );
+    check(
+      "OAuth state/PKCE cookies are httpOnly + SameSite=Lax",
+      setCookies.length > 0 &&
+        setCookies.every((c) => /HttpOnly/i.test(c) && /SameSite=Lax/i.test(c)),
+    );
+  }
+
+  // 4. Callback error handling (forged callback without state cookies)
+  {
+    const res = await get("/api/auth/callback/google?code=forged&state=forged");
+    const loc = res.headers.get("location") ?? "";
+    check(
+      "forged OAuth callback is rejected → /login?error=…",
+      res.status === 302 && /\/login\?error=/.test(loc),
+      loc,
+    );
+  }
+
+  // 5. Simulate the state after a successful Google callback.
+  await mongoose.connect(mongo.getUri(), { dbName: env.MONGODB_DB });
+  const db = mongoose.connection.db;
+  const { insertedId: userId } = await db.collection("users").insertOne({
+    name: "Ada Lovelace",
+    email: "ada@example.com",
+    emailVerified: null,
+    image: null,
+    projectCount: 0,
+    createdAt: new Date(),
+    updatedAt: new Date(),
+  });
+  const token = randomBytes(32).toString("hex");
+  await db.collection("sessions").insertOne({
+    sessionToken: token,
+    userId,
+    expires: new Date(Date.now() + 30 * 86400e3),
+  });
+  const cookie = `authjs.session-token=${token}`;
+
+  {
+    const res = await get("/api/me", cookie);
+    const body = await res.json();
+    check(
+      "GET /api/me with session cookie → user",
+      res.status === 200 && body.user?.email === "ada@example.com",
+    );
+  }
+  {
+    const res = await get("/lobby", cookie);
+    const html = await res.text();
+    check("lobby renders for signed-in user", res.status === 200 && html.includes("Welcome, Ada"));
+  }
+  {
+    const res = await get("/settings", cookie);
+    const html = await res.text();
+    const ok =
+      res.status === 200 && html.includes("ada@example.com") && html.includes("Active sessions");
+    if (!ok) console.log(res.status, html.replace(/<script[\s\S]*?<\/script>/g, "").slice(-2500));
+    check("profile page shows user + session count", ok);
+  }
+  {
+    const r1 = await get("/api/me", cookie);
+    const r2 = await get("/api/me", cookie);
+    check("session persists across requests", r1.status === 200 && r2.status === 200);
+  }
+  {
+    const res = await get("/login", cookie);
+    const html = await res.text();
+    check(
+      "signed-in visit to /login redirects to the lobby",
+      /\/lobby/.test(res.headers.get("location") ?? "") || html.includes("/lobby"),
+    );
+  }
+
+  // 6. Sign out via Auth.js (same code path as the sign-out server action)
+  {
+    const csrfRes = await get("/api/auth/csrf", cookie);
+    const { csrfToken } = await csrfRes.json();
+    const csrfCookie = csrfRes.headers
+      .getSetCookie()
+      .map((c) => c.split(";")[0])
+      .join("; ");
+    const res = await fetch(`${base}/api/auth/signout`, {
+      method: "POST",
+      redirect: "manual",
+      headers: {
+        "content-type": "application/x-www-form-urlencoded",
+        cookie: `${cookie}; ${csrfCookie}`,
+      },
+      body: new URLSearchParams({ csrfToken, callbackUrl: "/" }),
+    });
+    const cleared = res.headers
+      .getSetCookie()
+      .some(
+        (c) =>
+          c.startsWith("authjs.session-token=;") ||
+          /authjs\.session-token=.*(Max-Age=0|Expires=Thu, 01 Jan 1970)/i.test(c),
+      );
+    const remaining = await db.collection("sessions").countDocuments({ sessionToken: token });
+    check(
+      "sign-out deletes the session row and clears the cookie",
+      res.status === 302 && remaining === 0 && cleared,
+    );
+    const me = await get("/api/me", cookie);
+    check("old cookie no longer authenticates after sign-out", me.status === 401);
+    const lobby = await get("/lobby", cookie);
+    const html = await lobby.text();
+    check(
+      "protected page with a revoked cookie redirects to /login",
+      html.includes("/login?callbackUrl=") ||
+        (lobby.headers.get("location") ?? "").includes("/login"),
+    );
+  }
+
+  // 7. Expired sessions are rejected
+  {
+    const t = randomBytes(16).toString("hex");
+    await db
+      .collection("sessions")
+      .insertOne({ sessionToken: t, userId, expires: new Date(Date.now() - 1000) });
+    const res = await get("/api/me", `authjs.session-token=${t}`);
+    check("expired session → 401", res.status === 401);
+  }
+
+  // 8. CSRF guard on our own API mutations
+  {
+    const res = await fetch(`${base}/api/me`, {
+      method: "POST",
+      headers: { origin: "https://evil.example" },
+    });
+    check(
+      "cross-origin POST to app API is not accepted",
+      res.status === 403 || res.status === 405,
+      String(res.status),
+    );
+  }
+
+  // 9. Security headers
+  {
+    const res = await get("/");
+    check(
+      "security headers present",
+      res.headers.get("x-content-type-options") === "nosniff" &&
+        res.headers.get("x-frame-options") === "DENY" &&
+        !res.headers.has("x-powered-by"),
+    );
+  }
+} catch (err) {
+  check("smoke test crashed", false, String(err));
+  console.error(serverLog.slice(-4000));
+} finally {
+  await cleanup();
+}
+
+const failed = results.filter((r) => !r.ok).length;
+console.log(`\n${results.length - failed}/${results.length} checks passed`);
+if (failed) {
+  console.log("\n--- server log (tail) ---\n" + serverLog.slice(-3000));
+}
+process.exit(failed ? 1 : 0);

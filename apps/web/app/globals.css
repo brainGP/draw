@@ -1,0 +1,58 @@
+@import "tailwindcss";
+
+/* Design tokens — docs/UI_UX_DESIGN.md §6.2. Dark, low-saturation studio chrome. */
+:root {
+  --bg-app: #16171a;
+  --bg-panel: #1e1f23;
+  --bg-elev: #26282d;
+  --border: #2f3237;
+  --text: #e7e8ea;
+  --text-dim: #9a9ea6;
+  --accent: #5b8cff;
+  --accent-strong: #7aa2ff;
+  --danger: #ff5c5c;
+  --success: #3ccf91;
+  color-scheme: dark;
+}
+
+@theme inline {
+  --color-app: var(--bg-app);
+  --color-panel: var(--bg-panel);
+  --color-elev: var(--bg-elev);
+  --color-line: var(--border);
+  --color-fg: var(--text);
+  --color-dim: var(--text-dim);
+  --color-accent: var(--accent);
+  --color-accent-strong: var(--accent-strong);
+  --color-danger: var(--danger);
+  --color-success: var(--success);
+  --font-sans: var(--font-inter), ui-sans-serif, system-ui, sans-serif;
+  --radius-control: 6px;
+  --radius-panel: 10px;
+}
+
+body {
+  background: var(--bg-app);
+  color: var(--text);
+}
+
+:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+@media (prefers-contrast: more) {
+  :root {
+    --border: #5a5f68;
+    --text-dim: #c4c7cc;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    transition-duration: 0.01ms !important;
+    animation-duration: 0.01ms !important;
+  }
+}

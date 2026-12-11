@@ -2,34 +2,107 @@
 
 Collaborative online digital art studio: pressure-sensitive painting, layers, and real-time multi-user canvases.
 
-> **Status: planning phase.** No application code exists yet. Everything in `docs/` describes the *planned* design. See the "Implemented vs planned" table in [PROJECT_OVERVIEW](docs/PROJECT_OVERVIEW.md).
+> **Status: Phase 1 (foundation and authentication) is implemented.** Google sign-in, database sessions, protected routes and a basic profile work. The lobby, drawing engine and collaboration are **planned** and not built yet. See the status table in [PROJECT_OVERVIEW](docs/PROJECT_OVERVIEW.md#15-implemented-vs-planned).
+
+## Setup
+
+### 1. Prerequisites
+
+- Node.js **22.15+** (26.x recommended) and npm 10+
+- A **MongoDB Atlas** cluster (any tier; a replica set is required for transactions in later phases)
+- A **Google Cloud OAuth client** of type "Web application"
+
+### 2. Install
+
+```bash
+npm install
+```
+
+### 3. Configure environment
+
+```bash
+cp apps/web/.env.example apps/web/.env.local
+```
+
+Fill in `apps/web/.env.local`:
+
+| Variable             | Where to get it                                                                                      |
+| -------------------- | ---------------------------------------------------------------------------------------------------- |
+| `AUTH_SECRET`        | `openssl rand -base64 32`                                                                            |
+| `AUTH_GOOGLE_ID`     | Google Cloud Console → APIs & Services → Credentials → OAuth client ID (Web application) → Client ID |
+| `AUTH_GOOGLE_SECRET` | Same OAuth client → Client secret                                                                    |
+| `MONGODB_URI`        | Atlas → Connect → Drivers → connection string (`mongodb+srv://…`)                                    |
+| `MONGODB_DB`         | Optional, default `drawtogether`. The app only touches this database.                                |
+
+Google OAuth client settings:
+
+- **Authorized JavaScript origins:** `http://localhost:3000`
+- **Authorized redirect URIs:** `http://localhost:3000/api/auth/callback/google`
+- OAuth consent screen: scopes `openid`, `email`, `profile`. While the app is in "Testing" mode, add your Google account as a test user.
+
+Atlas: add your current IP under **Network Access**, and create a database user with `readWrite` on the `drawtogether` database.
+
+### 4. Verify the database connection (read-only)
+
+```bash
+npm run db:check -w web
+```
+
+### 5. Run
+
+```bash
+npm run dev        # http://localhost:3000
+```
+
+## Scripts (from the repo root)
+
+| Command                                                 | What it does                                                                                                         |
+| ------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------- |
+| `npm run dev`                                           | Next.js dev server                                                                                                   |
+| `npm run build` / `npm start`                           | Production build and server                                                                                          |
+| `npm run typecheck`                                     | Route type generation + `tsc --noEmit`                                                                               |
+| `npm run lint`                                          | ESLint (next/core-web-vitals + TypeScript rules)                                                                     |
+| `npm run format` / `format:check`                       | Prettier (with Tailwind class sorting)                                                                               |
+| `npm test`                                              | Vitest unit and integration tests (uses a throwaway in-memory MongoDB, never Atlas)                                  |
+| `npm run check`                                         | typecheck + lint + format check + tests                                                                              |
+| `npm run build && node apps/web/scripts/smoke-auth.mjs` | End-to-end auth smoke test of the production build against an in-memory MongoDB, with placeholder Google credentials |
+| `npm run db:check -w web`                               | Read-only ping of your real MongoDB                                                                                  |
+
+## Project layout
+
+```
+apps/web/                 Next.js 16 App Router (Cache Components enabled)
+  auth.ts                 Auth.js v5: Google provider, database sessions
+  proxy.ts                Optimistic route guard (cookie presence only)
+  app/                    Pages: / · /login · /lobby · /settings · /api/{auth,health,me}
+  components/             UI (Radix primitives + Tailwind tokens)
+  lib/auth/               Mongoose adapter for Auth.js, session data-access layer, redirect safety
+  lib/db/connect.ts       Cached Mongoose connection (reused across requests)
+  lib/api/                withRoute() server wrapper, apiFetch() client, ApiError
+  lib/storage/            BinaryStorage interface + GridFS implementation (not wired to routes yet)
+  models/                 User, Account, Session
+  test/                   Vitest suites
+docs/                     Planning documents (architecture, security, roadmap, …)
+```
 
 ## Planning documents
 
-| # | Document | Contents |
-|---|---|---|
-| 1 | [PROJECT_OVERVIEW](docs/PROJECT_OVERVIEW.md) | Vision, scope, requirement traceability, status |
-| 2 | [SYSTEM_ARCHITECTURE](docs/SYSTEM_ARCHITECTURE.md) | Diagrams, monorepo layout, routes, components, error/fetch strategy |
-| 3 | [DATABASE_DESIGN](docs/DATABASE_DESIGN.md) | Mongoose schemas, indexes, GridFS, compression, backups |
-| 4 | [DRAWING_ENGINE_DESIGN](docs/DRAWING_ENGINE_DESIGN.md) | Input pipeline, brushes, pressure, WebGL2 renderer, tools |
-| 5 | [REALTIME_COLLABORATION_DESIGN](docs/REALTIME_COLLABORATION_DESIGN.md) | Yjs/Hocuspocus, event flows, conflicts, undo, reconnect |
-| 6 | [UI_UX_DESIGN](docs/UI_UX_DESIGN.md) | Design language, desktop/tablet/mobile layouts, a11y |
-| 7 | [SECURITY_PLAN](docs/SECURITY_PLAN.md) | Threat model, authz matrix, sessions, sharing links |
-| 8 | [IMPLEMENTATION_ROADMAP](docs/IMPLEMENTATION_ROADMAP.md) | 10 phases, exit criteria, testing, risks |
-| 9 | [TECHNICAL_DECISIONS](docs/TECHNICAL_DECISIONS.md) | ADRs comparing alternatives |
+| #   | Document                                                               | Contents                                                            |
+| --- | ---------------------------------------------------------------------- | ------------------------------------------------------------------- |
+| 1   | [PROJECT_OVERVIEW](docs/PROJECT_OVERVIEW.md)                           | Vision, scope, requirement traceability, status                     |
+| 2   | [SYSTEM_ARCHITECTURE](docs/SYSTEM_ARCHITECTURE.md)                     | Diagrams, monorepo layout, routes, components, error/fetch strategy |
+| 3   | [DATABASE_DESIGN](docs/DATABASE_DESIGN.md)                             | Mongoose schemas, indexes, GridFS, compression, backups             |
+| 4   | [DRAWING_ENGINE_DESIGN](docs/DRAWING_ENGINE_DESIGN.md)                 | Input pipeline, brushes, pressure, WebGL2 renderer, tools           |
+| 5   | [REALTIME_COLLABORATION_DESIGN](docs/REALTIME_COLLABORATION_DESIGN.md) | Yjs/Hocuspocus, event flows, conflicts, undo, reconnect             |
+| 6   | [UI_UX_DESIGN](docs/UI_UX_DESIGN.md)                                   | Design language, desktop/tablet/mobile layouts, a11y                |
+| 7   | [SECURITY_PLAN](docs/SECURITY_PLAN.md)                                 | Threat model, authz matrix, sessions, sharing links                 |
+| 8   | [IMPLEMENTATION_ROADMAP](docs/IMPLEMENTATION_ROADMAP.md)               | 10 phases, exit criteria, testing, risks                            |
+| 9   | [TECHNICAL_DECISIONS](docs/TECHNICAL_DECISIONS.md)                     | ADRs comparing alternatives                                         |
 
-## Planned stack (summary)
+### Phase 1 deviations from the plan
 
-- **Web:** Next.js 16 (App Router), TypeScript, Tailwind + Radix, TanStack Query, Zustand
-- **Auth:** Auth.js v5 with Google, database sessions in an httpOnly cookie
-- **Data:** MongoDB Atlas + Mongoose; binaries in GridFS
-- **Drawing:** a custom WebGL2 tile renderer with Pointer Events (pressure and tilt)
-- **Realtime:** Yjs CRDT + Hocuspocus WebSocket server (a separate Node service)
-- **Monorepo:** pnpm workspaces: `apps/web`, `apps/realtime`, `packages/engine`, `packages/shared`
-
-## Prerequisites (for later phases)
-
-- Node.js 22.15+ (26.x preferred), pnpm 9+
-- A MongoDB Atlas cluster (replica set; transactions are required)
-- A Google Cloud OAuth client (Web application)
-- Secrets go in `.env.local` files only. They are never committed (see `.gitignore`).
+- **npm workspaces instead of pnpm.** pnpm isn't installed on this machine, and npm workspaces need no extra global tool. Switching later is mechanical.
+- **Our own Mongoose adapter for Auth.js instead of `@auth/mongodb-adapter`.** That package peers on MongoDB driver v6, while Mongoose 9 uses driver v7. Our adapter is small and tested, and it keeps one set of schemas.
+- **Auth.js is `next-auth@5.0.0-beta.32`, pinned exactly.** v5 has no stable release yet.
+- **Playwright and CI are deferred to Phase 2.** Phase 1 end-to-end coverage comes from `scripts/smoke-auth.mjs`.
+- **A nonce-based CSP is deferred to Phase 9** as planned. Baseline security headers are set in `next.config.ts`.

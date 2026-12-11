@@ -49,7 +49,14 @@ DrawTogether is a browser-based digital painting studio. It aims to feel like de
 | Area | Status |
 |---|---|
 | Planning documents | ✅ Written |
-| Every application feature | ⏳ Planned. No code yet. |
+| Project foundation (Next.js 16, TS, Tailwind/Radix, ESLint, Prettier, Vitest) | ✅ Phase 1 |
+| MongoDB connection (Mongoose, cached connection), User/Account/Session models | ✅ Phase 1. Tested on in-memory MongoDB; Atlas still needs your URI. |
+| Database sessions, httpOnly cookie, sign-out, expiry, protected routes | ✅ Phase 1. End-to-end smoke test on the production build. |
+| Google sign-in | ⚠️ Implemented and tested up to the Google redirect (PKCE/state). The real Google round-trip awaits your OAuth credentials. |
+| Landing, sign-in, lobby placeholder, profile pages | ✅ Phase 1 |
+| "Sign out everywhere" | ⚠️ Implemented; not yet covered by an automated test (server action) |
+| GridFS storage interface | ✅ Interface + implementation with tests; not used by any route yet |
+| Lobby, drawing engine, layers, collaboration, export | ⏳ Planned (Phases 2–10) |
 
 This table will be updated at the end of every phase. A feature is marked ✅ only when it works end to end and is covered by tests. UI mockups don't count.
 

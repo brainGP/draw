@@ -19,3 +19,5 @@ test-results/
 .vscode/*
 !.vscode/extensions.json
 .idea/
+npm-debug.log*
+.vercel
