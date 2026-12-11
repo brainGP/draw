@@ -1,4 +1,4 @@
-import { ApiError } from "@/lib/api/errors";
+import { readBodyLimited } from "@/lib/api/body";
 import { withRoute } from "@/lib/api/route";
 import { THUMBNAIL_MAX_BYTES } from "@/lib/projects/constants";
 import { openThumbnail, setThumbnail } from "@/lib/projects/service";
@@ -23,13 +23,14 @@ export const GET = withRoute<Params>({}, async ({ req, params, user }) => {
   return new Response(stream, { headers: { ...headers, "Content-Length": String(stat.length) } });
 });
 
-/** PUT raw PNG/WebP bytes (≤ 256 KB). Editors and owners only. */
+/**
+ * PUT raw PNG/WebP bytes (≤ 256 KB). Editors and owners only. The body is read only after
+ * authorization, with the size limit enforced while streaming (never trusting
+ * Content-Length), and nothing is stored unless the whole body is valid.
+ */
 export const PUT = withRoute<Params>({}, async ({ req, params, user }) => {
-  const declared = Number(req.headers.get("content-length") ?? 0);
-  if (declared > THUMBNAIL_MAX_BYTES) {
-    throw new ApiError(413, "PAYLOAD_TOO_LARGE", "Thumbnail is too large");
-  }
-  const bytes = new Uint8Array(await req.arrayBuffer());
-  const project = await setThumbnail(user!.id, params.id, bytes);
+  const project = await setThumbnail(user!.id, params.id, () =>
+    readBodyLimited(req, THUMBNAIL_MAX_BYTES),
+  );
   return Response.json({ project }, { headers: { "Cache-Control": "private, no-store" } });
 });

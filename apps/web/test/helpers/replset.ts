@@ -1,6 +1,7 @@
 import mongoose from "mongoose";
 import { MongoMemoryReplSet } from "mongodb-memory-server";
 import { Project } from "@/models/Project";
+import { ProjectOpen } from "@/models/ProjectOpen";
 import { Session } from "@/models/Session";
 import { User } from "@/models/User";
 
@@ -17,10 +18,20 @@ export async function startReplSet(dbName = "drawtogether_test") {
   process.env.MONGODB_DB = dbName;
   const { connectDB } = await import("@/lib/db/connect");
   await connectDB();
-  await Promise.all([User.syncIndexes(), Project.syncIndexes(), Session.syncIndexes()]);
+  await Promise.all([
+    User.syncIndexes(),
+    Project.syncIndexes(),
+    Session.syncIndexes(),
+    ProjectOpen.syncIndexes(),
+  ]);
   return {
     async reset() {
-      await Promise.all([User.deleteMany({}), Project.deleteMany({}), Session.deleteMany({})]);
+      await Promise.all([
+        User.deleteMany({}),
+        Project.deleteMany({}),
+        Session.deleteMany({}),
+        ProjectOpen.deleteMany({}),
+      ]);
       const db = mongoose.connection.db!;
       for (const c of await db.listCollections({}, { nameOnly: true }).toArray()) {
         if (c.name.startsWith("thumbnails.")) await db.collection(c.name).deleteMany({});

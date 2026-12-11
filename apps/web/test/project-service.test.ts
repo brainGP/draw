@@ -4,7 +4,6 @@ import { ApiError } from "@/lib/api/errors";
 import { MAX_PROJECTS_PER_USER } from "@/lib/projects/constants";
 import {
   createProject,
-  decodeCursor,
   deleteProject,
   duplicateProject,
   getProject,
@@ -192,9 +191,8 @@ describe("read, list, search, sort, paginate", () => {
     }
   });
 
-  it("rejects tampered cursors", async () => {
+  it("rejects tampered cursors (details in cursor.test.ts)", async () => {
     const ada = await makeUser();
-    expect(() => decodeCursor("not-base64-json")).toThrow(ApiError);
     const evil = Buffer.from(JSON.stringify({ v: { $gt: "" }, id: "x" })).toString("base64url");
     await expectApiError(listProjects(ada, { cursor: evil }), 400);
   });
@@ -241,7 +239,7 @@ describe("update and rename", () => {
     expect((await Project.findById(p.id).lean())?.ownerId.toString()).toBe(ada);
   });
 
-  it("opening updates lastOpenedAt but not updatedAt", async () => {
+  it("opening updates the user's lastOpenedAt but not the project's updatedAt", async () => {
     const ada = await makeUser();
     const p = await createProject(ada, input());
     await new Promise((r) => setTimeout(r, 15));
@@ -279,13 +277,12 @@ describe("duplicate", () => {
     expect((await getQuota(bob)).used).toBe(1);
     expect((await getQuota(ada)).used).toBe(1);
 
-    // The thumbnail is copied into a new file owned by the new project.
-    const srcDoc = await Project.findById(src.id).lean();
-    const copyDoc = await Project.findById(copy.id).lean();
-    expect(copyDoc?.thumbnailFileId).toBeTruthy();
-    expect(copyDoc!.thumbnailFileId!.toString()).not.toBe(srcDoc!.thumbnailFileId!.toString());
-    const stat = await storage.stat("thumbnails", copyDoc!.thumbnailFileId!.toString());
-    expect(stat?.metadata.projectId).toBe(copy.id);
+    // The source thumbnail (which may show artwork) is not copied: artwork isn't copied
+    // until Phase 6. The copy has no thumbnail and no files of its own yet.
+    expect(copy.thumbnailUrl).toBeNull();
+    expect((await Project.findById(copy.id).lean())?.thumbnailFileId).toBeNull();
+    expect(await storage.listByProject("thumbnails", copy.id)).toHaveLength(0);
+    expect(await storage.listByProject("thumbnails", src.id)).toHaveLength(1);
   });
 
   it("supports a custom name, truncates long names, and respects limits and access", async () => {

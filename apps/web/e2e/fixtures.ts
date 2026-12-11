@@ -29,7 +29,7 @@ export const test = base.extend<Fixtures>({
     const client = await MongoClient.connect(uri);
     const db = client.db(dbName);
     await Promise.all(
-      ["users", "sessions", "projects"].map((c) => db.collection(c).deleteMany({})),
+      ["users", "sessions", "projects", "projectopens"].map((c) => db.collection(c).deleteMany({})),
     );
     await provide(db);
     await client.close();
@@ -83,7 +83,6 @@ export const test = base.extend<Fixtures>({
         collaborators: [],
         permissions: { linkAccess: "none", collaboratorsCanDuplicate: true },
         lastEditedBy: owner.id,
-        lastOpenedAt: now,
         deletedAt: null,
         createdAt: now,
         updatedAt: now,
@@ -92,6 +91,10 @@ export const test = base.extend<Fixtures>({
       if (!fields.deletedAt) {
         await db.collection("users").updateOne({ _id: owner.id }, { $inc: { projectCount: 1 } });
       }
+      // The owner "opened" it at creation, as the app records for new canvases.
+      await db
+        .collection("projectopens")
+        .insertOne({ userId: owner.id, projectId: insertedId, openedAt: now });
       return insertedId;
     });
   },

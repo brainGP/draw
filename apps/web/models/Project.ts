@@ -61,7 +61,7 @@ const ProjectSchema = new Schema(
       collaboratorsCanDuplicate: { type: Boolean, default: true },
     },
     lastEditedBy: { type: Schema.Types.ObjectId, ref: "User", default: null },
-    lastOpenedAt: { type: Date, default: null },
+    // "Recently opened" is per user: see models/ProjectOpen.ts (not stored on the project).
     /** Soft delete. Non-null = in "Recently deleted". */
     deletedAt: { type: Date, default: null },
   },
@@ -74,7 +74,6 @@ const nameCollation = { locale: "en", strength: 2 } as const;
 ProjectSchema.index({ ownerId: 1, deletedAt: 1, updatedAt: -1, _id: -1 });
 ProjectSchema.index({ ownerId: 1, deletedAt: 1, createdAt: -1, _id: -1 });
 ProjectSchema.index({ ownerId: 1, deletedAt: 1, name: 1, _id: 1 }, { collation: nameCollation });
-ProjectSchema.index({ ownerId: 1, deletedAt: 1, lastOpenedAt: -1 });
 // "Shared with me" and the access check for collaborators.
 ProjectSchema.index({ "collaborators.userId": 1, deletedAt: 1, updatedAt: -1 });
 

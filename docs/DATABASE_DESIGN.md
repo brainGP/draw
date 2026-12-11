@@ -44,7 +44,6 @@ erDiagram
   permissions: { linkAccess: 'none'|'viewer'|'editor' (default 'none'),     // Phase 7
                  collaboratorsCanDuplicate: Boolean (default true) },
   lastEditedBy: ObjectId | null,
-  lastOpenedAt: Date | null,                 // set on create/duplicate and on open
   deletedAt:    Date | null,                 // soft delete ("Recently deleted")
   createdAt, updatedAt                       // Mongoose timestamps
 }
@@ -52,11 +51,10 @@ erDiagram
 { ownerId: 1, deletedAt: 1, updatedAt: -1, _id: -1 }
 { ownerId: 1, deletedAt: 1, createdAt: -1, _id: -1 }
 { ownerId: 1, deletedAt: 1, name: 1, _id: 1 }   collation { locale: 'en', strength: 2 }
-{ ownerId: 1, deletedAt: 1, lastOpenedAt: -1 }
 { 'collaborators.userId': 1, deletedAt: 1, updatedAt: -1 }   // "Shared with me" + access checks
 ```
 
-**Timestamps.** `updatedAt` means *last modified*. It changes on rename and on any update, and records `lastEditedBy`. Opening a project, uploading a thumbnail, deleting and restoring use `{ timestamps: false }`, so they don't count as edits.
+**Timestamps.** `updatedAt` means *last modified*. It changes on rename and on any update, and records `lastEditedBy`. Uploading a thumbnail, deleting and restoring use `{ timestamps: false }`, so they don't count as edits. Opening a project doesn't write to the project at all (see `projectopens` below).
 
 **The per-user limit (100 canvases)** is a counter on `users.projectCount`, checked with an atomic conditional update inside a transaction:
 ```js
@@ -76,6 +74,19 @@ users.updateOne({ _id: me, projectCount: { $lt: 100 } }, { $inc: { projectCount:
   - "Shared with me" uses a multikey index on `collaborators.userId`.
 - *Trade-off:* "my projects" is an `$or` of owner and collaborator. Each branch uses its own index.
 - *When to revisit:* if per-member data grows (for example a per-user last-opened time or notification settings), or collaborator counts approach the document limit. Moving to a `memberships` collection would then be a straightforward migration.
+
+### projectopens ✅ implemented (pre-Phase 3 hardening), `apps/web/models/ProjectOpen.ts`
+```ts
+{ userId: ObjectId, projectId: ObjectId, openedAt: Date }
+unique (userId, projectId)                 // upserted on open; one record per user and project
+(userId, openedAt: -1, projectId: -1)      // "Recently opened" with a keyset cursor
+(projectId)                                // cleanup on permanent delete
+(openedAt) TTL 365 days                    // old activity expires on its own
+```
+- *Why:* "Recently opened" is per-user state. It used to be a `lastOpenedAt` field on the shared project, so a collaborator opening a canvas reordered the owner's list, and every open wrote to the project (review finding F2).
+- Records are written on create, on duplicate (for the person duplicating) and on `POST /api/projects/[id]/open`, which requires view access.
+- The list joins back to `projects` with the normal access filter. Trashed, unshared and purged projects therefore never appear, and a record never grants access.
+- A permanent delete removes the project's records. Records of projects a user lost access to are skipped when listing and expire through the TTL index.
 
 ### invites### invites
 ```ts
@@ -120,10 +131,15 @@ filter = all    → { $or: [{ ownerId: me }, { 'collaborators.userId': me }], de
          shared → { 'collaborators.userId': me, deletedAt: null }
          trash  → { ownerId: me, deletedAt: { $ne: null } }
 search q        → { name: { $regex: escapeRegex(q), $options: 'i' } }   // literal, case-insensitive
-cursor (opaque base64url {v, id}) → { $or: [{ field: { $lt: v } }, { field: v, _id: { $lt: id } }] }
+cursor (signed token, see below) → { $or: [{ field: { $lt: v } }, { field: v, _id: { $lt: id } }] }
+sort opened → walk projectopens(userId, openedAt desc) and join to projects with the filter above
 sort            → { [field]: dir, _id: dir }   (+ collation for name)
 ```
-- **Pagination:** keyset cursors, with one extra row fetched to detect `nextCursor`. Results are stable while data changes, with no skip cost. Malformed or tampered cursors get a 400.
+- **Pagination:** keyset cursors, with one extra row fetched to detect `nextCursor`. Results are stable while data changes, with no skip cost.
+- **Page tokens are signed** (`lib/projects/cursor.ts`): `base64url(JSON {s, v, id}).base64url(HMAC-SHA256)`, truncated to 16 bytes.
+  - The key is derived with HKDF from `AUTH_SECRET`.
+  - The signature also covers the user id, so a token works only for the user it was issued to, and only for its sort.
+  - Malformed, altered, forged or mismatched tokens all get the same 400, "Invalid page token" (finding F3). Tokens don't expire, because access is re-checked on every query.
 - **People:** owner and last-editor names and avatars are resolved with one batched `users` query per page.
 - **NoSQL injection protection:**
   - Mongoose `sanitizeFilter` is on globally, so `$`-operators in user-supplied values become literal `$eq` matches.
@@ -151,7 +167,17 @@ Every file's `metadata` holds `{ projectId, kind, createdBy, contentType, sha256
 
 Uploads are validated by signature but **not yet re-encoded** server-side; that's planned for Phase 9.
 
-Duplicating a project copies its thumbnail into a new file, so file ids are never shared between projects. Purging a project deletes its thumbnail. The generic `/api/files/[id]` route is planned for Phase 6.
+**Duplicating a project does not copy its thumbnail.** Artwork isn't copied until Phase 6, so the source thumbnail could show art the copy lacks. The copy shows its background preview until its first open renders a thumbnail.
+
+**Concurrency and cleanup (finding F1):**
+- An upload stores a new immutable file. It then swaps `thumbnailFileId` atomically with `findOneAndUpdate(..., { returnDocument: "before" })` and deletes exactly the file it replaced.
+- If the swap matches nothing (the project was trashed or purged meanwhile) or fails, the upload deletes its own file and returns 404.
+- After every upload, a sweep deletes the project's unreferenced files older than a 10-minute grace period (leftovers from crashes or failed deletes). The grace period protects uploads in flight.
+- Permanent deletion uses `findOneAndDelete`, then deletes **all** of the project's files.
+- Files are listed through a `thumbnails.files` index on `{metadata.projectId, uploadDate}`. It's created lazily by the storage layer, like the driver's own GridFS indexes.
+- Request bodies are size-limited while streaming (finding F4), so oversized uploads never reach storage.
+
+**Trash privacy (finding F7):** while a project is in the trash, only the owner can fetch its thumbnail. The generic `/api/files/[id]` route is planned for Phase 6.
 
 Access always goes through `/api/files/[id]`, which loads `metadata.projectId` and checks membership before streaming. Responses carry `ETag: sha256`, `Cache-Control: private, max-age=31536000, immutable` (files are immutable and each new version gets a new id), and `X-Content-Type-Options: nosniff`.
 

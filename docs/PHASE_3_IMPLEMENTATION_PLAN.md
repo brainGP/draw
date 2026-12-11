@@ -37,6 +37,8 @@ Repository state:
 - Only `.env.example` is tracked, and no secrets are in history.
 - Tests at review time: 100 unit/API, 11 E2E and 26 smoke checks, all passing.
 
+**Update (2026-12-12):** F1, F2, F3, F4, F5 (through F4's byte counter), F7 and D5 are **fixed** in the `fix: harden project storage and activity tracking` commit, with regression tests. The `opened`-index part of F12 is resolved by F2 (that index was removed); its "Shared with me" part remains. The other findings remain open as listed.
+
 **Severity:** P1 = fix before Phase 3; P2 = fix during Phase 3; P3 = track. "Confirmed" means reproduced by a probe; "Code review" means found by reading the code, not executed.
 
 | # | Sev | Area | Finding | Evidence | Fix |

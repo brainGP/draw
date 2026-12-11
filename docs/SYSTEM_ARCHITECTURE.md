@@ -86,7 +86,7 @@ drawtogether/
 | Method & path | Role | Purpose |
 |---|---|---|
 | `GET/POST /api/auth/*` | – | Auth.js |
-| `GET /api/projects?q=&sort=&scope=&limit=&cursor=` ✅ | member | List own and shared projects. Sorts: `updated\|created\|name\|opened`; scopes: `all\|owned\|shared\|trash`; keyset cursor. |
+| `GET /api/projects?q=&sort=&scope=&limit=&cursor=` ✅ | member | List own and shared projects. Sorts: `updated\|created\|name\|opened`; scopes: `all\|owned\|shared\|trash`; signed keyset page token. |
 | `GET /api/projects/quota` ✅ | user | `{ used, limit }` |
 | `POST /api/projects` ✅ | user | Create (201). Enforces the 100 cap; returns 409 `PROJECT_LIMIT_REACHED` when full. |
 | `GET /api/projects/[id]` ✅ | member | Read |
@@ -95,7 +95,7 @@ drawtogether/
 | `DELETE /api/projects/[id]` ✅ | owner | Soft delete (204). `?permanent=true` purges, only from the trash. |
 | `POST /api/projects/[id]/restore` ✅ | owner | Restore from the trash (needs a free slot) |
 | `POST /api/projects/[id]/duplicate` ✅ | member\* | Copy into your own projects (201; counts toward the cap). \*Collaborators only when `permissions.collaboratorsCanDuplicate` allows it. |
-| `POST /api/projects/[id]/open` ✅ | member | Sets `lastOpenedAt` (for the Recent strip) without changing "last modified" |
+| `POST /api/projects/[id]/open` ✅ | member | Records *the caller's* last open in `projectopens` (for their Recent strip). Never writes to the project. |
 | `GET /api/projects/[id]/thumbnail` ✅ | member | Streams from GridFS with an ETag (304 support), `private, immutable`, `nosniff`, `CSP: sandbox` |
 | `GET/PATCH/DELETE /api/projects/[id]/members` | owner | Manage roles, remove members |
 | `GET/POST/DELETE /api/projects/[id]/invites` | owner | Create and revoke share links |

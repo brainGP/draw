@@ -1,7 +1,9 @@
 import "server-only";
 import { connection } from "next/server";
+import { Error as MongooseError } from "mongoose";
 import { z } from "zod";
 import { getCurrentUser, type CurrentUser } from "@/lib/auth/session";
+import { readBodyLimited } from "@/lib/api/body";
 import { ApiError, type ApiErrorBody } from "@/lib/api/errors";
 
 type Ctx<P> = { params: Promise<P> };
@@ -68,6 +70,11 @@ export function withRoute<P = Record<string, never>, B extends z.ZodType | undef
     } catch (err) {
       if (err instanceof ApiError) return jsonError(err, requestId);
       if (err instanceof z.ZodError) return jsonError(validationError(err), requestId);
+      // A value that can't be cast to the schema type (e.g. a malformed id) is a client
+      // error. The message is generic: cast details name internal fields.
+      if (err instanceof MongooseError.CastError) {
+        return jsonError(ApiError.badRequest("Invalid request"), requestId);
+      }
       console.error(JSON.stringify({ level: "error", requestId, msg: String(err) }));
       return jsonError(new ApiError(500, "INTERNAL", "Something went wrong"), requestId);
     }
@@ -84,15 +91,21 @@ export function validationError(err: z.ZodError): ApiError {
   return ApiError.badRequest(err.issues[0]?.message ?? "Invalid request", { fields });
 }
 
-/** Reads a JSON body with size and content-type checks (validation is done by the caller). */
+/**
+ * Reads a JSON body with a streaming byte limit (see readBodyLimited) and a content-type
+ * check. Validation is done by the caller. An empty body reads as `undefined`.
+ */
 export async function readJson(req: Request, maxBytes = MAX_JSON_BYTES): Promise<unknown> {
-  const len = Number(req.headers.get("content-length") ?? 0);
-  if (len > maxBytes) throw new ApiError(413, "PAYLOAD_TOO_LARGE", "Body too large");
   if (!req.headers.get("content-type")?.includes("application/json")) {
     throw ApiError.badRequest("Expected application/json");
   }
-  const text = await req.text();
-  if (text.length > maxBytes) throw new ApiError(413, "PAYLOAD_TOO_LARGE", "Body too large");
+  const bytes = await readBodyLimited(req, maxBytes);
+  let text: string;
+  try {
+    text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+  } catch {
+    throw ApiError.badRequest("Malformed JSON");
+  }
   if (text.trim() === "") return undefined;
   try {
     return JSON.parse(text);

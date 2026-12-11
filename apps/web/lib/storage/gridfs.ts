@@ -16,6 +16,7 @@ type GridFSDoc = {
  */
 export function createGridFSStorage(getConnection: () => Promise<Connection>): BinaryStorage {
   const buckets = new Map<StorageBucket, mongo.GridFSBucket>();
+  const indexed = new Map<StorageBucket, Promise<unknown>>();
 
   async function bucketFor(name: StorageBucket) {
     const conn = await getConnection();
@@ -23,6 +24,18 @@ export function createGridFSStorage(getConnection: () => Promise<Connection>): B
     if (!b) {
       b = new mongo.GridFSBucket(conn.db!, { bucketName: name });
       buckets.set(name, b);
+    }
+    // Like the driver's own lazy GridFS indexes: one small, idempotent index per bucket so
+    // per-project lookups (garbage collection) never scan the files collection.
+    if (!indexed.has(name)) {
+      const p = conn
+        .db!.collection(`${name}.files`)
+        .createIndex({ "metadata.projectId": 1, uploadDate: 1 }, { name: "projectId_uploadDate" })
+        .catch((err: unknown) => {
+          indexed.delete(name); // retry next time; lookups still work without it
+          console.error(JSON.stringify({ level: "warn", msg: "gridfs index", err: String(err) }));
+        });
+      indexed.set(name, p);
     }
     return b;
   }
@@ -45,12 +58,18 @@ export function createGridFSStorage(getConnection: () => Promise<Connection>): B
         sha256: createHash("sha256").update(data).digest("hex"),
       };
       const upload = b.openUploadStream(metadata.sha256, { metadata });
-      await new Promise<void>((resolve, reject) => {
-        Readable.from([Buffer.from(data)])
-          .pipe(upload)
-          .on("finish", resolve)
-          .on("error", reject);
-      });
+      try {
+        await new Promise<void>((resolve, reject) => {
+          upload.once("finish", resolve);
+          upload.once("error", reject);
+          // A Buffer view over the same memory: no copy.
+          upload.end(Buffer.from(data.buffer, data.byteOffset, data.byteLength));
+        });
+      } catch (err) {
+        // Remove any chunks already written so a failed write leaves no partial file.
+        await upload.abort().catch(() => {});
+        throw err;
+      }
       return {
         id: upload.id.toString(),
         bucket,
@@ -84,6 +103,14 @@ export function createGridFSStorage(getConnection: () => Promise<Connection>): B
         // Deleting a missing file is a no-op for callers.
         if (!(err instanceof Error && /not found/i.test(err.message))) throw err;
       });
+    },
+
+    async listByProject(bucket, projectId, options = {}) {
+      const b = await bucketFor(bucket);
+      const filter: Record<string, unknown> = { "metadata.projectId": projectId };
+      if (options.uploadedBefore) filter.uploadDate = { $lt: options.uploadedBefore };
+      const docs = (await b.find(filter).toArray()) as unknown as GridFSDoc[];
+      return docs.map((d) => toFile(bucket, d));
     },
   };
 }

@@ -4,9 +4,11 @@ import { ApiError } from "@/lib/api/errors";
 import { connectDB } from "@/lib/db/connect";
 import { storage } from "@/lib/storage";
 import { Project, PROJECT_NAME_COLLATION, type ProjectDoc } from "@/models/Project";
+import { ProjectOpen } from "@/models/ProjectOpen";
 import { User } from "@/models/User";
 import { can, roleFor, type ProjectAction } from "./authz";
 import { MAX_PROJECTS_PER_USER, NAME_MAX, THUMBNAIL_MAX_BYTES } from "./constants";
+import { decodeCursor, encodeCursor } from "./cursor";
 import {
   CreateProjectInput,
   DuplicateProjectInput,
@@ -20,6 +22,7 @@ import {
 
 type LeanProject = ProjectDoc & { _id: Types.ObjectId; createdAt: Date; updatedAt: Date };
 type LeanPerson = { _id: Types.ObjectId; name?: string | null; image?: string | null };
+type OpenedMap = Map<string, Date>;
 
 export const LIMIT_REACHED_CODE = "PROJECT_LIMIT_REACHED";
 
@@ -108,7 +111,12 @@ async function peopleById(ids: (Types.ObjectId | null | undefined)[]) {
   return new Map(users.map((u) => [u._id.toString(), u]));
 }
 
-function toDTO(p: LeanProject, userId: string, people: Map<string, LeanPerson>): ProjectDTO {
+function toDTO(
+  p: LeanProject,
+  userId: string,
+  people: Map<string, LeanPerson>,
+  opened: OpenedMap,
+): ProjectDTO {
   const person = (id: Types.ObjectId | null | undefined) => {
     if (!id) return null;
     const u = people.get(id.toString());
@@ -131,47 +139,63 @@ function toDTO(p: LeanProject, userId: string, people: Map<string, LeanPerson>):
     collaboratorCount: p.collaborators?.length ?? 0,
     createdAt: p.createdAt.toISOString(),
     updatedAt: p.updatedAt.toISOString(),
-    lastOpenedAt: p.lastOpenedAt ? p.lastOpenedAt.toISOString() : null,
+    // When *this user* last opened it (per-user activity, never another user's).
+    lastOpenedAt: opened.get(p._id.toString())?.toISOString() ?? null,
     deletedAt: p.deletedAt ? p.deletedAt.toISOString() : null,
   };
 }
 
-async function toDTOs(projects: LeanProject[], userId: string) {
-  const people = await peopleById(projects.flatMap((p) => [p.ownerId, p.lastEditedBy]));
-  return projects.map((p) => toDTO(p, userId, people));
+/** This user's last-open times for the given projects (one indexed query). */
+async function openedByUser(userId: string, projectIds: Types.ObjectId[]): Promise<OpenedMap> {
+  if (projectIds.length === 0) return new Map();
+  const rows = await ProjectOpen.find({
+    userId: new Types.ObjectId(userId),
+    projectId: trusted({ $in: projectIds }),
+  })
+    .select({ projectId: 1, openedAt: 1, _id: 0 })
+    .lean<{ projectId: Types.ObjectId; openedAt: Date }[]>();
+  return new Map(rows.map((r) => [r.projectId.toString(), r.openedAt]));
 }
 
-/* -------------------------------------------------------------- cursor codec */
-
-type Cursor = { v: string | number; id: string };
-
-export function encodeCursor(c: Cursor) {
-  return Buffer.from(JSON.stringify(c)).toString("base64url");
+async function toDTOs(projects: LeanProject[], userId: string, opened?: OpenedMap) {
+  const [people, openedMap] = await Promise.all([
+    peopleById(projects.flatMap((p) => [p.ownerId, p.lastEditedBy])),
+    opened ??
+      openedByUser(
+        userId,
+        projects.map((p) => p._id),
+      ),
+  ]);
+  return projects.map((p) => toDTO(p, userId, people, openedMap));
 }
 
-export function decodeCursor(raw: string | undefined): Cursor | null {
-  if (!raw) return null;
+/** Records that `userId` opened `projectId` now. Idempotent; safe under concurrent calls. */
+async function recordOpen(
+  userId: Types.ObjectId,
+  projectId: Types.ObjectId,
+  session?: ClientSession,
+): Promise<Date> {
+  const openedAt = new Date();
+  const run = () =>
+    ProjectOpen.updateOne(
+      { userId, projectId },
+      { $set: { openedAt } },
+      { upsert: true, ...(session ? { session } : {}) },
+    );
   try {
-    const c = JSON.parse(Buffer.from(raw, "base64url").toString("utf8"));
-    if (
-      c &&
-      (typeof c.v === "string" || typeof c.v === "number") &&
-      typeof c.id === "string" &&
-      /^[a-f0-9]{24}$/i.test(c.id)
-    ) {
-      return c;
-    }
-  } catch {
-    /* fall through */
+    await run();
+  } catch (err) {
+    // Two first-time opens can race on the unique index; the loser just updates.
+    if ((err as { code?: number }).code !== 11000) throw err;
+    await run();
   }
-  throw ApiError.badRequest("Invalid cursor");
+  return openedAt;
 }
 
 const SORTS = {
   updated: { field: "updatedAt", dir: -1 },
   created: { field: "createdAt", dir: -1 },
   name: { field: "name", dir: 1 },
-  opened: { field: "lastOpenedAt", dir: -1 },
 } as const;
 
 /* ---------------------------------------------------------------- operations */
@@ -195,21 +219,28 @@ export async function createProject(userId: string, raw: unknown): Promise<Proje
           ...input,
           ownerId: owner,
           lastEditedBy: owner,
-          lastOpenedAt: new Date(),
         },
       ],
       { session },
     );
-    return doc.toObject() as LeanProject;
+    // A new canvas opens straight away, so it starts in the creator's "Recently opened".
+    const openedAt = await recordOpen(owner, doc._id, session);
+    return { project: doc.toObject() as LeanProject, openedAt };
   });
-  return (await toDTOs([created], userId))[0];
+  return (
+    await toDTOs(
+      [created.project],
+      userId,
+      new Map([[created.project._id.toString(), created.openedAt]]),
+    )
+  )[0];
 }
 
 export async function listProjects(userId: string, raw: unknown): Promise<ProjectListDTO> {
   const q = ListProjectsQuery.parse(raw);
   await connectDB();
   const me = oid(userId, false);
-  const { field, dir } = SORTS[q.sort];
+  const cursor = decodeCursor(q.cursor, q.sort, userId);
 
   const live = { deletedAt: null };
   const filter: Record<string, unknown> =
@@ -224,7 +255,25 @@ export async function listProjects(userId: string, raw: unknown): Promise<Projec
   const and: Record<string, unknown>[] = [filter];
   if (q.q) and.push({ name: trusted({ $regex: escapeRegex(q.q), $options: "i" }) });
 
-  const cursor = decodeCursor(q.cursor);
+  const [{ items, nextCursor }, quota] = await Promise.all([
+    q.sort === "opened"
+      ? listRecentlyOpened(me, userId, and, q.limit, cursor)
+      : listByProjectField(userId, and, q.sort, q.limit, cursor),
+    getQuota(userId),
+  ]);
+  return { items, nextCursor, quota };
+}
+
+type Cursor = ReturnType<typeof decodeCursor>;
+
+async function listByProjectField(
+  userId: string,
+  and: Record<string, unknown>[],
+  sort: "updated" | "created" | "name",
+  limit: number,
+  cursor: Cursor,
+) {
+  const { field, dir } = SORTS[sort];
   if (cursor) {
     const v = field === "name" ? String(cursor.v) : new Date(Number(cursor.v));
     const cmp = dir === 1 ? "$gt" : "$lt";
@@ -235,25 +284,93 @@ export async function listProjects(userId: string, raw: unknown): Promise<Projec
       ],
     });
   }
-
   const query = Project.find(and.length === 1 ? and[0] : { $and: and })
     .sort({ [field]: dir, _id: dir })
-    .limit(q.limit + 1);
+    .limit(limit + 1);
   if (field === "name") query.collation(PROJECT_NAME_COLLATION);
   const rows = await query.lean<LeanProject[]>();
 
-  const page = rows.slice(0, q.limit);
+  const page = rows.slice(0, limit);
   const last = page.at(-1);
   const nextCursor =
-    rows.length > q.limit && last
-      ? encodeCursor({
-          v: field === "name" ? last.name : ((last[field] as Date | null)?.getTime() ?? 0),
-          id: last._id.toString(),
-        })
+    rows.length > limit && last
+      ? encodeCursor(
+          {
+            s: sort,
+            v: field === "name" ? last.name : (last[field] as Date).getTime(),
+            id: last._id.toString(),
+          },
+          userId,
+        )
       : null;
+  return { items: await toDTOs(page, userId), nextCursor };
+}
 
-  const [items, quota] = await Promise.all([toDTOs(page, userId), getQuota(userId)]);
-  return { items, nextCursor, quota };
+/**
+ * "Recently opened" for this user: walks their own activity records newest first and joins
+ * them to projects with the normal access filter. Records for projects that are trashed,
+ * no longer shared, or gone are skipped, so pages are filled from further records.
+ */
+async function listRecentlyOpened(
+  me: Types.ObjectId,
+  userId: string,
+  and: Record<string, unknown>[],
+  limit: number,
+  cursor: Cursor,
+) {
+  type OpenRow = { projectId: Types.ObjectId; openedAt: Date };
+  const found: { project: LeanProject; openedAt: Date }[] = [];
+  let after = cursor ? { at: new Date(Number(cursor.v)), id: new Types.ObjectId(cursor.id) } : null;
+  const batch = Math.min(limit * 2 + 1, 200);
+
+  // Bounded: each pass consumes `batch` activity records; a user has at most a few hundred.
+  for (let pass = 0; pass < 20 && found.length <= limit; pass++) {
+    const where: Record<string, unknown> = { userId: me };
+    if (after) {
+      where.$or = [
+        { openedAt: trusted({ $lt: after.at }) },
+        { openedAt: after.at, projectId: trusted({ $lt: after.id }) },
+      ];
+    }
+    const opens = await ProjectOpen.find(where)
+      .sort({ openedAt: -1, projectId: -1 })
+      .limit(batch)
+      .select({ projectId: 1, openedAt: 1, _id: 0 })
+      .lean<OpenRow[]>();
+    if (opens.length === 0) break;
+
+    const projects = await Project.find({
+      $and: [...and, { _id: trusted({ $in: opens.map((o) => o.projectId) }) }],
+    }).lean<LeanProject[]>();
+    const byId = new Map(projects.map((p) => [p._id.toString(), p]));
+    for (const o of opens) {
+      const project = byId.get(o.projectId.toString());
+      if (project) found.push({ project, openedAt: o.openedAt });
+      if (found.length > limit) break;
+    }
+    const last = opens.at(-1)!;
+    after = { at: last.openedAt, id: last.projectId };
+    if (opens.length < batch) break;
+  }
+
+  const page = found.slice(0, limit);
+  const last = page.at(-1);
+  const nextCursor =
+    found.length > limit && last
+      ? encodeCursor(
+          { s: "opened", v: last.openedAt.getTime(), id: last.project._id.toString() },
+          userId,
+        )
+      : null;
+  const opened: OpenedMap = new Map(page.map((r) => [r.project._id.toString(), r.openedAt]));
+  return {
+    items: await toDTOs(
+      page.map((r) => r.project),
+      userId,
+      opened,
+    ),
+    nextCursor,
+  };
 }
 
 export async function getProject(userId: string, projectId: string): Promise<ProjectDTO> {
@@ -311,50 +428,20 @@ export async function duplicateProject(
           backgroundColor: src.backgroundColor,
           backgroundTransparent: src.backgroundTransparent,
           // Collaborators and sharing settings are not copied: the copy is private.
+          // The thumbnail is not copied either: artwork isn't copied until Phase 6, so the
+          // source's thumbnail could show art the copy doesn't contain. The copy shows its
+          // background preview, and its first open renders a matching thumbnail.
           lastEditedBy: me,
-          lastOpenedAt: new Date(),
         },
       ],
       { session },
     );
-    return doc.toObject() as LeanProject;
+    const openedAt = await recordOpen(me, doc._id, session);
+    return { project: doc.toObject() as LeanProject, openedAt };
   });
-
-  // Copy the thumbnail into a new immutable file (best effort; never shares file ids).
-  if (src.thumbnailFileId) {
-    try {
-      const fileId = await copyThumbnail(src, userId, copy._id.toString());
-      if (fileId) {
-        await Project.updateOne(
-          { _id: copy._id },
-          { $set: { thumbnailFileId: new Types.ObjectId(fileId) } },
-          { timestamps: false },
-        );
-        copy.thumbnailFileId = new Types.ObjectId(fileId);
-      }
-    } catch (err) {
-      console.error(
-        JSON.stringify({ level: "warn", msg: "thumbnail copy failed", err: String(err) }),
-      );
-    }
-  }
-  return (await toDTOs([copy], userId))[0];
-}
-
-async function copyThumbnail(src: LeanProject, userId: string, newProjectId: string) {
-  const id = src.thumbnailFileId!.toString();
-  const [stat, stream] = await Promise.all([
-    storage.stat("thumbnails", id),
-    storage.open("thumbnails", id),
-  ]);
-  if (!stat || !stream) return null;
-  const bytes = new Uint8Array(await new Response(stream).arrayBuffer());
-  const file = await storage.put("thumbnails", bytes, {
-    projectId: newProjectId,
-    createdBy: userId,
-    contentType: stat.metadata.contentType,
-  });
-  return file.id;
+  return (
+    await toDTOs([copy.project], userId, new Map([[copy.project._id.toString(), copy.openedAt]]))
+  )[0];
 }
 
 /** Soft delete: moves the project to "Recently deleted" and frees a slot. Owner only. */
@@ -394,20 +481,26 @@ export async function purgeProject(userId: string, projectId: string): Promise<v
   if (!project.deletedAt) {
     throw ApiError.conflict("Move the project to Recently deleted before deleting it permanently");
   }
-  const res = await Project.deleteOne({ _id: project._id, deletedAt: trusted({ $ne: null }) });
-  if (res.deletedCount === 1 && project.thumbnailFileId) {
-    await storage.delete("thumbnails", project.thumbnailFileId.toString());
-  }
+  // Atomic: the returned document is the state at deletion time, so its thumbnail id is the
+  // one actually referenced then (not a stale copy read before a concurrent upload).
+  const removed = await Project.findOneAndDelete({
+    _id: project._id,
+    ownerId: project.ownerId,
+    deletedAt: trusted({ $ne: null }),
+  }).lean<LeanProject>();
+  if (!removed) return; // already purged by a concurrent request
+
+  await ProjectOpen.deleteMany({ projectId: removed._id });
+  // The project no longer exists, so no file of it can be referenced: remove them all,
+  // including any left by an upload that lost a race. In-flight uploads fail their
+  // reference update and delete their own file.
+  await deleteProjectFiles(removed._id.toString());
 }
 
-/** Records that the project was opened. Does not change "last modified". */
+/** Records that the user opened the project (their own activity only). */
 export async function markOpened(userId: string, projectId: string): Promise<void> {
   const { project } = await loadForAction(userId, projectId, "view");
-  await Project.updateOne(
-    { _id: project._id },
-    { $set: { lastOpenedAt: new Date() } },
-    { timestamps: false },
-  );
+  await recordOpen(oid(userId, false), project._id);
 }
 
 /* ---------------------------------------------------------------- thumbnails */
@@ -422,37 +515,119 @@ export function sniffImageType(bytes: Uint8Array): "image/png" | "image/webp" | 
   return null;
 }
 
-export async function setThumbnail(
-  userId: string,
-  projectId: string,
-  bytes: Uint8Array,
-): Promise<ProjectDTO> {
+/** Files older than this that the project doesn't reference are garbage. */
+export const THUMBNAIL_GC_GRACE_MS = 10 * 60 * 1000;
+
+function logWarn(msg: string, err: unknown) {
+  console.error(JSON.stringify({ level: "warn", msg, err: String(err) }));
+}
+
+async function deleteFileQuietly(id: string) {
+  try {
+    await storage.delete("thumbnails", id);
+  } catch (err) {
+    // Left for the garbage sweep; never fail the request over cleanup.
+    logWarn("thumbnail delete failed", err);
+  }
+}
+
+async function deleteProjectFiles(projectId: string) {
+  try {
+    const files = await storage.listByProject("thumbnails", projectId);
+    await Promise.all(files.map((f) => deleteFileQuietly(f.id)));
+  } catch (err) {
+    logWarn("thumbnail cleanup failed", err);
+  }
+}
+
+/**
+ * Deletes this project's thumbnail files that it doesn't reference and that are older than
+ * the grace period. The grace period protects uploads in flight (stored, reference not yet
+ * set); the reference is read *after* listing, so the current file is never deleted: a file
+ * can only become current through an upload, and uploads are always newer than the grace.
+ */
+export async function sweepThumbnails(projectId: string, now = new Date()): Promise<number> {
+  const candidates = await storage.listByProject("thumbnails", projectId, {
+    uploadedBefore: new Date(now.getTime() - THUMBNAIL_GC_GRACE_MS),
+  });
+  if (candidates.length === 0) return 0;
+  const current = await Project.findById(projectId)
+    .select({ thumbnailFileId: 1 })
+    .lean<{ thumbnailFileId?: Types.ObjectId | null }>();
+  const keep = current?.thumbnailFileId?.toString();
+  const garbage = candidates.filter((f) => f.id !== keep);
+  await Promise.all(garbage.map((f) => deleteFileQuietly(f.id)));
+  return garbage.length;
+}
+
+function validateThumbnail(bytes: Uint8Array) {
   if (bytes.byteLength === 0) throw ApiError.badRequest("Empty image");
   if (bytes.byteLength > THUMBNAIL_MAX_BYTES) {
     throw new ApiError(413, "PAYLOAD_TOO_LARGE", "Thumbnail is too large");
   }
   const contentType = sniffImageType(bytes);
   if (!contentType) throw ApiError.badRequest("Thumbnail must be a PNG or WebP image");
+  return contentType;
+}
 
+/**
+ * Replaces the project's thumbnail. Safe under concurrent uploads, deletes and purges:
+ *
+ * 1. Authorize first, so non-editors never get to send a body (`source` is read after).
+ * 2. Store the new immutable file.
+ * 3. Swap the reference atomically and get the *previous* value back
+ *    (`findOneAndUpdate` with `returnDocument: "before"`). Each upload therefore deletes
+ *    exactly the file it replaced, which nobody references any more.
+ * 4. If the swap matched nothing (project trashed or purged meanwhile) or failed, delete
+ *    our own file, so a project never references a deleted file and no orphan remains.
+ * 5. Sweep leftovers older than the grace period (crashes, failed deletes).
+ */
+export async function setThumbnail(
+  userId: string,
+  projectId: string,
+  source: Uint8Array | (() => Promise<Uint8Array>),
+): Promise<ProjectDTO> {
   const { project } = await loadForAction(userId, projectId, "edit");
+  const bytes = typeof source === "function" ? await source() : source;
+  const contentType = validateThumbnail(bytes);
+
   const file = await storage.put("thumbnails", bytes, {
     projectId: project._id.toString(),
     createdBy: userId,
     contentType,
   });
-  const updated = await Project.findOneAndUpdate(
-    { _id: project._id },
-    { $set: { thumbnailFileId: new Types.ObjectId(file.id) } },
-    { returnDocument: "after", timestamps: false },
-  ).lean<LeanProject>();
-  if (project.thumbnailFileId) {
-    await storage.delete("thumbnails", project.thumbnailFileId.toString()).catch(() => {});
+
+  let before: LeanProject | null;
+  try {
+    before = await Project.findOneAndUpdate(
+      { _id: project._id, deletedAt: null },
+      { $set: { thumbnailFileId: new Types.ObjectId(file.id) } },
+      { returnDocument: "before", timestamps: false },
+    ).lean<LeanProject>();
+  } catch (err) {
+    await deleteFileQuietly(file.id);
+    throw err;
   }
-  return (await toDTOs([updated!], userId))[0];
+  if (!before) {
+    await deleteFileQuietly(file.id);
+    throw ApiError.notFound("Project not found");
+  }
+
+  const replaced = before.thumbnailFileId?.toString();
+  if (replaced && replaced !== file.id) await deleteFileQuietly(replaced);
+  await sweepThumbnails(project._id.toString()).catch((err) => logWarn("thumbnail sweep", err));
+
+  const updated: LeanProject = { ...before, thumbnailFileId: new Types.ObjectId(file.id) };
+  return (await toDTOs([updated], userId))[0];
 }
 
 export async function openThumbnail(userId: string, projectId: string) {
-  const { project } = await loadForAction(userId, projectId, "view", { allowDeleted: true });
+  const { project, role } = await loadForAction(userId, projectId, "view", {
+    allowDeleted: true,
+  });
+  // Trash is private to the owner: collaborators lose access to a trashed project,
+  // including its thumbnail.
+  if (project.deletedAt && role !== "owner") throw ApiError.notFound("Project not found");
   if (!project.thumbnailFileId) throw ApiError.notFound("No thumbnail");
   const id = project.thumbnailFileId.toString();
   const stat = await storage.stat("thumbnails", id);

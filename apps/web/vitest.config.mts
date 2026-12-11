@@ -13,6 +13,8 @@ export default defineConfig({
     environment: "node",
     globalSetup: ["./test/global-setup.ts"],
     include: ["test/**/*.test.ts"],
+    // Test-only value for signing list page tokens; never a real secret.
+    env: { AUTH_SECRET: "vitest-only-not-a-real-secret-0123456789abcdef" },
     testTimeout: 60_000,
     hookTimeout: 120_000,
   },
