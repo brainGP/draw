@@ -90,12 +90,13 @@ drawtogether/
 | `GET /api/projects/quota` ✅ | user | `{ used, limit }` |
 | `POST /api/projects` ✅ | user | Create (201). Enforces the 100 cap; returns 409 `PROJECT_LIMIT_REACHED` when full. |
 | `GET /api/projects/[id]` ✅ | member | Read |
-| `PATCH /api/projects/[id]` ✅ | owner/editor | Name, description, background, dimensions. Resize is owner only. |
+| `PATCH /api/projects/[id]` ✅ | owner/editor | Name, description, background, dimensions. Resize is owner only. Size and background return 409 `CANVAS_LOCKED` once drawing has started (F8). |
 | `POST /api/projects/[id]/rename` ✅ | owner/editor | Rename |
 | `DELETE /api/projects/[id]` ✅ | owner | Soft delete (204). `?permanent=true` purges, only from the trash. |
 | `POST /api/projects/[id]/restore` ✅ | owner | Restore from the trash (needs a free slot) |
 | `POST /api/projects/[id]/duplicate` ✅ | member\* | Copy into your own projects (201; counts toward the cap). \*Collaborators only when `permissions.collaboratorsCanDuplicate` allows it. |
 | `POST /api/projects/[id]/open` ✅ | member | Records *the caller's* last open in `projectopens` (for their Recent strip). Never writes to the project. |
+| `POST /api/projects/[id]/drawing-started` ✅ | owner/editor | F8 (Phase 3 M1): records that a device saved artwork **locally**. No body accepted (413). Idempotent; returns `{ drawingStartedAt }`. Metadata only: no artwork reaches the server. |
 | `GET /api/projects/[id]/thumbnail` ✅ | member | Streams from GridFS with an ETag (304 support), `private, immutable`, `nosniff`, `CSP: sandbox` |
 | `GET/PATCH/DELETE /api/projects/[id]/members` | owner | Manage roles, remove members |
 | `GET/POST/DELETE /api/projects/[id]/invites` | owner | Create and revoke share links |

@@ -128,8 +128,12 @@ export const ProjectDTO = z.object({
   updatedAt: z.string(),
   lastOpenedAt: z.string().nullable(),
   deletedAt: z.string().nullable(),
+  /** When artwork was first saved on some device (local only in Phase 3; see F8). */
+  drawingStartedAt: z.string().nullable(),
 });
 export type ProjectDTO = z.infer<typeof ProjectDTO>;
+
+export const DrawingStartedResponse = z.object({ drawingStartedAt: z.string() });
 
 export const QuotaDTO = z.object({ used: z.number(), limit: z.number() });
 export type QuotaDTO = z.infer<typeof QuotaDTO>;

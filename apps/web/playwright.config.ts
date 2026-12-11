@@ -20,5 +20,19 @@ export default defineConfig({
     trace: "retain-on-failure",
     screenshot: "only-on-failure",
   },
-  projects: [{ name: "chromium", use: { ...devices["Desktop Chrome"] } }],
+  projects: [
+    { name: "chromium", use: { ...devices["Desktop Chrome"] } },
+    // Engine checks on the other browser engines (Playwright-managed builds). The full
+    // cross-browser workspace E2E arrives with the workspace UI in M5.
+    {
+      name: "firefox",
+      testMatch: /engine-(probe|doc)\.spec\.ts/,
+      use: { ...devices["Desktop Firefox"] },
+    },
+    {
+      name: "webkit",
+      testMatch: /engine-(probe|doc)\.spec\.ts/,
+      use: { ...devices["Desktop Safari"] },
+    },
+  ],
 });

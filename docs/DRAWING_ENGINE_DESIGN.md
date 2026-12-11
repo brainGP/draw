@@ -4,7 +4,7 @@ Related: [Document format](DRAWING_DOCUMENT_FORMAT.md) · [Rendering performance
 
 > **Revision 2 (Phase 3 preparation, 2026-12-12).** This revision builds on the original planning design and changes 10 decisions after review. Each change is marked **[R2]**, and §4.0 explains why. **Status: design only. Nothing in this document is implemented yet.**
 
-The engine is a custom WebGL2 painting engine in `packages/engine`. It is framework-free TypeScript plus GLSL ES 3.00. Its **only runtime dependencies are `yjs` and `y-indexeddb`**, and they're used only by the `doc/` module. Rendering, input and tools have none. Their only link to the document is the `DocStore` interface (§4.9), which the Yjs implementation provides. React is never on the drawing path.
+The engine is a custom WebGL2 painting engine in `packages/engine`. It is framework-free TypeScript plus GLSL ES 3.00. Its **only runtime dependencies are `yjs` and `y-indexeddb`** (and their own dependency `lib0`), and they're used only by the `doc/` module. Rendering, input and tools have none. Their only link to the document is the `DocStore` interface (§4.9), which the Yjs implementation provides. React is never on the drawing path.
 
 ## 4.0 What changed in revision 2 and why
 
@@ -301,7 +301,9 @@ interface DocStore {
   blobs: BlobStore;                                          // content-addressed (doc §5)
 }
 ```
-- The Yjs implementation is in [Document format §2](DRAWING_DOCUMENT_FORMAT.md#2-container-yjs). Tests use an in-memory implementation of the same interface for engine unit tests; production always uses Yjs.
+- The Yjs implementation is in [Document format §2](DRAWING_DOCUMENT_FORMAT.md#2-container-yjs). *(M1: implemented as `YDocStore`. A `Y.Doc` runs fully in memory under Node, so engine unit tests use the real Yjs store; no second implementation was needed.)*
+- **Transactions (M1):** `transact(origin, fn)` runs `fn` **once**. Each call on the transaction object is validated immediately against a simulated view, including earlier calls in the same transaction, and queued. Only when `fn` returns are the queued changes applied, in one Yjs transaction. A validation error therefore never leaves a partial change (Yjs has no rollback).
+- **Local persistence (M1):** `LocalPersistence` wraps y-indexeddb (`dt-doc:<projectId>`). It reports **saved** only after confirming the write: a read-only IndexedDB transaction on the same store is ordered after every earlier write, and aborts (quota, cleared storage) are caught at the database, then repaired by a full-state rewrite. IndexedDB unavailable or blocked → **memory-only**, never "saved". It never talks to a server; the F8 drawing-started notification is wired in the web app (`lib/drawing/drawing-started.ts`).
 - **Canonical render order** = the order of the layer's `ops` array. The rendered state of a tile is a fold over the ops that intersect it, in that order. That gives the same pixels on every client, give or take GPU rounding ([Perf §8.6](RENDERING_PERFORMANCE.md#86-determinism-and-golden-tests)).
 - **Optimistic local rendering:** your op is already merged into the tiles. If a *concurrent* remote op lands *before* it in canonical order (possible only in Phase 7), the affected tiles are rebuilt (§4.10).
 

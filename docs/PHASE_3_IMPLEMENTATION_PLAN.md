@@ -2,7 +2,7 @@
 
 Related: [Engine](DRAWING_ENGINE_DESIGN.md) · [Document format](DRAWING_DOCUMENT_FORMAT.md) · [Rendering performance](RENDERING_PERFORMANCE.md) · [Workspace UX](DRAWING_WORKSPACE_UX.md) · [Roadmap](IMPLEMENTATION_ROADMAP.md)
 
-> **Status: approved 2026-12-12 (Option A). M0 (spikes and scaffolding) is complete; M1–M8 have not started.** The pre-Phase 3 hardening (§2) is a separate `fix:` commit. M0 results: [perf/M0_SPIKE_RESULTS.md](perf/M0_SPIKE_RESULTS.md).
+> **Status: approved 2026-12-12 (Option A). M0 and M1 are complete; M2–M8 have not started.** The pre-Phase 3 hardening (§2) is a separate `fix:` commit. Results: [perf/M0_SPIKE_RESULTS.md](perf/M0_SPIKE_RESULTS.md), [perf/M1_RESULTS.md](perf/M1_RESULTS.md).
 
 ## 1. Decisions (approved 2026-12-12)
 
@@ -65,14 +65,15 @@ Repository state:
 | Finding | Blocks | Note |
 |---|---|---|
 | F6 | Phase 10 (deployment) | Deployment checklist item; unaffected by Phase 3. |
-| F8 | **Decision needed before M1** | Design gap found in M0: the planned guard (“409 when the project has drawing data, `hasDocument` flag”) needs the server to know a drawing exists, but Phase 3 persistence is local-only (D3), so the server never learns it. Options: (a) the client sets a server-side `hasDocument` flag on its first local commit (one small `PATCH`, no artwork leaves the device); (b) treat `width`/`height`/`background` as immutable from Phase 3 on; (c) the client reconciles `meta` from the project on open, so the project record stays authoritative. M1 defines `meta`, so this must be chosen then. Recommendation: (a). |
+| F8 | **Server side done in M1; workspace wiring in M5** | Option (a) approved. `projects.drawingStartedAt` + `POST /api/projects/[id]/drawing-started` (owner/editor, no body, atomic, idempotent). `PATCH` returns 409 `CANVAS_LOCKED` for size/background once set; duplicates don't copy it. The client notifier (`lib/drawing/drawing-started.ts`) fires after the first *confirmed* local save of artwork, retries, and catches up on open. It's exercised by `/dev/doc` today; the M5 workspace must call `syncDrawingStarted` when it opens a document. |
 | F9 | M7 | Duplicate no longer copies thumbnails (D5, fixed). The local-copy cleanup on purge/sign-out remains M7 work. |
 | F10 | M7 | The placeholder thumbnail generator stays until the engine thumbnail pipeline replaces it. |
 | F11, F13 | Not Phase 3 | Lobby efficiency and optimistic-update polish; can be done any time. |
 | F12 | Not Phase 3 | Only the “Shared with me” index part remains. |
 | F14 | Phase 9 | M0 confirmed same-origin module workers only (no `blob:`). The future CSP needs `worker-src 'self'`. |
 | F15 | Phase 9 | Drift report, repair and rate limits. |
-| F16 | **M5 (workspace E2E)** | The F1–F4 and trash-privacy test gaps are closed. Firefox and WebKit E2E projects are blocked: the Playwright 1.66 builds of those browsers are not installed, and downloading them (~200 MB) awaits approval. |
+| F16 | **M5 (workspace E2E)** | The F1–F4 and trash-privacy test gaps are closed. In M1 the Playwright 1.66 Firefox (162.0) and WebKit (27.2) builds were installed (approved), and the engine probe and document specs run on them. The full workspace E2E on all three engines remains M5. |
+| F17 (new, M1) | **Decision needed (not blocking M2)** | Pre-existing mismatch found while implementing F8: [SECURITY_PLAN §7.2](SECURITY_PLAN.md#72-authorization-matrix) says only the owner may change the background, but the Phase 2 code (`updateProject`) lets **editors** change `backgroundColor`/`backgroundTransparent` (only resizing is owner-only). Not changed in M1, to avoid silently changing permissions. Options: restrict background to owners (matches the doc), or update the doc to allow editors. Either way, once drawing starts both are locked by F8. |
 
 **Checked with no issues found:**
 - Ownership and authorization matrix (non-members get 404, insufficient roles get 403).

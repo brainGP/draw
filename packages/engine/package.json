@@ -20,5 +20,9 @@
     "eslint-config-next": "^16.5.1",
     "typescript": "~6.0.3",
     "vitest": "^5.1.2"
+  },
+  "dependencies": {
+    "y-indexeddb": "^9.0.12",
+    "yjs": "^13.6.33"
   }
 }

@@ -11,6 +11,7 @@ import { z } from "zod";
 import { apiFetch } from "@/lib/api/api-fetch";
 import type { ApiSortKey, ProjectScope } from "./constants";
 import {
+  DrawingStartedResponse,
   ProjectListDTO,
   ProjectResponse,
   QuotaDTO,
@@ -34,6 +35,8 @@ const NoContent = z.null();
 export const projectsApi = {
   list: (p: ListParams, cursor?: string | null, signal?: AbortSignal) =>
     apiFetch(listUrl(p, cursor), { schema: ProjectListDTO, signal }),
+  get: (id: string, signal?: AbortSignal) =>
+    apiFetch(`/api/projects/${id}`, { schema: ProjectResponse, signal }),
   quota: (signal?: AbortSignal) => apiFetch("/api/projects/quota", { schema: QuotaDTO, signal }),
   create: (input: CreateProjectInput) =>
     apiFetch("/api/projects", { method: "POST", body: input, schema: ProjectResponse }),
@@ -56,6 +59,14 @@ export const projectsApi = {
       schema: NoContent,
       // Opening is idempotent (it only sets a timestamp), so it may be retried.
       idempotencyKey: `open-${id}`,
+    }),
+  /** F8: tells the server drawing has started on this canvas. No body: no artwork is sent. */
+  markDrawingStarted: (id: string) =>
+    apiFetch(`/api/projects/${id}/drawing-started`, {
+      method: "POST",
+      schema: DrawingStartedResponse,
+      // Idempotent on the server (the first timestamp wins), so retries are safe.
+      idempotencyKey: `drawing-started-${id}`,
     }),
 };
 

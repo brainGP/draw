@@ -45,6 +45,7 @@ erDiagram
                  collaboratorsCanDuplicate: Boolean (default true) },
   lastEditedBy: ObjectId | null,
   deletedAt:    Date | null,                 // soft delete ("Recently deleted")
+  drawingStartedAt: Date | null,             // F8, Phase 3 M1: see "Drawing started" below
   createdAt, updatedAt                       // Mongoose timestamps
 }
 // One index per lobby sort; `_id` is the tiebreaker that makes cursors stable.
@@ -55,6 +56,17 @@ erDiagram
 ```
 
 **Timestamps.** `updatedAt` means *last modified*. It changes on rename and on any update, and records `lastEditedBy`. Uploading a thumbnail, deleting and restoring use `{ timestamps: false }`, so they don't count as edits. Opening a project doesn't write to the project at all (see `projectopens` below).
+
+**Drawing started (`drawingStartedAt`, review finding F8, Phase 3 M1).**
+- *Meaning, exactly:* "at least one authorized device has saved artwork **locally** for this project". It does **not** mean the server has the artwork, that it's backed up, that it's synced, or that another device or collaborator can retrieve it. Phase 3 artwork exists only in the browser's IndexedDB ([Format §7](DRAWING_DOCUMENT_FORMAT.md#7-versioning-snapshots-and-recovery)).
+- *Why:* the drawing document copies the canvas size and background into its own `meta` when it is first created. Changing them later on the project alone would make the two disagree.
+- *Set by* `POST /api/projects/[id]/drawing-started` (owner or editor, not viewers). The client calls it after the first **confirmed** local save of a document containing at least one op. The request has no body; any body is rejected with 413, so artwork can't be sent through it.
+- *Atomic and idempotent:* `updateOne({_id, deletedAt: null, drawingStartedAt: null}, {$set: {drawingStartedAt: now}}, {timestamps: false})`. The first request wins; every later or concurrent request returns the stored timestamp. It doesn't change `updatedAt` or `lastEditedBy`.
+- *Effect:* while set, `PATCH /api/projects/[id]` rejects any change to `canvasWidth`, `canvasHeight`, `backgroundColor` or `backgroundTransparent` with **409 `CANVAS_LOCKED`** ("The canvas size and background can't be changed after drawing has started on this canvas."). The write itself filters on `drawingStartedAt: null`, so a resize can't land after a concurrent first save. Other edits (name, description) are unaffected.
+- *Duplicate* never copies it: no artwork is copied (Phase 6), so the copy starts with no drawing and editable canvas settings.
+- *Older projects* don't have the field; Mongo matches a missing field with `null`, so they behave as "not started". No migration is needed.
+- *Retry:* the client retries transient failures with backoff, and on every open re-sends when the local document has artwork but the project says it hasn't started. A failed notification is caught up later rather than lost.
+- *Phase 6* moves size and background into document operations; the flag then becomes the server-side "document exists" marker.
 
 **The per-user limit (100 canvases)** is a counter on `users.projectCount`, checked with an atomic conditional update inside a transaction:
 ```js

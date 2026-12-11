@@ -64,6 +64,14 @@ const ProjectSchema = new Schema(
     // "Recently opened" is per user: see models/ProjectOpen.ts (not stored on the project).
     /** Soft delete. Non-null = in "Recently deleted". */
     deletedAt: { type: Date, default: null },
+    /**
+     * F8: set once, the first time any authorized device saves artwork for this project
+     * LOCALLY (Phase 3 saves only on the device). It means "a drawing exists somewhere",
+     * NOT that artwork is on the server, backed up, or synced. While set, the canvas size and
+     * background can't change through the API (the drawing's own copy would disagree).
+     * Never copied by duplicate (the copy has no artwork). Missing on older projects = null.
+     */
+    drawingStartedAt: { type: Date, default: null },
   },
   { timestamps: true, collection: "projects" },
 );

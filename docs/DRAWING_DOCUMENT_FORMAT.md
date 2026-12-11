@@ -2,7 +2,7 @@
 
 Related: [Engine](DRAWING_ENGINE_DESIGN.md) · [Database](DATABASE_DESIGN.md) · [Realtime](REALTIME_COLLABORATION_DESIGN.md) · [Phase 3 plan](PHASE_3_IMPLEMENTATION_PLAN.md)
 
-> **Status: design (Phase 3 preparation). Not implemented.** Schema version **1**. This document refines [Realtime §5.2](REALTIME_COLLABORATION_DESIGN.md#52-shared-document-schema-yjs). Where the two differ, this document takes precedence.
+> **Status: schema version 1 implemented in Phase 3 M1** (`packages/engine/src/doc`, `stroke/smp1.ts`, `brush/params.ts`): Yjs container, all op kinds validated, SMP1 codec, brush interning, blob refs and store, migrations runner, local persistence. Producers of `shape`, `text`, `fill` and `raster` ops come in later phases; their records are already validated. Schema version **1**. This document refines [Realtime §5.2](REALTIME_COLLABORATION_DESIGN.md#52-shared-document-schema-yjs). Where the two differ, this document takes precedence.
 
 ## 1. Goals and principles
 
@@ -84,7 +84,9 @@ then, struct-of-arrays, each channel's (n−1) deltas as zig-zag varints:
 | Pen with pressure | ≈ 0.9 KB | ≈ 10 KB |
 | Pen with pressure, tilt and time | ≈ 1.4 KB | ≈ 16 KB |
 
-The sizes are estimates from typical deltas: 120 Hz input with 2–10 px per sample gives 1–2 bytes per coordinate. The Phase 3 codec tests will measure them on recorded traces.
+The sizes are estimates from typical deltas: 120 Hz input with 2–10 px per sample gives 1–2 bytes per coordinate.
+
+**Measured in M1** (`packages/engine/test/smp1.test.ts`, deterministic *synthetic* 120 Hz traces with 2–10 px steps, 200 samples): mouse **437 B** (JSON 9.4 KB), pen with pressure **631 B** (15.5 KB), pen with pressure, tilt and time **1,230 B** (24.5 KB). All are within the estimates above, and the tests fail if a codec change exceeds them. Recorded real-device traces replace the synthetic ones once input capture lands (M3).
 
 ### 4.3 Record kinds
 ```ts
@@ -205,7 +207,7 @@ interface BlobRef {
 | Document size | 50 MB encoded (warn at 35 MB → suggest compaction) | Server (Phase 6) |
 | Single update | 2 MB | Server (Phase 7) |
 
-Every op, brush and blob ref has a **zod schema in `packages/engine/src/doc/schema.ts`**. It is applied:
+Every op, brush and blob ref has a **schema in `packages/engine/src/doc/schema.ts`**. *Implementation note (M1):* these are small dependency-free validators (`doc/validate.ts`), not zod. The plan's decision D2 limits the engine's runtime dependencies to `yjs` and `y-indexeddb`, and that takes precedence over the wording "zod" here. The rules, limits and error paths are the same. The web app keeps using zod for its API. The schema is applied:
 - on local commit, as a development assertion;
 - to every remote update, through a shadow-doc decode, in Phase 7;
 - on load, where invalid records are quarantined: kept, skipped in rendering, and reported.

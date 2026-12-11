@@ -142,6 +142,7 @@ function toDTO(
     // When *this user* last opened it (per-user activity, never another user's).
     lastOpenedAt: opened.get(p._id.toString())?.toISOString() ?? null,
     deletedAt: p.deletedAt ? p.deletedAt.toISOString() : null,
+    drawingStartedAt: p.drawingStartedAt ? p.drawingStartedAt.toISOString() : null,
   };
 }
 
@@ -388,14 +389,70 @@ export async function updateProject(
   const onlyName = Object.keys(input).every((k) => k === "name");
   const action: ProjectAction = resizing ? "resize" : onlyName ? "rename" : "edit";
   const { project } = await loadForAction(userId, projectId, action);
+  const touchesCanvas = CANVAS_FIELDS.some((k) => input[k] !== undefined);
+  if (touchesCanvas && project.drawingStartedAt) throw canvasLocked();
 
   const updated = await Project.findOneAndUpdate(
-    { _id: project._id, deletedAt: null },
+    // Atomic with markDrawingStarted: a size/background change only applies if drawing still
+    // hasn't started at write time, so a concurrent first save can't slip in between.
+    touchesCanvas
+      ? { _id: project._id, deletedAt: null, drawingStartedAt: null }
+      : { _id: project._id, deletedAt: null },
     { $set: { ...input, lastEditedBy: oid(userId, false) } },
     { returnDocument: "after", runValidators: true },
   ).lean<LeanProject>();
-  if (!updated) throw ApiError.notFound("Project not found");
+  if (!updated) {
+    if (touchesCanvas) {
+      const now = await Project.findOne({ _id: project._id, deletedAt: null })
+        .select({ drawingStartedAt: 1 })
+        .lean<{ drawingStartedAt?: Date | null }>();
+      if (now?.drawingStartedAt) throw canvasLocked();
+    }
+    throw ApiError.notFound("Project not found");
+  }
   return (await toDTOs([updated], userId))[0];
+}
+
+/** Fields that describe the canvas itself; frozen once drawing has started (F8). */
+const CANVAS_FIELDS = [
+  "canvasWidth",
+  "canvasHeight",
+  "backgroundColor",
+  "backgroundTransparent",
+] as const;
+
+function canvasLocked() {
+  return new ApiError(
+    409,
+    "CANVAS_LOCKED",
+    "The canvas size and background can't be changed after drawing has started on this canvas.",
+  );
+}
+
+/**
+ * F8: records that artwork was saved locally on some device. Owner or editor only (viewers
+ * can't draw). Idempotent and race-safe: the first request sets the timestamp; every later or
+ * concurrent request returns that same timestamp. Carries no artwork: the route accepts no body.
+ * Doesn't touch `updatedAt` or `lastEditedBy` (it isn't an edit of the project's settings).
+ */
+export async function markDrawingStarted(userId: string, projectId: string): Promise<Date> {
+  const { project } = await loadForAction(userId, projectId, "edit");
+  if (project.drawingStartedAt) return project.drawingStartedAt;
+  const now = new Date();
+  const set = await Project.findOneAndUpdate(
+    { _id: project._id, deletedAt: null, drawingStartedAt: null },
+    { $set: { drawingStartedAt: now } },
+    { returnDocument: "after", timestamps: false },
+  )
+    .select({ drawingStartedAt: 1 })
+    .lean<{ drawingStartedAt: Date }>();
+  if (set) return set.drawingStartedAt;
+  // Lost the race (or the project was trashed meanwhile): report the stored value.
+  const current = await Project.findOne({ _id: project._id, deletedAt: null })
+    .select({ drawingStartedAt: 1 })
+    .lean<{ drawingStartedAt?: Date | null }>();
+  if (!current?.drawingStartedAt) throw ApiError.notFound("Project not found");
+  return current.drawingStartedAt;
 }
 
 export async function renameProject(userId: string, projectId: string, raw: unknown) {
@@ -431,6 +488,8 @@ export async function duplicateProject(
           // The thumbnail is not copied either: artwork isn't copied until Phase 6, so the
           // source's thumbnail could show art the copy doesn't contain. The copy shows its
           // background preview, and its first open renders a matching thumbnail.
+          // drawingStartedAt is not copied either: no artwork is copied, so the copy starts
+          // with no drawing (and its canvas settings stay editable).
           lastEditedBy: me,
         },
       ],

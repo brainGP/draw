@@ -19,6 +19,7 @@ Attacker profiles: an anonymous internet user, an authenticated user without acc
 | Draw / edit layers / upload patch | ✅ | ✅ | ❌ | ❌ |
 | Rename project | ✅ | ✅ | ❌ | ❌ |
 | Resize canvas, change background | ✅ | ❌ | ❌ | ❌ |
+| Mark "drawing started" (F8; metadata only) | ✅ | ✅ | ❌ | ❌ |
 | Create/revoke invite links, change roles, remove members | ✅ | ❌ | ❌ | ❌ |
 | Delete project / restore version | ✅ | ❌ | ❌ | ❌ |
 | Duplicate into own projects | ✅ | ✅ | ✅ | ❌ |
