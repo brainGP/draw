@@ -77,8 +77,8 @@ drawtogether/
 |---|---|---|
 | `/` | public | Landing page, "Sign in with Google" |
 | `/login` | public | Sign-in page (redirects to `/lobby` if already signed in) |
-| `/lobby` | auth | Project dashboard |
-| `/canvas/[id]` | auth + membership | Editor |
+| `/lobby` ✅ | auth | Project dashboard. `?view=shared\|trash` selects a view; `?new=1` opens the New canvas dialog. |
+| `/canvas/[id]` ✅ placeholder | auth + membership | Editor. Phase 2 shows a placeholder workspace; non-members get a 404 page. |
 | `/invite/[token]` | auth (redirects through login) | Accept an invite → membership → redirect to the canvas |
 | `/settings` | auth | Profile, pressure calibration, shortcuts, data export |
 
@@ -86,16 +86,22 @@ drawtogether/
 | Method & path | Role | Purpose |
 |---|---|---|
 | `GET/POST /api/auth/*` | – | Auth.js |
-| `GET /api/projects?q=&sort=&cursor=` | member | List own and shared projects |
-| `POST /api/projects` | user | Create (enforces the 100 cap) |
-| `PATCH /api/projects/[id]` | owner/editor | Rename, change background/dimensions (resize is owner only) |
-| `DELETE /api/projects/[id]` | owner | Soft delete |
-| `POST /api/projects/[id]/duplicate` | member | Copy into your own projects (counts toward the cap) |
+| `GET /api/projects?q=&sort=&scope=&limit=&cursor=` ✅ | member | List own and shared projects. Sorts: `updated\|created\|name\|opened`; scopes: `all\|owned\|shared\|trash`; keyset cursor. |
+| `GET /api/projects/quota` ✅ | user | `{ used, limit }` |
+| `POST /api/projects` ✅ | user | Create (201). Enforces the 100 cap; returns 409 `PROJECT_LIMIT_REACHED` when full. |
+| `GET /api/projects/[id]` ✅ | member | Read |
+| `PATCH /api/projects/[id]` ✅ | owner/editor | Name, description, background, dimensions. Resize is owner only. |
+| `POST /api/projects/[id]/rename` ✅ | owner/editor | Rename |
+| `DELETE /api/projects/[id]` ✅ | owner | Soft delete (204). `?permanent=true` purges, only from the trash. |
+| `POST /api/projects/[id]/restore` ✅ | owner | Restore from the trash (needs a free slot) |
+| `POST /api/projects/[id]/duplicate` ✅ | member\* | Copy into your own projects (201; counts toward the cap). \*Collaborators only when `permissions.collaboratorsCanDuplicate` allows it. |
+| `POST /api/projects/[id]/open` ✅ | member | Sets `lastOpenedAt` (for the Recent strip) without changing "last modified" |
+| `GET /api/projects/[id]/thumbnail` ✅ | member | Streams from GridFS with an ETag (304 support), `private, immutable`, `nosniff`, `CSP: sandbox` |
 | `GET/PATCH/DELETE /api/projects/[id]/members` | owner | Manage roles, remove members |
 | `GET/POST/DELETE /api/projects/[id]/invites` | owner | Create and revoke share links |
 | `POST /api/invites/[token]/accept` | user | Join |
 | `POST /api/projects/[id]/ticket` | member | Mint a 60 s WS ticket `{sub, pid, role}` |
-| `PUT /api/projects/[id]/thumbnail` | editor+ | Upload a WebP thumbnail (≤ 200 KB) |
+| `PUT /api/projects/[id]/thumbnail` ✅ | editor+ | Upload a raw WebP/PNG body (≤ 256 KB; type checked by magic bytes) |
 | `POST /api/projects/[id]/patches` | editor+ | Upload a fill/raster patch (≤ 8 MB) → fileId |
 | `GET /api/files/[fileId]` | member of the owning project | Stream from GridFS with ETag |
 | `GET/POST /api/projects/[id]/snapshots` | member / editor+ | List or create named versions |
@@ -153,8 +159,25 @@ sequenceDiagram
  │   ├─ <LayersPanel>  LayerRow[] (drag reorder) · LayerActions
  │   └─ <Navigator>    minimap · zoom slider · rotation
  └─ <MobileDock>/<Sheet>  (mobile)
-Lobby: <LobbyHeader search sort view> · <ProjectGrid|ProjectList> · <ProjectCard> · <NewCanvasDialog> · <ConfirmDeleteDialog>
 ```
+
+**Lobby (✅ Phase 2, as built):**
+```
+app/(app)/layout.tsx                 <Providers> (TanStack Query + toasts)
+app/(app)/(dashboard)/layout.tsx     desktop sidebar (≥ lg): Brand · NewCanvasLink · SidebarNav · QuotaMeter · SidebarUser
+                                     < lg: sticky header with MobileNav (Radix dialog drawer) · Brand · HeaderUser
+  lobby/page.tsx                     Suspense → requireUser → <LobbyView firstName>
+    components/lobby/lobby-view.tsx  views home|shared|trash · search (debounced, "/" shortcut) · sort + grid/list
+                                     (saved in localStorage) · Recent strip · infinite "Load more" · skeleton/empty/error · mobile FAB
+    project-items.tsx                ProjectCard · ProjectRow · ProjectPreview (true aspect ratio, checkerboard) · ProjectMenu
+    new-canvas-dialog.tsx            name · Square/Portrait/Landscape/Custom presets · swap · swatches/hex · transparent
+    project-dialogs.tsx              RenameDialog · ConfirmDialog
+  settings/page.tsx
+app/(app)/canvas/[id]/page.tsx       Suspense → requireUser → getProject (404 → not-found.tsx) → <WorkspaceShell>
+  components/workspace/workspace-shell.tsx   top bar · disabled tool rail · artboard; on mount: POST /open and,
+                                             for editors, upload a background thumbnail if missing
+```
+Server logic lives in `lib/projects/` (`service.ts`, `authz.ts`, `schemas.ts`, `constants.ts`). Route handlers are thin `withRoute` wrappers around it. The client hooks in `lib/projects/client.ts` make rename/delete/restore/purge optimistic, roll back on error, and invalidate `["projects"]` when a mutation settles.
 
 State ownership:
 | State | Owner |

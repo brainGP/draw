@@ -30,37 +30,54 @@ erDiagram
 `users`: `_id, name, email, image, emailVerified`, plus our fields: `projectCount: number` (denormalized, maintained transactionally), `settings: { pressureCurve, handedness, theme }`, `createdAt`.
 `sessions`: `sessionToken (unique), userId, expires`. The TTL index on `expires` cleans up expired sessions automatically.
 
-### projects
+### projects ✅ implemented (Phase 2), `apps/web/models/Project.ts`
 ```ts
-const ProjectSchema = new Schema({
-  ownerId:   { type: ObjectId, ref: 'User', required: true, index: true },
-  name:      { type: String, required: true, trim: true, maxlength: 120 },
-  width:     { type: Number, min: 16, max: 8192, required: true },
-  height:    { type: Number, min: 16, max: 8192, required: true },
-  background:{ type: String, default: '#ffffff' },          // hex or 'transparent'
-  thumbnailFileId: { type: ObjectId, default: null },        // GridFS 'thumbnails'
-  thumbnailVersion:{ type: Number, default: 0 },
-  memberCount: { type: Number, default: 1 },                 // >1 ⇒ "shared" badge
-  lastEditedBy:{ type: ObjectId, ref: 'User' },
-  deletedAt: { type: Date, default: null },
-}, { timestamps: true });                                    // createdAt, updatedAt
-
-ProjectSchema.index({ ownerId: 1, deletedAt: 1, updatedAt: -1 });
-ProjectSchema.index({ ownerId: 1, deletedAt: 1, name: 1 }, { collation: { locale: 'en', strength: 2 } });
-ProjectSchema.index({ ownerId: 1, deletedAt: 1, createdAt: -1 });
-ProjectSchema.index({ deletedAt: 1 }, { partialFilterExpression: { deletedAt: { $type: 'date' } } });
+{
+  ownerId:      ObjectId (User, required),
+  name:         String (1–120, trimmed, no control chars),
+  description:  String (≤ 1000, default ""),
+  canvasWidth:  Int 16–8192,   canvasHeight: Int 16–8192   // and ≤ 50 MP (validated in zod)
+  backgroundColor:       "#rrggbb" (lowercase, default "#ffffff"),
+  backgroundTransparent: Boolean (default false),
+  thumbnailFileId: ObjectId | null           // GridFS 'thumbnails'; immutable, replaced on update
+  collaborators: [{ userId, role: 'editor'|'viewer', addedBy, addedAt }]   // ≤ 50, embedded
+  permissions: { linkAccess: 'none'|'viewer'|'editor' (default 'none'),     // Phase 7
+                 collaboratorsCanDuplicate: Boolean (default true) },
+  lastEditedBy: ObjectId | null,
+  lastOpenedAt: Date | null,                 // set on create/duplicate and on open
+  deletedAt:    Date | null,                 // soft delete ("Recently deleted")
+  createdAt, updatedAt                       // Mongoose timestamps
+}
+// One index per lobby sort; `_id` is the tiebreaker that makes cursors stable.
+{ ownerId: 1, deletedAt: 1, updatedAt: -1, _id: -1 }
+{ ownerId: 1, deletedAt: 1, createdAt: -1, _id: -1 }
+{ ownerId: 1, deletedAt: 1, name: 1, _id: 1 }   collation { locale: 'en', strength: 2 }
+{ ownerId: 1, deletedAt: 1, lastOpenedAt: -1 }
+{ 'collaborators.userId': 1, deletedAt: 1, updatedAt: -1 }   // "Shared with me" + access checks
 ```
-Search: projects number at most about 100 per user plus shared ones, so a case-insensitive anchored regex over the user's own set is fine. A text index is unnecessary.
 
-### memberships
-```ts
-{ projectId: ObjectId, userId: ObjectId, role: 'owner'|'editor'|'viewer',
-  invitedBy: ObjectId, createdAt }
-unique index (projectId, userId); index (userId, projectId)
+**Timestamps.** `updatedAt` means *last modified*. It changes on rename and on any update, and records `lastEditedBy`. Opening a project, uploading a thumbnail, deleting and restoring use `{ timestamps: false }`, so they don't count as edits.
+
+**The per-user limit (100 canvases)** is a counter on `users.projectCount`, checked with an atomic conditional update inside a transaction:
+```js
+users.updateOne({ _id: me, projectCount: { $lt: 100 } }, { $inc: { projectCount: 1 } }, { session })
+// matched 0 → 409 PROJECT_LIMIT_REACHED; otherwise insert the project in the same transaction
 ```
-The lobby query is "projects where membership.userId = me", joined to projects with `$lookup`, filtered on `deletedAt: null` and sorted.
+- Concurrent creates all write the same user document, so MongoDB serializes them. Losers get a write conflict and are retried by `connection.transaction()`, or see the full counter and are refused.
+- A plain `countDocuments` would **not** be safe here: two transactions could both count 99 and both insert. That's why a counter is used.
+- Soft delete decrements the counter and restore re-reserves a slot, both inside a transaction.
+- A double delete only decrements once, because the decrement depends on `modifiedCount === 1`.
+- Tested: 120 parallel creates on an empty account produce exactly 100 projects and `projectCount = 100`.
 
-### invites
+**Design change from the original plan: embedded `collaborators` instead of a `memberships` collection.**
+- *Reason:* the brief asks for collaborators and permissions on the project. Collaborators are bounded (≤ 50). Embedding them means:
+  - One read authorizes and renders a project (no `$lookup`).
+  - Role changes are atomic with the project.
+  - "Shared with me" uses a multikey index on `collaborators.userId`.
+- *Trade-off:* "my projects" is an `$or` of owner and collaborator. Each branch uses its own index.
+- *When to revisit:* if per-member data grows (for example a per-user last-opened time or notification settings), or collaborator counts approach the document limit. Moving to a `memberships` collection would then be a straightforward migration.
+
+### invites### invites
 ```ts
 { projectId, tokenHash: string /* sha256(token) */, role: 'editor'|'viewer',
   createdBy, expiresAt: Date, maxUses: number|null, uses: number, revokedAt: Date|null }
@@ -95,30 +112,48 @@ Palette:     { userId, name, colors: [String /* #rrggbbaa */] (≤ 256), order }
 BrushPreset: { userId, name, base: BrushKind, params: BrushParams /* zod-validated */, order }
 ```
 
-## 3.3 Lobby queries
+## 3.3 Lobby queries ✅ implemented (`lib/projects/service.ts`)
 ```js
-// sort ∈ {updatedAt:-1, name:1, createdAt:-1}; q optional; page size 50
-db.memberships.aggregate([
-  { $match: { userId: me } },
-  { $lookup: { from: 'projects', localField: 'projectId', foreignField: '_id', as: 'p' } },
-  { $unwind: '$p' },
-  { $match: { 'p.deletedAt': null, ...(q && { 'p.name': { $regex: '^'+escape(q), $options: 'i' } }) } },
-  { $sort: sort }, { $limit: 50 },
-  { $project: { role: 1, p: { name:1, updatedAt:1, createdAt:1, ownerId:1, thumbnailFileId:1, thumbnailVersion:1, memberCount:1 } } }
-])
+// scope: all | owned | shared | trash;  sort: updated | created | name | opened;  limit ≤ 100 (default 24)
+filter = all    → { $or: [{ ownerId: me }, { 'collaborators.userId': me }], deletedAt: null }
+         owned  → { ownerId: me, deletedAt: null }
+         shared → { 'collaborators.userId': me, deletedAt: null }
+         trash  → { ownerId: me, deletedAt: { $ne: null } }
+search q        → { name: { $regex: escapeRegex(q), $options: 'i' } }   // literal, case-insensitive
+cursor (opaque base64url {v, id}) → { $or: [{ field: { $lt: v } }, { field: v, _id: { $lt: id } }] }
+sort            → { [field]: dir, _id: dir }   (+ collation for name)
 ```
-Owner names and avatars are resolved with a second batched query on `users`.
+- **Pagination:** keyset cursors, with one extra row fetched to detect `nextCursor`. Results are stable while data changes, with no skip cost. Malformed or tampered cursors get a 400.
+- **People:** owner and last-editor names and avatars are resolved with one batched `users` query per page.
+- **NoSQL injection protection:**
+  - Mongoose `sanitizeFilter` is on globally, so `$`-operators in user-supplied values become literal `$eq` matches.
+  - Every server-built operator is explicitly wrapped in `trusted()`.
+  - All inputs are zod-validated, and the strict schemas reject unknown keys such as `ownerId`.
+  - Search text is regex-escaped.
+  - Ids must be 24-hex strings.
+- **Responses** never include another user's email address or the collaborators' identities; only counts and the user's own role.
 
 ## 3.4 GridFS buckets
 | Bucket | Contents | Typical size | Written by |
 |---|---|---|---|
-| `thumbnails` | 512 px WebP of the composite | 20–80 KB | Client upload (debounced, about 30 s after last edit) |
+| `thumbnails` ✅ | ≤ 512 px WebP (PNG fallback) of the canvas | 1–80 KB (≤ 256 KB enforced) | Phase 2: the workspace uploads one on first open (background only until Phase 3); later, debounced after edits |
 | `patches` | Fill/raster patch WebP (lossless) + bbox metadata | 5 KB–8 MB | Client upload before committing a `fill` op |
 | `checkpoints` | Per-layer 256 px tile WebP (lossless) | 1–60 KB each | Compaction job |
 | `docstates` | Large Yjs states and snapshots (zstd) | up to 50 MB | Realtime / snapshots |
 | `exports` | *(Optional)* server-side high-res exports | – | Later; MVP exports client-side |
 
-Every file's `metadata` holds `{ projectId, kind, createdBy, sha256 }`. Access always goes through `/api/files/[id]`, which loads `metadata.projectId` and checks membership before streaming. Responses carry `ETag: sha256`, `Cache-Control: private, max-age=31536000, immutable` (files are immutable and each new version gets a new id), and `X-Content-Type-Options: nosniff`.
+Every file's `metadata` holds `{ projectId, kind, createdBy, contentType, sha256 }`.
+
+**Phase 2 status:** only `thumbnails` is used, through `PUT`/`GET /api/projects/[id]/thumbnail`. That route:
+- accepts PNG or WebP only, checked by magic bytes, up to 256 KB;
+- authorizes `edit` to write and `view` to read, and also checks that `metadata.projectId` matches the project;
+- serves files with `nosniff` and `CSP: sandbox`.
+
+Uploads are validated by signature but **not yet re-encoded** server-side; that's planned for Phase 9.
+
+Duplicating a project copies its thumbnail into a new file, so file ids are never shared between projects. Purging a project deletes its thumbnail. The generic `/api/files/[id]` route is planned for Phase 6.
+
+Access always goes through `/api/files/[id]`, which loads `metadata.projectId` and checks membership before streaming. Responses carry `ETag: sha256`, `Cache-Control: private, max-age=31536000, immutable` (files are immutable and each new version gets a new id), and `X-Content-Type-Options: nosniff`.
 
 Indexes: `fs.files` on `metadata.projectId` and on `metadata.kind`. These support garbage collection.
 
@@ -155,8 +190,9 @@ Indexes: `fs.files` on `metadata.projectId` and on `metadata.kind`. These suppor
 ## 3.7 Limits
 | Limit | Value | Enforced in |
 |---|---|---|
-| Projects per user (owned, not deleted) | 100 | Transaction: `users.projectCount < 100` guard with `$inc` |
-| Canvas size | 16–8192 px per side, ≤ 50 MP | zod + server |
+| Projects per user (owned, not deleted) | 100 | ✅ Transaction: `users.projectCount < 100` guard with `$inc` (create, duplicate, restore) |
+| Collaborators per project | 50 | ✅ Mongoose validator |
+| Canvas size | 16–8192 px per side, ≤ 50 MP | ✅ zod (client + server) + Mongoose |
 | Layers | 64 | Realtime `beforeHandleMessage` validation + client |
 | Yjs state per project | 50 MB uncompressed | Realtime (rejects updates over the limit; client shows "project full") |
 | Single update message | 2 MB | Realtime |
@@ -166,6 +202,7 @@ Indexes: `fs.files` on `metadata.projectId` and on `metadata.kind`. These suppor
 ## 3.8 Backup, recovery & retention
 - **Atlas continuous cloud backup** (point-in-time restore, 7-day window) plus daily snapshots kept for 30 days.
 - A weekly `mongodump --gzip` copy is kept off-cluster (S3 Glacier or similar) as a separate failure domain. This is planned for Phase 10.
-- Project deletion is a soft delete (`deletedAt`). A nightly job hard-deletes projects older than 30 days, along with their memberships, invites, canvasdoc, snapshots and GridFS files (by `metadata.projectId`). A "Recently deleted" view in the lobby allows restore within 30 days.
+- **Project deletion ✅** is a soft delete (`deletedAt`), owner only. The lobby's "Recently deleted" view supports **Restore**, which needs a free slot, and **Delete forever**, which removes the document and its thumbnail file.
+- **⏳ Not implemented yet:** the nightly job that hard-deletes trashed projects after 30 days. Until it exists (Phase 9), trashed projects stay until the owner deletes them forever. The UI doesn't promise automatic expiry.
 - GridFS garbage collection: patches and checkpoints no longer referenced by the current doc or by any snapshot are deleted after 7 days.
 - Client-side recovery: `y-indexeddb` keeps a local copy per project, and unsynced updates replay after a crash.

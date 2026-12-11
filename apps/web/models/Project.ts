@@ -1,0 +1,86 @@
+import { Schema, model, models, type InferSchemaType, type Model } from "mongoose";
+import {
+  CANVAS_MAX_SIDE,
+  CANVAS_MIN_SIDE,
+  DESCRIPTION_MAX,
+  MAX_COLLABORATORS,
+  NAME_MAX,
+} from "@/lib/projects/constants";
+
+const CollaboratorSchema = new Schema(
+  {
+    userId: { type: Schema.Types.ObjectId, ref: "User", required: true },
+    role: { type: String, enum: ["editor", "viewer"], required: true },
+    addedBy: { type: Schema.Types.ObjectId, ref: "User", required: true },
+    addedAt: { type: Date, default: () => new Date() },
+  },
+  { _id: false },
+);
+
+/**
+ * A drawing project (canvas). Owner-centric: `ownerId` is the single owner;
+ * `collaborators` are explicit editor/viewer grants (managed in Phase 7).
+ * Artwork data is NOT stored here: the editable document lives in `canvasdocs`
+ * (Phase 6) and binaries in GridFS. This document stays small.
+ */
+const ProjectSchema = new Schema(
+  {
+    ownerId: { type: Schema.Types.ObjectId, ref: "User", required: true },
+    name: { type: String, required: true, trim: true, minlength: 1, maxlength: NAME_MAX },
+    description: { type: String, trim: true, maxlength: DESCRIPTION_MAX, default: "" },
+    canvasWidth: {
+      type: Number,
+      required: true,
+      min: CANVAS_MIN_SIDE,
+      max: CANVAS_MAX_SIDE,
+      validate: Number.isInteger,
+    },
+    canvasHeight: {
+      type: Number,
+      required: true,
+      min: CANVAS_MIN_SIDE,
+      max: CANVAS_MAX_SIDE,
+      validate: Number.isInteger,
+    },
+    backgroundColor: { type: String, match: /^#[0-9a-f]{6}$/, default: "#ffffff" },
+    backgroundTransparent: { type: Boolean, default: false },
+    /** GridFS `thumbnails` bucket file id (immutable; replaced on update). */
+    thumbnailFileId: { type: Schema.Types.ObjectId, default: null },
+    collaborators: {
+      type: [CollaboratorSchema],
+      default: [],
+      validate: {
+        validator: (v: unknown[]) => v.length <= MAX_COLLABORATORS,
+        message: `At most ${MAX_COLLABORATORS} collaborators`,
+      },
+    },
+    permissions: {
+      /** Share-link access (Phase 7). 'none' = only explicit collaborators. */
+      linkAccess: { type: String, enum: ["none", "viewer", "editor"], default: "none" },
+      /** Whether collaborators may duplicate the project into their own lobby. */
+      collaboratorsCanDuplicate: { type: Boolean, default: true },
+    },
+    lastEditedBy: { type: Schema.Types.ObjectId, ref: "User", default: null },
+    lastOpenedAt: { type: Date, default: null },
+    /** Soft delete. Non-null = in "Recently deleted". */
+    deletedAt: { type: Date, default: null },
+  },
+  { timestamps: true, collection: "projects" },
+);
+
+const nameCollation = { locale: "en", strength: 2 } as const;
+
+// Lobby listing (owner), one index per sort order; `_id` makes cursors stable.
+ProjectSchema.index({ ownerId: 1, deletedAt: 1, updatedAt: -1, _id: -1 });
+ProjectSchema.index({ ownerId: 1, deletedAt: 1, createdAt: -1, _id: -1 });
+ProjectSchema.index({ ownerId: 1, deletedAt: 1, name: 1, _id: 1 }, { collation: nameCollation });
+ProjectSchema.index({ ownerId: 1, deletedAt: 1, lastOpenedAt: -1 });
+// "Shared with me" and the access check for collaborators.
+ProjectSchema.index({ "collaborators.userId": 1, deletedAt: 1, updatedAt: -1 });
+
+export const PROJECT_NAME_COLLATION = nameCollation;
+
+export type ProjectDoc = InferSchemaType<typeof ProjectSchema>;
+
+export const Project: Model<ProjectDoc> =
+  (models.Project as Model<ProjectDoc>) ?? model("Project", ProjectSchema);

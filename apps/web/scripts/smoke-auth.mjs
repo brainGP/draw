@@ -199,7 +199,10 @@ try {
   {
     const res = await get("/lobby", cookie);
     const html = await res.text();
-    check("lobby renders for signed-in user", res.status === 200 && html.includes("Welcome, Ada"));
+    check(
+      "lobby renders for signed-in user",
+      res.status === 200 && html.includes("Welcome back, Ada"),
+    );
   }
   {
     const res = await get("/settings", cookie);

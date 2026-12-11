@@ -1,0 +1,16 @@
+import Link from "next/link";
+import { buttonClasses } from "@/components/ui/button";
+
+export default function CanvasNotFound() {
+  return (
+    <main className="flex flex-1 flex-col items-center justify-center px-4 text-center">
+      <h1 className="text-lg font-semibold">Canvas not found</h1>
+      <p className="mt-2 max-w-sm text-sm text-dim">
+        It may have been deleted, or it hasn&apos;t been shared with you.
+      </p>
+      <Link href="/lobby" className={buttonClasses({ className: "mt-6" })}>
+        Back to lobby
+      </Link>
+    </main>
+  );
+}

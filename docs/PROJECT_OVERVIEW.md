@@ -53,10 +53,20 @@ DrawTogether is a browser-based digital painting studio. It aims to feel like de
 | MongoDB connection (Mongoose, cached connection), User/Account/Session models | ✅ Phase 1. Tested on in-memory MongoDB; Atlas still needs your URI. |
 | Database sessions, httpOnly cookie, sign-out, expiry, protected routes | ✅ Phase 1. End-to-end smoke test on the production build. |
 | Google sign-in | ⚠️ Implemented and tested up to the Google redirect (PKCE/state). The real Google round-trip awaits your OAuth credentials. |
-| Landing, sign-in, lobby placeholder, profile pages | ✅ Phase 1 |
-| "Sign out everywhere" | ⚠️ Implemented; not yet covered by an automated test (server action) |
-| GridFS storage interface | ✅ Interface + implementation with tests; not used by any route yet |
-| Lobby, drawing engine, layers, collaboration, export | ⏳ Planned (Phases 2–10) |
+| Landing, sign-in, profile pages | ✅ Phase 1 |
+| "Sign out everywhere" | ✅ Phase 1.1. The end-to-end smoke test covers it, including a second device and a cross-site POST that must be refused. |
+| GridFS storage interface | ✅ Used by the project thumbnail API (Phase 2) |
+| Lobby dashboard: sidebar/mobile nav, welcome, quota meter, Recent, All, search, sort, grid/list, Shared with me, Recently deleted | ✅ Phase 2. Playwright end-to-end tests at 375/820/1280/1440 px. |
+| Project create/open/rename/duplicate/delete/restore/delete forever | ✅ Phase 2. Service, API and browser tests. |
+| 100-project limit (backend, concurrency-safe) | ✅ Phase 2. Atomic counter in a transaction; tested with 120 parallel creates. |
+| New-canvas dialog (presets, custom size, background color, transparent) | ✅ Phase 2 |
+| Thumbnails (GridFS) | ⚠️ Phase 2: plumbing is complete (upload, validate, serve, copy on duplicate, delete on purge). Images show only the background until the Phase 3 engine draws real content. |
+| Placeholder drawing workspace `/canvas/[id]` | ✅ Phase 2 (artboard preview only; no drawing tools) |
+| Collaborators/permissions data model + role checks | ⚠️ Model and authorization enforced and tested. No UI or API to invite or manage members yet (Phase 7). |
+| Automatic purge of trash after 30 days | ⏳ Planned for Phase 9 (manual "Delete forever" works now) |
+| CI pipeline | ⏳ Not set up (no remote repository). All checks run locally. |
+| MongoDB Atlas, real Google OAuth | 🚫 Blocked: needs your `.env.local`. Every test uses in-memory MongoDB and placeholder OAuth settings. |
+| Drawing engine, brushes, layers, collaboration, export | ⏳ Planned (Phases 3–10) |
 
 This table will be updated at the end of every phase. A feature is marked ✅ only when it works end to end and is covered by tests. UI mockups don't count.
 

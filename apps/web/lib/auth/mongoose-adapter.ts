@@ -90,7 +90,7 @@ export function MongooseAdapter(ensureConnected: () => Promise<unknown>): Adapte
         requireOid(id),
         { $set: update },
         {
-          new: true,
+          returnDocument: "after",
           runValidators: true,
         },
       ).lean<LeanUser>();
@@ -142,7 +142,7 @@ export function MongooseAdapter(ensureConnected: () => Promise<unknown>): Adapte
       const s = await Session.findOneAndUpdate(
         { sessionToken },
         { $set: { expires } },
-        { new: true },
+        { returnDocument: "after" },
       ).lean<LeanSession>();
       return s ? toSession(s) : null;
     },

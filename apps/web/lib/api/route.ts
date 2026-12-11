@@ -53,18 +53,8 @@ export function withRoute<P = Record<string, never>, B extends z.ZodType | undef
 
       let body: unknown = undefined;
       if (options.body) {
-        const len = Number(req.headers.get("content-length") ?? 0);
-        if (len > MAX_JSON_BYTES) throw new ApiError(413, "PAYLOAD_TOO_LARGE", "Body too large");
-        if (!req.headers.get("content-type")?.includes("application/json")) {
-          throw ApiError.badRequest("Expected application/json");
-        }
-        const raw = await req.json().catch(() => {
-          throw ApiError.badRequest("Malformed JSON");
-        });
-        const parsed = options.body.safeParse(raw);
-        if (!parsed.success)
-          throw ApiError.badRequest("Validation failed", z.treeifyError(parsed.error));
-        body = parsed.data;
+        const raw = await readJson(req);
+        body = options.body.parse(raw); // ZodError → 400 below
       }
 
       const params = (await ctx.params) as P;
@@ -77,10 +67,38 @@ export function withRoute<P = Record<string, never>, B extends z.ZodType | undef
       });
     } catch (err) {
       if (err instanceof ApiError) return jsonError(err, requestId);
+      if (err instanceof z.ZodError) return jsonError(validationError(err), requestId);
       console.error(JSON.stringify({ level: "error", requestId, msg: String(err) }));
       return jsonError(new ApiError(500, "INTERNAL", "Something went wrong"), requestId);
     }
   };
+}
+
+/** Maps a ZodError to a 400 whose message is the first problem and details lists them by field. */
+export function validationError(err: z.ZodError): ApiError {
+  const fields: Record<string, string> = {};
+  for (const issue of err.issues) {
+    const key = issue.path.join(".") || "_";
+    fields[key] ??= issue.message;
+  }
+  return ApiError.badRequest(err.issues[0]?.message ?? "Invalid request", { fields });
+}
+
+/** Reads a JSON body with size and content-type checks (validation is done by the caller). */
+export async function readJson(req: Request, maxBytes = MAX_JSON_BYTES): Promise<unknown> {
+  const len = Number(req.headers.get("content-length") ?? 0);
+  if (len > maxBytes) throw new ApiError(413, "PAYLOAD_TOO_LARGE", "Body too large");
+  if (!req.headers.get("content-type")?.includes("application/json")) {
+    throw ApiError.badRequest("Expected application/json");
+  }
+  const text = await req.text();
+  if (text.length > maxBytes) throw new ApiError(413, "PAYLOAD_TOO_LARGE", "Body too large");
+  if (text.trim() === "") return undefined;
+  try {
+    return JSON.parse(text);
+  } catch {
+    throw ApiError.badRequest("Malformed JSON");
+  }
 }
 
 /** CSRF defence for cookie-authenticated mutations: the Origin must match the host. */

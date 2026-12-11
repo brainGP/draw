@@ -33,6 +33,8 @@ Total: about **22–26 weeks** for one developer. Phases 7 and 8 could overlap w
 
 **Tests:** route-guard E2E (with a mocked OAuth provider in test mode), `apiFetch` retry/error unit tests.
 
+**Status: ✅ implemented.** The Google round-trip and Atlas are unverified until credentials are provided. CI is deferred (see Phase 2).
+
 ### Phase 2: Lobby & project management (1–1.5 wk)
 **Scope:**
 - Project, Membership and User.projectCount models.
@@ -43,6 +45,23 @@ Total: about **22–26 weeks** for one developer. Phases 7 and 8 could overlap w
 
 **Exit:** every lobby action works against a real DB, and the 101st create is refused with a clear message.
 **Tests:** API integration (`mongodb-memory-server`), authz unit tests, lobby E2E.
+
+**Status: ✅ implemented (pending your review).**
+- Done:
+  - The Project model with embedded collaborators (instead of a Membership collection; the reason is in DATABASE_DESIGN §3.2).
+  - The `User.projectCount` limit in a transaction.
+  - Every CRUD route plus rename, duplicate, restore, delete forever, open, thumbnails and quota.
+  - The full lobby UI and the New canvas dialog.
+  - The placeholder workspace.
+  - Playwright end-to-end tests (lobby workflows plus 4 responsive viewports) against the production build on an in-memory replica set.
+- Duplicate copies metadata and the thumbnail; artwork copying comes with Phase 6.
+- Partial:
+  - Thumbnails show only the background until Phase 3.
+  - Collaborators can't be managed from the UI yet (Phase 7).
+- Not done:
+  - CI: there is no remote repository; every check runs locally through `npm run check` and `npm run test:e2e`.
+  - The 30-day trash purge job (Phase 9).
+- Blocked: Atlas and real Google OAuth, until `.env.local` is provided.
 
 ### Phase 3: Canvas rendering engine (2.5–3 wk)
 **Scope:**

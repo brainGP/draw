@@ -1,0 +1,58 @@
+import mongoose from "mongoose";
+import { MongoMemoryReplSet } from "mongodb-memory-server";
+import { Project } from "@/models/Project";
+import { Session } from "@/models/Session";
+import { User } from "@/models/User";
+
+/**
+ * Isolated single-node replica set (transactions need one) for service/API tests.
+ * Points the app's own connectDB() at it via env, so production code paths are exercised.
+ * Never touches Atlas: the URI is a random local port.
+ */
+export async function startReplSet(dbName = "drawtogether_test") {
+  const rs = await MongoMemoryReplSet.create({
+    replSet: { count: 1, storageEngine: "wiredTiger" },
+  });
+  process.env.MONGODB_URI = rs.getUri();
+  process.env.MONGODB_DB = dbName;
+  const { connectDB } = await import("@/lib/db/connect");
+  await connectDB();
+  await Promise.all([User.syncIndexes(), Project.syncIndexes(), Session.syncIndexes()]);
+  return {
+    async reset() {
+      await Promise.all([User.deleteMany({}), Project.deleteMany({}), Session.deleteMany({})]);
+      const db = mongoose.connection.db!;
+      for (const c of await db.listCollections({}, { nameOnly: true }).toArray()) {
+        if (c.name.startsWith("thumbnails.")) await db.collection(c.name).deleteMany({});
+      }
+    },
+    async stop() {
+      await mongoose.disconnect();
+      await rs.stop();
+    },
+  };
+}
+
+export async function makeUser(name = "Ada", projectCount = 0) {
+  const u = await User.create({
+    name,
+    email: `${name.toLowerCase()}-${new mongoose.Types.ObjectId()}@example.com`,
+    projectCount,
+  });
+  return u._id.toString();
+}
+
+/** Smallest valid PNG / WebP signatures for upload tests. */
+export const PNG_BYTES = new Uint8Array([
+  0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0,
+]);
+export const WEBP_BYTES = new Uint8Array([
+  ...new TextEncoder().encode("RIFF"),
+  0x10,
+  0,
+  0,
+  0,
+  ...new TextEncoder().encode("WEBPVP8 "),
+  0,
+  0,
+]);

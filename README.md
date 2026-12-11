@@ -2,7 +2,7 @@
 
 Collaborative online digital art studio: pressure-sensitive painting, layers, and real-time multi-user canvases.
 
-> **Status: Phase 1 (foundation and authentication) is implemented.** Google sign-in, database sessions, protected routes and a basic profile work. The lobby, drawing engine and collaboration are **planned** and not built yet. See the status table in [PROJECT_OVERVIEW](docs/PROJECT_OVERVIEW.md#15-implemented-vs-planned).
+> **Status: Phases 1–2 are implemented.** Phase 1 covers Google sign-in, database sessions, protected routes and the profile page. Phase 2 covers the project lobby and project management, and the New canvas dialog opens a placeholder workspace. The drawing engine and collaboration are **planned** and not built yet. Real Google OAuth and MongoDB Atlas are **unverified** until you add `apps/web/.env.local`. See the status table in [PROJECT_OVERVIEW](docs/PROJECT_OVERVIEW.md#15-implemented-vs-planned).
 
 ## Setup
 
@@ -56,17 +56,18 @@ npm run dev        # http://localhost:3000
 
 ## Scripts (from the repo root)
 
-| Command                                                 | What it does                                                                                                         |
-| ------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------- |
-| `npm run dev`                                           | Next.js dev server                                                                                                   |
-| `npm run build` / `npm start`                           | Production build and server                                                                                          |
-| `npm run typecheck`                                     | Route type generation + `tsc --noEmit`                                                                               |
-| `npm run lint`                                          | ESLint (next/core-web-vitals + TypeScript rules)                                                                     |
-| `npm run format` / `format:check`                       | Prettier (with Tailwind class sorting)                                                                               |
-| `npm test`                                              | Vitest unit and integration tests (uses a throwaway in-memory MongoDB, never Atlas)                                  |
-| `npm run check`                                         | typecheck + lint + format check + tests                                                                              |
-| `npm run build && node apps/web/scripts/smoke-auth.mjs` | End-to-end auth smoke test of the production build against an in-memory MongoDB, with placeholder Google credentials |
-| `npm run db:check -w web`                               | Read-only ping of your real MongoDB                                                                                  |
+| Command                                                 | What it does                                                                                                          |
+| ------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------- |
+| `npm run dev`                                           | Next.js dev server                                                                                                    |
+| `npm run build` / `npm start`                           | Production build and server                                                                                           |
+| `npm run typecheck`                                     | Route type generation + `tsc --noEmit`                                                                                |
+| `npm run lint`                                          | ESLint (next/core-web-vitals + TypeScript rules)                                                                      |
+| `npm run format` / `format:check`                       | Prettier (with Tailwind class sorting)                                                                                |
+| `npm test`                                              | Vitest unit and integration tests (uses a throwaway in-memory MongoDB, never Atlas)                                   |
+| `npm run check`                                         | typecheck + lint + format check + tests                                                                               |
+| `npm run test:e2e`                                      | Production build + Playwright browser tests (lobby workflows, responsive layouts) on an in-memory MongoDB replica set |
+| `npm run build && node apps/web/scripts/smoke-auth.mjs` | End-to-end auth smoke test of the production build against an in-memory MongoDB, with placeholder Google credentials  |
+| `npm run db:check -w web`                               | Read-only ping of your real MongoDB                                                                                   |
 
 ## Project layout
 
@@ -74,14 +75,17 @@ npm run dev        # http://localhost:3000
 apps/web/                 Next.js 16 App Router (Cache Components enabled)
   auth.ts                 Auth.js v5: Google provider, database sessions
   proxy.ts                Optimistic route guard (cookie presence only)
-  app/                    Pages: / · /login · /lobby · /settings · /api/{auth,health,me}
+  app/                    Pages: / · /login · /lobby · /settings · /canvas/[id] · /api/{auth,health,me,projects}
   components/             UI (Radix primitives + Tailwind tokens)
   lib/auth/               Mongoose adapter for Auth.js, session data-access layer, redirect safety
   lib/db/connect.ts       Cached Mongoose connection (reused across requests)
   lib/api/                withRoute() server wrapper, apiFetch() client, ApiError
-  lib/storage/            BinaryStorage interface + GridFS implementation (not wired to routes yet)
-  models/                 User, Account, Session
-  test/                   Vitest suites
+  lib/storage/            BinaryStorage interface + GridFS implementation (thumbnails)
+  lib/projects/           Project service (limit, pagination, authz), zod schemas, client hooks
+  components/{dashboard,lobby,workspace}/  Lobby and workspace UI
+  models/                 User, Account, Session, Project
+  test/                   Vitest suites (unit, service, API)
+  e2e/                    Playwright browser tests
 docs/                     Planning documents (architecture, security, roadmap, …)
 ```
 
@@ -104,5 +108,11 @@ docs/                     Planning documents (architecture, security, roadmap, �
 - **npm workspaces instead of pnpm.** pnpm isn't installed on this machine, and npm workspaces need no extra global tool. Switching later is mechanical.
 - **Our own Mongoose adapter for Auth.js instead of `@auth/mongodb-adapter`.** That package peers on MongoDB driver v6, while Mongoose 9 uses driver v7. Our adapter is small and tested, and it keeps one set of schemas.
 - **Auth.js is `next-auth@5.0.0-beta.32`, pinned exactly.** v5 has no stable release yet.
-- **Playwright and CI are deferred to Phase 2.** Phase 1 end-to-end coverage comes from `scripts/smoke-auth.mjs`.
+- **CI is still deferred** because there is no remote repository yet. Playwright was added in Phase 2.
 - **A nonce-based CSP is deferred to Phase 9** as planned. Baseline security headers are set in `next.config.ts`.
+
+### Phase 2 deviations from the plan
+
+- **Collaborators are embedded in the project** instead of living in a separate `memberships` collection. The list is bounded at 50, one read authorizes a project, and role changes are atomic. See DATABASE_DESIGN §3.2.
+- **The canvas workspace is a placeholder.** It shows the artboard at the right aspect ratio and background, but has no drawing tools; those come in Phase 3.
+- **New dependencies:** `@tanstack/react-query`, which the plan already called for, and `@playwright/test` (dev only).
