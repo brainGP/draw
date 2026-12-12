@@ -211,7 +211,7 @@ export function LobbyView({ firstName }: { firstName: string | null }) {
             <p className="inline-flex rounded-full bg-paper px-3 py-1 text-[13px] font-semibold">
               Your studio
             </p>
-            <h1 className="mt-4 text-[clamp(2.25rem,5vw,4rem)] leading-[1] font-extrabold tracking-tight">
+            <h1 className="text-white mt-4 text-[clamp(2.25rem,5vw,4rem)] leading-[1] font-extrabold tracking-tight">
               {firstName ? `Welcome back, ${firstName}` : "Welcome back"}
             </h1>
             <p className="mt-3 text-[15px] font-semibold" data-testid="quota-summary">
