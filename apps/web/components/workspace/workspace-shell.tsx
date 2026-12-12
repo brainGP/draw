@@ -279,7 +279,7 @@ export function WorkspaceShell({
               sideOffset={12}
               collisionPadding={12}
               aria-label="Colour picker"
-              className="z-40 w-[288px] rounded-[28px] bg-paper p-4 outline-none data-[state=open]:animate-[toast-in_120ms_ease-out]"
+              className="z-40 w-[288px] origin-(--radix-popover-content-transform-origin) rounded-[28px] bg-paper p-4 outline-none data-[state=closed]:animate-[pop-out_90ms_ease-in_both] data-[state=open]:animate-[pop-in_150ms_cubic-bezier(.2,.9,.3,1.15)]"
             >
               <ColorPanel studio={studio} state={state} bare />
             </Popover.Content>

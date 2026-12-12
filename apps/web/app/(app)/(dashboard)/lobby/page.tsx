@@ -2,16 +2,19 @@ import type { Metadata } from "next";
 import { Suspense } from "react";
 import { LobbyView } from "@/components/lobby/lobby-view";
 import { requireUser } from "@/lib/auth/session";
+import { PageTransition } from "@/components/page-transition";
 
 export const metadata: Metadata = { title: "Lobby" };
 
 export default function LobbyPage() {
   return (
-    <main className="flex-1">
-      <Suspense fallback={<LobbySkeleton />}>
-        <Lobby />
-      </Suspense>
-    </main>
+    <PageTransition>
+      <main className="flex-1">
+        <Suspense fallback={<LobbySkeleton />}>
+          <Lobby />
+        </Suspense>
+      </main>
+    </PageTransition>
   );
 }
 

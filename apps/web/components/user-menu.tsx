@@ -27,7 +27,7 @@ export function UserMenu({ name, email, image }: Props) {
           <DropdownMenu.Content
             align="end"
             sideOffset={8}
-            className="z-50 min-w-60 rounded-[24px] bg-midnight p-2 text-paper"
+            className="z-50 min-w-60 origin-(--radix-dropdown-menu-content-transform-origin) rounded-[24px] bg-midnight p-2 text-paper data-[state=closed]:animate-[pop-out_90ms_ease-in_both] data-[state=open]:animate-[pop-in_150ms_cubic-bezier(.2,.9,.3,1.15)]"
           >
             <div className="px-4 py-3">
               <p className="truncate text-sm font-medium">{name ?? "Unnamed artist"}</p>

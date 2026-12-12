@@ -1,136 +1,95 @@
+import { readFile } from "node:fs/promises";
+import { join } from "node:path";
 import { ImageResponse } from "next/og";
 import { BRAND_MARK_SVG } from "@/components/brand-mark";
 
 export const SHARE_SIZE = { width: 1200, height: 630 };
 
-const svg = (s: string) => `data:image/svg+xml;base64,${Buffer.from(s).toString("base64")}`;
+/** The site's palette (app/globals.css), spelled out: share images have no CSS variables. */
+const C = {
+  sky: "#59acff",
+  sunshine: "#ffe359",
+  bubblegum: "#ff8cbc",
+  grass: "#62d962",
+  tangerine: "#ff7040",
+  midnight: "#101014",
+  paper: "#ffffff",
+};
 
-/** A paper sheet with a squiggle, as a sticker (for share images). */
-function sheet(color: string, rotate: number, path: string) {
-  return svg(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 150">
-    <g transform="rotate(${rotate} 60 75)">
-      <rect x="16" y="18" width="92" height="118" rx="16" fill="rgba(16,16,20,0.16)"/>
-      <rect x="10" y="10" width="92" height="118" rx="16" fill="#fff" stroke="#101014" stroke-width="5"/>
-      <path d="${path}" fill="none" stroke="${color}" stroke-width="11" stroke-linecap="round"/>
-    </g></svg>`);
-}
+/** The home page hero's brush strokes (components/stroke-motif.tsx), as an image. */
+const STROKES_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 460">
+  <path d="M40 300 C 140 120, 260 120, 330 230 S 520 360, 620 180" fill="none" stroke="${C.sunshine}" stroke-width="64" stroke-linecap="round"/>
+  <path d="M120 400 C 220 300, 360 420, 460 320 S 640 240, 720 330" fill="none" stroke="${C.bubblegum}" stroke-width="52" stroke-linecap="round"/>
+  <path d="M260 90 C 320 170, 420 60, 500 120 S 640 120, 700 60" fill="none" stroke="${C.grass}" stroke-width="40" stroke-linecap="round"/>
+  <path d="M580 420 q 40 -60 90 -20 t 80 -30" fill="none" stroke="${C.tangerine}" stroke-width="34" stroke-linecap="round"/>
+  <circle cx="660" cy="250" r="18" fill="${C.midnight}"/>
+</svg>`;
+
+const dataUri = (svg: string) => `data:image/svg+xml;base64,${Buffer.from(svg).toString("base64")}`;
+
+// Outfit ExtraBold (SIL Open Font License, assets/fonts/OFL.txt): the site's headline face.
+const outfit = readFile(join(process.cwd(), "assets/fonts/Outfit-ExtraBold.ttf"));
 
 /**
- * The static share image (1200×630): the brand, a headline and three sticker canvases.
- * Used for the site and, with invite wording, for room invite links. It shows no room data.
+ * The share image (1200×630), in the home page's style: the bright sky hero, the big
+ * headline and the colourful brush strokes. One image for the site and for room invite
+ * links (it shows no room data).
  */
-export function shareCard({
-  eyebrow,
-  title,
-  subtitle,
-}: {
-  eyebrow: string;
-  title: string;
-  subtitle: string;
-}) {
+export async function shareCard() {
   return new ImageResponse(
     <div
       style={{
         width: "100%",
         height: "100%",
         display: "flex",
-        background: "#f2f2ff",
-        padding: 40,
+        position: "relative",
+        background: C.sky,
+        overflow: "hidden",
+        fontFamily: "Outfit",
+        color: C.midnight,
       }}
     >
+      {/* eslint-disable-next-line @next/next/no-img-element */}
+      <img
+        src={dataUri(STROKES_SVG)}
+        width={900}
+        height={545}
+        alt=""
+        style={{ position: "absolute", right: -150, bottom: -95 }}
+      />
       <div
         style={{
-          flex: 1,
           display: "flex",
-          borderRadius: 48,
-          background: "#ffffff",
-          padding: "56px 64px",
+          flexDirection: "column",
           justifyContent: "space-between",
+          padding: "64px 76px",
+          width: "100%",
+          height: "100%",
         }}
       >
-        <div style={{ display: "flex", flexDirection: "column", width: 600 }}>
-          <div style={{ display: "flex", alignItems: "center", gap: 18 }}>
-            {/* eslint-disable-next-line @next/next/no-img-element */}
-            <img src={svg(BRAND_MARK_SVG)} width={72} height={72} alt="" />
-            <div style={{ fontSize: 38, fontWeight: 800, color: "#101014" }}>DrawTogether</div>
-          </div>
-          <div
-            style={{
-              display: "flex",
-              marginTop: 56,
-              alignSelf: "flex-start",
-              background: "#ffe359",
-              borderRadius: 999,
-              padding: "8px 22px",
-              fontSize: 26,
-              fontWeight: 700,
-              color: "#101014",
-            }}
-          >
-            {eyebrow}
-          </div>
-          <div
-            style={{
-              marginTop: 22,
-              fontSize: 70,
-              lineHeight: 1.04,
-              fontWeight: 800,
-              letterSpacing: -2,
-              color: "#101014",
-            }}
-          >
-            {title}
-          </div>
-          <div style={{ marginTop: 22, fontSize: 30, lineHeight: 1.35, color: "#55556b" }}>
-            {subtitle}
-          </div>
+        <div style={{ display: "flex", alignItems: "center", gap: 20 }}>
+          {/* eslint-disable-next-line @next/next/no-img-element */}
+          <img src={dataUri(BRAND_MARK_SVG)} width={76} height={76} alt="" />
+          <div style={{ fontSize: 44, letterSpacing: -1 }}>DrawTogether</div>
         </div>
         <div
           style={{
             display: "flex",
-            width: 380,
-            alignItems: "center",
-            justifyContent: "center",
-            position: "relative",
+            flexDirection: "column",
+            fontSize: 150,
+            lineHeight: 0.92,
+            letterSpacing: -6,
+            marginBottom: 10,
           }}
         >
-          <div
-            style={{
-              position: "absolute",
-              width: 340,
-              height: 340,
-              borderRadius: 999,
-              background: "#59acff",
-              opacity: 0.22,
-            }}
-          />
-          {/* eslint-disable-next-line @next/next/no-img-element */}
-          <img
-            src={sheet("#ff7a3d", -12, "M28 92c12-26 30-30 44-12")}
-            width={170}
-            height={212}
-            alt=""
-            style={{ position: "absolute", left: 0, top: 150 }}
-          />
-          {/* eslint-disable-next-line @next/next/no-img-element */}
-          <img
-            src={sheet("#d6409f", 12, "M30 88c12-26 26-4 46-22")}
-            width={170}
-            height={212}
-            alt=""
-            style={{ position: "absolute", right: 0, top: 150 }}
-          />
-          {/* eslint-disable-next-line @next/next/no-img-element */}
-          <img
-            src={sheet("#3b8ef0", 0, "M30 80c12-22 32-22 50 0")}
-            width={190}
-            height={236}
-            alt=""
-            style={{ position: "absolute", left: 95, top: 70 }}
-          />
+          <span>Draw big.</span>
+          <span>Play loud.</span>
         </div>
       </div>
     </div>,
-    SHARE_SIZE,
+    {
+      ...SHARE_SIZE,
+      fonts: [{ name: "Outfit", data: await outfit, weight: 800, style: "normal" }],
+    },
   );
 }

@@ -109,6 +109,94 @@ h3,
     opacity: 0;
   }
 }
+@keyframes fade-out {
+  to {
+    opacity: 0;
+  }
+}
+@keyframes pop-in {
+  from {
+    opacity: 0;
+    transform: scale(0.94) translateY(-4px);
+  }
+}
+@keyframes pop-out {
+  to {
+    opacity: 0;
+    transform: scale(0.96);
+  }
+}
+@keyframes dialog-out {
+  to {
+    opacity: 0;
+    transform: translateY(8px) scale(0.98);
+  }
+}
+@keyframes sheet-in {
+  from {
+    transform: translateY(100%);
+  }
+}
+@keyframes sheet-out {
+  to {
+    transform: translateY(100%);
+  }
+}
+@keyframes drawer-in {
+  from {
+    transform: translateX(-104%);
+  }
+}
+@keyframes drawer-out {
+  to {
+    transform: translateX(-104%);
+  }
+}
+@keyframes page-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+}
+@keyframes page-out {
+  to {
+    opacity: 0;
+  }
+}
+
+/* Page changes: the old page fades out and the new one rises in (React <ViewTransition>,
+   see components/page-transition.tsx). Short, and clicks pass through while it runs. */
+::view-transition-old(root),
+::view-transition-new(root) {
+  animation: none;
+}
+::view-transition-old(.page-out) {
+  animation: 110ms ease-in both page-out;
+}
+::view-transition-new(.page-in) {
+  animation: 200ms cubic-bezier(0.2, 0.9, 0.3, 1) both page-in;
+}
+::view-transition {
+  pointer-events: none;
+}
+@media (prefers-reduced-motion: reduce) {
+  ::view-transition-old(*),
+  ::view-transition-new(*),
+  ::view-transition-group(*) {
+    animation-duration: 0s !important;
+  }
+}
+
+/* Phones and tablets: iOS zooms into any text field under 16px when it's focused and
+   stays zoomed afterwards. 16px fields never trigger it (pinch-zoom still works). */
+@media (pointer: coarse) {
+  input:not([type="range"]):not([type="checkbox"]):not([type="radio"]):not([type="color"]),
+  select,
+  textarea {
+    font-size: 16px !important;
+  }
+}
+
 @keyframes dialog-in {
   from {
     opacity: 0;

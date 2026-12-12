@@ -9,26 +9,29 @@ import { requireUser } from "@/lib/auth/session";
 import { connectDB } from "@/lib/db/connect";
 import { Session } from "@/models/Session";
 import { User } from "@/models/User";
+import { PageTransition } from "@/components/page-transition";
 
 export const metadata: Metadata = { title: "Profile" };
 
 export default function SettingsPage() {
   return (
-    <main className="mx-auto w-full max-w-[1440px] flex-1 px-3 pt-3 pb-12 sm:px-6 lg:px-3">
-      <div className="rounded-[32px] bg-sunshine px-6 py-8 sm:px-10 sm:py-10">
-        <h1 className="text-[clamp(2rem,4.5vw,3.5rem)] leading-[1] font-extrabold tracking-tight">
-          Profile
-        </h1>
-        <p className="mt-3 text-[15px] font-medium">
-          Your account and where you&apos;re signed in.
-        </p>
-      </div>
-      <Suspense
-        fallback={<div className="mt-3 h-48 animate-pulse rounded-[32px] bg-paper" aria-hidden />}
-      >
-        <Profile />
-      </Suspense>
-    </main>
+    <PageTransition>
+      <main className="mx-auto w-full max-w-[1440px] flex-1 px-3 pt-3 pb-12 sm:px-6 lg:px-3">
+        <div className="rounded-[32px] bg-sunshine px-6 py-8 sm:px-10 sm:py-10">
+          <h1 className="text-[clamp(2rem,4.5vw,3.5rem)] leading-[1] font-extrabold tracking-tight">
+            Profile
+          </h1>
+          <p className="mt-3 text-[15px] font-medium">
+            Your account and where you&apos;re signed in.
+          </p>
+        </div>
+        <Suspense
+          fallback={<div className="mt-3 h-48 animate-pulse rounded-[32px] bg-paper" aria-hidden />}
+        >
+          <Profile />
+        </Suspense>
+      </main>
+    </PageTransition>
   );
 }
 

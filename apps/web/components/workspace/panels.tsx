@@ -26,7 +26,7 @@ import { ColorPicker } from "./color-picker";
 export { hex };
 
 export const menuContent =
-  "z-50 min-w-48 rounded-[20px] bg-midnight p-1.5 text-paper data-[state=open]:animate-[toast-in_120ms_ease-out]";
+  "z-50 min-w-48 rounded-[20px] bg-midnight p-1.5 text-paper origin-(--radix-dropdown-menu-content-transform-origin) data-[state=open]:animate-[pop-in_150ms_cubic-bezier(.2,.9,.3,1.15)] data-[state=closed]:animate-[pop-out_90ms_ease-in_both]";
 export const menuItem =
   "flex h-10 cursor-default items-center gap-2.5 rounded-full px-3.5 text-[13px] font-semibold outline-none select-none data-highlighted:bg-paper/15 data-disabled:opacity-40";
 

@@ -7,6 +7,7 @@ import { GoogleMark } from "@/components/google-mark";
 import { GoogleSignInForm } from "@/components/google-sign-in-button";
 import { safeCallbackPath } from "@/lib/auth/redirects";
 import { getCurrentUser } from "@/lib/auth/session";
+import { PageTransition } from "@/components/page-transition";
 
 export const metadata: Metadata = { title: "Sign in", alternates: { canonical: "/login" } };
 
@@ -24,21 +25,25 @@ const DEFAULT_ERROR = "Sign-in failed. Please try again.";
 
 export default function LoginPage({ searchParams }: PageProps<"/login">) {
   return (
-    <main className="relative flex flex-1 items-center justify-center overflow-hidden bg-bubblegum px-4 py-12">
-      <StrokeMotif className="pointer-events-none absolute -top-16 -left-40 w-[720px] rotate-180 opacity-70" />
-      <StrokeMotif className="pointer-events-none absolute -right-40 -bottom-20 w-[720px] opacity-70" />
-      <div className="relative w-full max-w-md rounded-[32px] bg-paper p-8 sm:p-10">
-        <Brand />
-        <h1 className="mt-8 text-5xl leading-none font-extrabold tracking-tight">Hi there!</h1>
-        <p className="mt-3 text-lg font-medium text-dim">Sign in and your canvases are waiting.</p>
-        <Suspense fallback={<div className="mt-6 h-12" aria-hidden />}>
-          <LoginForm searchParams={searchParams} />
-        </Suspense>
-        <p className="mt-6 text-[13px] text-dim">
-          We use your Google name, email and profile picture only to identify your account.
-        </p>
-      </div>
-    </main>
+    <PageTransition>
+      <main className="relative flex flex-1 items-center justify-center overflow-hidden bg-bubblegum px-4 py-12">
+        <StrokeMotif className="pointer-events-none absolute -top-16 -left-40 w-[720px] rotate-180 opacity-70" />
+        <StrokeMotif className="pointer-events-none absolute -right-40 -bottom-20 w-[720px] opacity-70" />
+        <div className="relative w-full max-w-md rounded-[32px] bg-paper p-8 sm:p-10">
+          <Brand />
+          <h1 className="mt-8 text-5xl leading-none font-extrabold tracking-tight">Hi there!</h1>
+          <p className="mt-3 text-lg font-medium text-dim">
+            Sign in and your canvases are waiting.
+          </p>
+          <Suspense fallback={<div className="mt-6 h-12" aria-hidden />}>
+            <LoginForm searchParams={searchParams} />
+          </Suspense>
+          <p className="mt-6 text-[13px] text-dim">
+            We use your Google name, email and profile picture only to identify your account.
+          </p>
+        </div>
+      </main>
+    </PageTransition>
   );
 }
 

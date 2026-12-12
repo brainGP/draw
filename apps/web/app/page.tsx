@@ -9,6 +9,7 @@ import { ModeArt, MODE_COPY } from "@/components/rooms/mode-art";
 import { ROOM_MODES } from "@/lib/rooms/constants";
 import { getCurrentUser } from "@/lib/auth/session";
 import { SITE_DESCRIPTION, SITE_NAME, siteUrl } from "@/lib/site/url";
+import { PageTransition } from "@/components/page-transition";
 
 /** Only features that exist today. */
 const features = [
@@ -61,103 +62,108 @@ const JSON_LD = {
 
 export default function LandingPage() {
   return (
-    <div className="flex flex-1 flex-col bg-paper">
-      <script
-        type="application/ld+json"
-        // Static content defined above (no user input).
-        dangerouslySetInnerHTML={{ __html: JSON.stringify(JSON_LD).replace(/</g, "\\u003c") }}
-      />
-      <header className="mx-auto flex h-20 w-full max-w-[1440px] items-center justify-between px-5 sm:px-10">
-        <Brand />
-        <Suspense fallback={<div className="h-11 w-28" aria-hidden />}>
-          <HeaderAction />
-        </Suspense>
-      </header>
+    <PageTransition>
+      <div className="flex flex-1 flex-col bg-paper">
+        <script
+          type="application/ld+json"
+          // Static content defined above (no user input).
+          dangerouslySetInnerHTML={{ __html: JSON.stringify(JSON_LD).replace(/</g, "\\u003c") }}
+        />
+        <header className="mx-auto flex h-20 w-full max-w-[1440px] items-center justify-between px-5 sm:px-10">
+          <Brand />
+          <Suspense fallback={<div className="h-11 w-28" aria-hidden />}>
+            <HeaderAction />
+          </Suspense>
+        </header>
 
-      <main className="flex-1">
-        <section className="px-3 sm:px-6">
-          <div className="relative mx-auto max-w-[1440px] overflow-hidden rounded-[32px] bg-sky px-6 pt-14 pb-16 sm:px-14 sm:pt-20 sm:pb-24 lg:px-20">
-            <StrokeMotif className="pointer-events-none absolute -right-24 -bottom-10 w-[min(70vw,760px)] opacity-95 max-sm:-right-32 max-sm:opacity-60" />
-            <p className="relative inline-flex rounded-full bg-paper px-4 py-1.5 text-sm font-semibold">
-              Your drawing studio in the browser
-            </p>
-            <h1 className="relative mt-6 max-w-[14ch] text-[clamp(2.75rem,8vw,7.5rem)] leading-[0.95] font-extrabold tracking-[-0.03em]">
-              Draw big. Play loud.
-            </h1>
-            <p className="relative mt-6 max-w-xl text-lg font-medium sm:text-xl">
-              Pressure-sensitive brushes, layers and up to 100 canvases of your own, and live
-              drawing with friends. On desktop, tablet or phone.
-            </p>
-            <div className="relative mt-10 flex flex-wrap gap-3">
-              <Suspense
-                fallback={<span className={buttonClasses({ size: "lg" })}>Start drawing</span>}
-              >
-                <PrimaryCta />
-              </Suspense>
-            </div>
-          </div>
-        </section>
-
-        <section className="mx-auto max-w-[1440px] px-3 py-6 sm:px-6">
-          <ul className="grid gap-3 sm:grid-cols-2 sm:gap-4 lg:grid-cols-4">
-            {features.map(({ icon: Icon, title, text, color }) => (
-              <li key={title} className={`lift rounded-[32px] ${color} p-7 sm:p-8`}>
-                <span className="flex size-12 items-center justify-center rounded-full bg-paper">
-                  <Icon size={22} aria-hidden />
-                </span>
-                <h2 className="mt-6 text-2xl leading-tight font-bold">{title}</h2>
-                <p className="mt-2 text-[15px] font-medium">{text}</p>
-              </li>
-            ))}
-          </ul>
-        </section>
-
-        <section className="mx-auto max-w-[1440px] px-3 pb-6 sm:px-6" aria-labelledby="together-h">
-          <div className="rounded-[32px] bg-midnight px-6 py-12 text-paper sm:px-14">
-            <div className="flex flex-col gap-6 sm:flex-row sm:items-end sm:justify-between">
-              <div className="flex items-start gap-4">
-                <span className="flex size-12 shrink-0 items-center justify-center rounded-full bg-sunshine text-midnight">
-                  <Users size={22} aria-hidden />
-                </span>
-                <div>
-                  <h2 id="together-h" className="text-3xl font-bold">
-                    Draw together, live
-                  </h2>
-                  <p className="mt-2 max-w-2xl text-paper/80">
-                    Start a room, share its code, and see your friends&apos; strokes appear as they
-                    draw. Up to 8 people, right in the browser.
-                  </p>
-                </div>
+        <main className="flex-1">
+          <section className="px-3 sm:px-6">
+            <div className="relative mx-auto max-w-[1440px] overflow-hidden rounded-[32px] bg-sky px-6 pt-14 pb-16 sm:px-14 sm:pt-20 sm:pb-24 lg:px-20">
+              <StrokeMotif className="pointer-events-none absolute -right-24 -bottom-10 w-[min(70vw,760px)] opacity-95 max-sm:-right-32 max-sm:opacity-60" />
+              <p className="relative inline-flex rounded-full bg-paper px-4 py-1.5 text-sm font-semibold">
+                Your drawing studio in the browser
+              </p>
+              <h1 className="relative mt-6 max-w-[14ch] text-[clamp(2.75rem,8vw,7.5rem)] leading-[0.95] font-extrabold tracking-[-0.03em]">
+                Draw big. Play loud.
+              </h1>
+              <p className="relative mt-6 max-w-xl text-lg font-medium sm:text-xl">
+                Pressure-sensitive brushes, layers and up to 100 canvases of your own, and live
+                drawing with friends. On desktop, tablet or phone.
+              </p>
+              <div className="relative mt-10 flex flex-wrap gap-3">
+                <Suspense
+                  fallback={<span className={buttonClasses({ size: "lg" })}>Start drawing</span>}
+                >
+                  <PrimaryCta />
+                </Suspense>
               </div>
-              <Suspense
-                fallback={
-                  <span className={buttonClasses({ size: "lg", variant: "sunshine" })}>
-                    Start drawing
-                  </span>
-                }
-              >
-                <PrimaryCta variant="sunshine" />
-              </Suspense>
             </div>
-            <ul className="mt-10 grid gap-3 sm:grid-cols-3">
-              {ROOM_MODES.map((m) => (
-                <li key={m} className="rounded-[24px] bg-paper/[0.06] p-3">
-                  <div className="rounded-[18px] bg-paper px-4 py-3">
-                    <ModeArt mode={m} className="mx-auto max-w-[200px]" />
-                  </div>
-                  <h3 className="mt-4 px-2 text-lg font-bold">{MODE_COPY[m].title}</h3>
-                  <p className="mt-1 px-2 pb-2 text-[15px] text-paper/75">{MODE_COPY[m].blurb}</p>
+          </section>
+
+          <section className="mx-auto max-w-[1440px] px-3 py-6 sm:px-6">
+            <ul className="grid gap-3 sm:grid-cols-2 sm:gap-4 lg:grid-cols-4">
+              {features.map(({ icon: Icon, title, text, color }) => (
+                <li key={title} className={`lift rounded-[32px] ${color} p-7 sm:p-8`}>
+                  <span className="flex size-12 items-center justify-center rounded-full bg-paper">
+                    <Icon size={22} aria-hidden />
+                  </span>
+                  <h2 className="mt-6 text-2xl leading-tight font-bold">{title}</h2>
+                  <p className="mt-2 text-[15px] font-medium">{text}</p>
                 </li>
               ))}
             </ul>
-          </div>
-        </section>
-      </main>
+          </section>
 
-      <footer className="mx-auto w-full max-w-[1440px] px-5 py-10 text-sm text-dim sm:px-10">
-        DrawTogether · Draw with friends, live, in your browser.
-      </footer>
-    </div>
+          <section
+            className="mx-auto max-w-[1440px] px-3 pb-6 sm:px-6"
+            aria-labelledby="together-h"
+          >
+            <div className="rounded-[32px] bg-midnight px-6 py-12 text-paper sm:px-14">
+              <div className="flex flex-col gap-6 sm:flex-row sm:items-end sm:justify-between">
+                <div className="flex items-start gap-4">
+                  <span className="flex size-12 shrink-0 items-center justify-center rounded-full bg-sunshine text-midnight">
+                    <Users size={22} aria-hidden />
+                  </span>
+                  <div>
+                    <h2 id="together-h" className="text-3xl font-bold">
+                      Draw together, live
+                    </h2>
+                    <p className="mt-2 max-w-2xl text-paper/80">
+                      Start a room, share its code, and see your friends&apos; strokes appear as
+                      they draw. Up to 8 people, right in the browser.
+                    </p>
+                  </div>
+                </div>
+                <Suspense
+                  fallback={
+                    <span className={buttonClasses({ size: "lg", variant: "sunshine" })}>
+                      Start drawing
+                    </span>
+                  }
+                >
+                  <PrimaryCta variant="sunshine" />
+                </Suspense>
+              </div>
+              <ul className="mt-10 grid gap-3 sm:grid-cols-3">
+                {ROOM_MODES.map((m) => (
+                  <li key={m} className="rounded-[24px] bg-paper/[0.06] p-3">
+                    <div className="rounded-[18px] bg-paper px-4 py-3">
+                      <ModeArt mode={m} className="mx-auto max-w-[200px]" />
+                    </div>
+                    <h3 className="mt-4 px-2 text-lg font-bold">{MODE_COPY[m].title}</h3>
+                    <p className="mt-1 px-2 pb-2 text-[15px] text-paper/75">{MODE_COPY[m].blurb}</p>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          </section>
+        </main>
+
+        <footer className="mx-auto w-full max-w-[1440px] px-5 py-10 text-sm text-dim sm:px-10">
+          DrawTogether · Draw with friends, live, in your browser.
+        </footer>
+      </div>
+    </PageTransition>
   );
 }
 

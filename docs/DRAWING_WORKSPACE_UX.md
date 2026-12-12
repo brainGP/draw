@@ -276,3 +276,16 @@ State: the engine owns its document and tool state and exposes `subscribe/getSna
   - Each mode suggests a canvas size, marked "Best": Together → Landscape 1920×1080; Side by side → Square 1600×1600; Relay → Quick sketch 1200×1200. A size you pick yourself stays.
   - The host can still change the size in the waiting room.
   - The lobby's "Your rooms" are cards: mode sticker, status (waiting / live / round), host, code, avatars, copy invite, Open/Rejoin.
+
+## Motion and phone inputs (2026-12-12)
+- **Page changes:** the old page fades out (110 ms) and the new one rises in (200 ms) using React `<ViewTransition>` (`components/page-transition.tsx`).
+  - Only navigation animates; typing in the lobby search doesn't.
+  - Clicks pass through during the animation.
+  - Reduced motion turns it off.
+- **Pop-ups:** they open and close with one consistent motion (all in `app/globals.css`):
+  - Menus pop from their button (150 ms in, 90 ms out).
+  - Dialogs scale in on desktop and slide up as a sheet on phones.
+  - The navigation drawer slides from the left.
+- **Lobby sort:** "Sort by" is an app-style menu (dark menu with a check mark), not the browser's native select.
+- **Phones:** text fields are 16 px on touch screens, so iOS no longer zooms in when one is focused and stays zoomed. Pinch-zoom still works.
+

@@ -5,6 +5,7 @@ import { InviteSignIn } from "@/components/rooms/invite-sign-in";
 import { JoinRoomScreen } from "@/components/rooms/join-screen";
 import { getCurrentUser } from "@/lib/auth/session";
 import { findRoomByCode } from "@/lib/rooms/service";
+import { PageTransition } from "@/components/page-transition";
 
 const INVITE_TITLE = "You're invited to draw together";
 const INVITE_TEXT =
@@ -18,7 +19,7 @@ export const metadata: Metadata = {
     title: INVITE_TITLE,
     description: INVITE_TEXT,
     images: [
-      { url: "/og/invite", width: 1200, height: 630, alt: "Come draw with me on DrawTogether" },
+      { url: "/og/invite", width: 1200, height: 630, alt: "DrawTogether: Draw big. Play loud." },
     ],
   },
   twitter: {
@@ -32,9 +33,11 @@ export const metadata: Metadata = {
 /** A draw-together room: join screen, waiting room, live drawing, then the gallery. */
 export default function RoomPage({ params }: PageProps<"/room/[code]">) {
   return (
-    <Suspense fallback={<div className="min-h-dvh bg-daylight" aria-busy="true" />}>
-      <Room params={params} />
-    </Suspense>
+    <PageTransition>
+      <Suspense fallback={<div className="min-h-dvh bg-daylight" aria-busy="true" />}>
+        <Room params={params} />
+      </Suspense>
+    </PageTransition>
   );
 }
 

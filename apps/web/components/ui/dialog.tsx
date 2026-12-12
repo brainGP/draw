@@ -23,13 +23,14 @@ export function DialogContent({
 }) {
   return (
     <D.Portal>
-      <D.Overlay className="fixed inset-0 z-50 bg-midnight/45 data-[state=open]:animate-[fade-in_150ms_ease-out]" />
+      <D.Overlay className="fixed inset-0 z-50 bg-midnight/45 data-[state=closed]:animate-[fade-out_120ms_ease-in_both] data-[state=open]:animate-[fade-in_150ms_ease-out]" />
       <D.Content
         className={cn(
           "fixed z-50 flex max-h-[92dvh] w-full flex-col overflow-hidden bg-panel outline-none",
           "inset-x-0 bottom-0 rounded-t-[32px] pb-[env(safe-area-inset-bottom)]",
           "sm:inset-auto sm:top-1/2 sm:left-1/2 sm:max-w-md sm:-translate-x-1/2 sm:-translate-y-1/2 sm:rounded-[32px] sm:pb-0",
-          "data-[state=open]:animate-[dialog-in_180ms_ease-out]",
+          "max-sm:data-[state=closed]:animate-[sheet-out_160ms_ease-in_both] max-sm:data-[state=open]:animate-[sheet-in_240ms_cubic-bezier(.2,.9,.3,1)]",
+          "sm:data-[state=closed]:animate-[dialog-out_120ms_ease-in_both] sm:data-[state=open]:animate-[dialog-in_200ms_cubic-bezier(.2,.9,.3,1)]",
           className,
         )}
       >
@@ -44,7 +45,7 @@ export function DialogContent({
           </div>
           <D.Close
             aria-label="Close"
-            className="-mt-1 -mr-1 rounded-full bg-elev p-2 text-fg hover:bg-[#dcdcf0]"
+            className="-mt-1 -mr-1 rounded-full bg-elev p-2 text-fg transition-[background-color,transform] duration-150 hover:bg-[#dcdcf0] active:scale-90"
           >
             <X size={18} />
           </D.Close>

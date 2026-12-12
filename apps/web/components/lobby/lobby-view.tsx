@@ -27,12 +27,13 @@ import {
   useRestoreProject,
   type ListParams,
 } from "@/lib/projects/client";
-import { SORT_OPTIONS, type ProjectScope, type SortKey } from "@/lib/projects/constants";
+import { type ProjectScope, type SortKey } from "@/lib/projects/constants";
 import type { ProjectDTO } from "@/lib/projects/schemas";
 import { DrawTogether } from "@/components/rooms/draw-together";
 import { cn } from "@/lib/utils";
 import { StrokeMotif } from "@/components/stroke-motif";
 import { NewCanvasDialog } from "./new-canvas-dialog";
+import { SortMenu } from "./sort-menu";
 import { ConfirmDialog, RenameDialog } from "./project-dialogs";
 import { ProjectCard, ProjectRow, type ProjectAction } from "./project-items";
 
@@ -294,21 +295,7 @@ export function LobbyView({ firstName }: { firstName: string | null }) {
               </button>
             )}
           </div>
-          <label className="sr-only" htmlFor="lobby-sort">
-            Sort by
-          </label>
-          <select
-            id="lobby-sort"
-            value={sort}
-            onChange={(e) => setSort(e.target.value as SortKey)}
-            className="h-11 rounded-full border-2 border-transparent bg-paper px-4 text-sm font-semibold text-fg focus:border-midnight focus:outline-none"
-          >
-            {Object.entries(SORT_OPTIONS).map(([k, label]) => (
-              <option key={k} value={k}>
-                {label}
-              </option>
-            ))}
-          </select>
+          <SortMenu value={sort} onChange={setSort} />
           <div role="group" aria-label="Layout" className="flex rounded-full bg-paper p-1">
             {(
               [

@@ -104,7 +104,7 @@ export function ProjectMenu({
         <DropdownMenu.Content
           align="end"
           sideOffset={6}
-          className="z-50 min-w-52 rounded-[24px] bg-midnight p-2 text-paper data-[state=open]:animate-[fade-in_120ms_ease-out]"
+          className="z-50 min-w-52 origin-(--radix-dropdown-menu-content-transform-origin) rounded-[24px] bg-midnight p-2 text-paper data-[state=closed]:animate-[pop-out_90ms_ease-in_both] data-[state=open]:animate-[pop-in_150ms_cubic-bezier(.2,.9,.3,1.15)]"
         >
           {trashed ? (
             <>

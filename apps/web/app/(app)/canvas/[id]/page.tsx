@@ -7,6 +7,7 @@ import { ApiError } from "@/lib/api/errors";
 import { requireUser } from "@/lib/auth/session";
 import { getProject } from "@/lib/projects/service";
 import { getRoom } from "@/lib/rooms/service";
+import { PageTransition } from "@/components/page-transition";
 
 export const metadata: Metadata = { title: "Canvas" };
 
@@ -17,9 +18,11 @@ export const metadata: Metadata = { title: "Canvas" };
  */
 export default function CanvasPage({ params }: PageProps<"/canvas/[id]">) {
   return (
-    <Suspense fallback={<div className="flex-1 bg-app" aria-busy="true" />}>
-      <Workspace params={params} />
-    </Suspense>
+    <PageTransition>
+      <Suspense fallback={<div className="flex-1 bg-app" aria-busy="true" />}>
+        <Workspace params={params} />
+      </Suspense>
+    </PageTransition>
   );
 }
 

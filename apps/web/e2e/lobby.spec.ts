@@ -108,7 +108,8 @@ test.describe("lobby workflows", () => {
     await expect(cards).toHaveCount(4);
 
     // Sort by name (case-insensitive)
-    await page.getByLabel("Sort by").selectOption("name");
+    await page.getByTestId("lobby-sort").click();
+    await page.getByRole("menuitemradio", { name: "Name" }).click();
     await expect(cards.locator("h3")).toHaveText([
       "apple sketch",
       "Banana final",
@@ -121,7 +122,7 @@ test.describe("lobby workflows", () => {
     await expect(page.getByTestId("project-row")).toHaveCount(4);
     await page.reload();
     await expect(page.getByTestId("project-row")).toHaveCount(4);
-    await expect(page.getByLabel("Sort by")).toHaveValue("name");
+    await expect(page.getByTestId("lobby-sort")).toHaveAccessibleName(/Sort by: Name/);
     await page.getByRole("button", { name: "Grid view" }).click();
     await expect(cards).toHaveCount(4);
   });
