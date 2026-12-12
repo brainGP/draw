@@ -142,7 +142,7 @@ export function WorkspaceShell({
     const update = () => {
       const w = window.innerWidth;
       // The room bar sits under the top bar.
-      const top = hasBar ? (w < 768 ? 120 : 124) : 68;
+      const top = hasBar ? 130 : 68;
       if (w < 768) studio.setInsets({ top, right: 8, bottom: 124, left: 8 });
       else
         studio.setInsets({
@@ -244,7 +244,7 @@ export function WorkspaceShell({
       <span hidden data-testid="save-status" data-state={state.save} />
       <TopBar studio={studio} state={state} project={project} backHref={room?.backHref} />
       {room?.bar && (
-        <div className="pointer-events-none absolute inset-x-3 top-[64px] z-20 flex justify-center md:top-[68px]">
+        <div className="pointer-events-none absolute inset-x-3 top-[74px] z-20 flex justify-center">
           {room.bar}
         </div>
       )}

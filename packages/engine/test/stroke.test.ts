@@ -297,7 +297,54 @@ describe("dab generator behaviour", () => {
     expect(
       brushSupported(brush({ grain: { textureId: "g", scale: 1, depth: 0.5 } })),
     ).toMatchObject({ ok: false });
-    expect(brushSupported(brush({}, { velocity: { size: 0.5 } }))).toMatchObject({ ok: false });
+    expect(brushSupported(brush({}, { velocity: { size: 0.5 } }))).toEqual({ ok: true });
+  });
+});
+
+describe("velocity dynamics (finger and mouse strokes taper like ink)", () => {
+  const ink = brush({ size: 20, minSize: 0.1 }, { velocity: { size: 0.7 } });
+  /** A straight horizontal stroke: `speed` px per 8 ms sample. */
+  function line(channels: number, step: number, n = 60) {
+    const buf = new SampleBuffer(channels, 16);
+    for (let i = 0; i < n; i++) buf.push(i * step, 100, 0.5, 0, 0, 0, i * 8);
+    return buf;
+  }
+  const radii = (d: DabList) => Array.from({ length: d.n }, (_, i) => d.data[i * DAB_STRIDE + 2]);
+  const mid = (r: number[]) => r[Math.floor(r.length * 0.7)];
+
+  it("draws faster strokes thinner", () => {
+    const slow = radii(generateDabs(ink, 1, line(CH_TIME, 2)));
+    const fast = radii(generateDabs(ink, 1, line(CH_TIME, 30)));
+    expect(mid(fast)).toBeLessThan(mid(slow) * 0.75);
+    expect(mid(slow)).toBeGreaterThan(20 * 0.5 * 0.8); // slow strokes stay near full size
+  });
+
+  it("tapers in at the start of a stroke", () => {
+    const r = radii(generateDabs(ink, 1, line(CH_TIME, 2)));
+    expect(r[0]).toBeLessThan(mid(r) * 0.6);
+    for (let i = 1; i < 10; i++) expect(r[i]).toBeGreaterThanOrEqual(r[i - 1] - 1e-4);
+  });
+
+  it("is ignored when the pen reports real pressure", () => {
+    const plain = brush({ size: 20, minSize: 0.1 });
+    const withVel = generateDabs(ink, 1, line(CH_TIME | CH_PRESSURE, 30));
+    const without = generateDabs(plain, 1, line(CH_TIME | CH_PRESSURE, 30));
+    expect(Buffer.compare(dabBytes(withVel), dabBytes(without))).toBe(0);
+  });
+
+  it("live (incremental) ≡ replay, byte for byte", () => {
+    const s = fill(CH_TIME, 400, 7);
+    const replay = generateDabs(ink, 9, s);
+    expect(replay.n).toBeGreaterThan(50);
+    for (const chunk of [1, 3, 17]) {
+      const l = live(ink, 9, s, chunk);
+      expect(Buffer.compare(dabBytes(l), dabBytes(replay))).toBe(0);
+    }
+  });
+
+  it("is on for the pencil, ink and marker presets, off for airbrush and erasers", () => {
+    const on = BRUSH_PRESETS.filter((p) => p.params.dynamics.velocity).map((p) => p.id);
+    expect(on).toEqual(["pencil", "ink", "marker"]);
   });
 });
 

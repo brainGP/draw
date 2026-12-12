@@ -20,36 +20,62 @@ const PASTEBOARDS = [
   "bg-sunshine/45",
   "bg-tangerine/30",
 ];
-function pasteboard(id: string) {
+/**
+ * The same tints as solid borders (list rows: mixed with white, so a drawing under the
+ * border doesn't show through), so a canvas keeps its colour in both views.
+ */
+const PASTEBOARD_BORDERS = [
+  "after:border-[color-mix(in_srgb,var(--color-sky)_35%,white)]",
+  "after:border-[color-mix(in_srgb,var(--color-grass)_35%,white)]",
+  "after:border-[color-mix(in_srgb,var(--color-bubblegum)_35%,white)]",
+  "after:border-[color-mix(in_srgb,var(--color-sunshine)_45%,white)]",
+  "after:border-[color-mix(in_srgb,var(--color-tangerine)_30%,white)]",
+];
+function tintIndex(id: string) {
   let h = 0;
   for (let i = 0; i < id.length; i++) h = (h * 31 + id.charCodeAt(i)) | 0;
-  return PASTEBOARDS[Math.abs(h) % PASTEBOARDS.length];
+  return Math.abs(h) % PASTEBOARDS.length;
 }
+const pasteboard = (id: string) => PASTEBOARDS[tintIndex(id)];
 
-/** The canvas at its true aspect ratio, centered on a playful tinted "pasteboard". */
+/**
+ * The canvas at its true aspect ratio, centered on a playful tinted "pasteboard". `bare`
+ * (list rows) drops the pasteboard: just the canvas, as large as fits in the 4:3 box, with
+ * a border in the pasteboard's colour.
+ */
 export function ProjectPreview({
   project,
   className,
+  bare = false,
 }: {
   project: ProjectDTO;
   className?: string;
+  bare?: boolean;
 }) {
   const ratio = project.canvasWidth / project.canvasHeight;
-  // Fit inside a 4:3 frame with padding, preserving the canvas aspect ratio.
+  // Fit inside a 4:3 frame (with padding unless bare), preserving the canvas aspect ratio.
   const frame = 4 / 3;
-  const width = ratio >= frame ? 84 : (84 * ratio) / frame;
-  const height = ratio >= frame ? (84 / ratio) * frame : 84;
+  const fill = bare ? 100 : 84;
+  const width = ratio >= frame ? fill : (fill * ratio) / frame;
+  const height = ratio >= frame ? (fill / ratio) * frame : fill;
   return (
     <div
       className={cn(
-        "relative flex aspect-[4/3] items-center justify-center overflow-hidden rounded-[24px]",
-        pasteboard(project.id),
+        "relative flex aspect-[4/3] items-center justify-center overflow-hidden",
+        bare ? "rounded-none" : ["rounded-[24px]", pasteboard(project.id)],
         className,
       )}
     >
       <div
         className={cn(
-          "relative overflow-hidden rounded-[6px] ring-2 ring-midnight/10",
+          "relative overflow-hidden",
+          bare
+            ? [
+                // Drawn on a layer above the thumbnail image (an outline would sit under it).
+                "rounded-[10px] after:pointer-events-none after:absolute after:inset-0 after:rounded-[inherit] after:border-4",
+                PASTEBOARD_BORDERS[tintIndex(project.id)],
+              ]
+            : "rounded-[6px] ring-2 ring-midnight/10",
           project.backgroundTransparent && "checkerboard",
         )}
         style={{
@@ -261,8 +287,8 @@ export function ProjectRow({
       aria-label={project.name}
       className="group flex items-center gap-3 rounded-[24px] px-2 py-2 hover:bg-daylight sm:gap-4 sm:px-3"
     >
-      <div className="w-16 shrink-0 overflow-hidden rounded-[16px] sm:w-20">
-        <ProjectPreview project={project} />
+      <div className="w-16 shrink-0 sm:w-20">
+        <ProjectPreview project={project} bare />
       </div>
       <div className="min-w-0 flex-1">
         {trashed ? (

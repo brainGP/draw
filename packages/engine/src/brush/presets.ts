@@ -5,8 +5,9 @@ import type { BrushParams } from "./params";
  * stroke stores the canonical config by hash, so changing a preset here never changes
  * strokes already drawn (they keep the config they were drawn with).
  *
- * Only features the renderer implements are used: round tips, pressure/tilt dynamics,
- * jitter, airbrush and eraser. Texture tips and grain are not implemented yet.
+ * Only features the renderer implements are used: round tips, pressure/tilt/velocity
+ * dynamics, jitter, airbrush and eraser. Velocity dynamics only act without real pen
+ * pressure (finger, mouse): faster strokes get thinner and lines taper in, like ink. Texture tips and grain are not implemented yet.
  */
 export type BrushPresetId = "pencil" | "ink" | "marker" | "airbrush" | "soft-eraser" | "eraser";
 
@@ -64,6 +65,7 @@ export const BRUSH_PRESETS: readonly BrushPreset[] = [
       dynamics: dyn({
         pressure: { size: true, opacity: false, flow: true, curve: [0.3, 0.2, 0.7, 0.8] },
         jitter: { size: 0.08, angle: 0, scatter: 0.05, opacity: 0.12 },
+        velocity: { size: 0.35 },
       }),
       smoothing: 0.25,
     },
@@ -71,9 +73,17 @@ export const BRUSH_PRESETS: readonly BrushPreset[] = [
   {
     id: "ink",
     name: "Ink pen",
-    hint: "Crisp lines that taper with pressure",
+    hint: "Crisp lines that taper with pressure or speed",
     kind: "paint",
-    params: { ...BASE, size: 8, minSize: 0.1, hardness: 0.95, spacing: 0.05, smoothing: 0.5 },
+    params: {
+      ...BASE,
+      size: 8,
+      minSize: 0.1,
+      hardness: 0.95,
+      spacing: 0.05,
+      smoothing: 0.5,
+      dynamics: dyn({ velocity: { size: 0.7 } }),
+    },
   },
   {
     id: "marker",
@@ -94,6 +104,7 @@ export const BRUSH_PRESETS: readonly BrushPreset[] = [
         pressure: { size: true, opacity: false, flow: false, curve: [0.25, 0.25, 0.75, 0.75] },
         tilt: { size: 0, angle: true },
         rotation: "tilt",
+        velocity: { size: 0.3 },
       }),
       smoothing: 0.3,
     },

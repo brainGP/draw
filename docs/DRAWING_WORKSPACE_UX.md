@@ -289,3 +289,13 @@ State: the engine owns its document and tool state and exposes `subscribe/getSna
 - **Lobby sort:** "Sort by" is an app-style menu (dark menu with a check mark), not the browser's native select.
 - **Phones:** text fields are 16 px on touch screens, so iOS no longer zooms in when one is focused and stays zoomed. Pinch-zoom still works.
 
+## Phones, Instagram and stroke feel (2026-12-13)
+- **In-app browsers:** Instagram, Facebook, TikTok, Snapchat and similar apps open links in their own browser.
+  - There, a bottom sheet says "Open in Safari to draw" ("Chrome" on Android). Google refuses sign-in inside those browsers, and drawing is limited.
+  - The button uses `x-safari-https://` on iOS 17+ and an `intent://` link on Android.
+  - "Copy link" and a "tap •••" hint are fallbacks.
+  - "Not now" hides the sheet for the visit.
+  - Detection: `lib/site/in-app-browser.ts`.
+- **Room bar on phones:** it sits 10 px below the top bar (it used to touch it). The side-by-side friend panel moved down to match.
+- **Stroke feel without a stylus:** Pencil, Ink pen and Marker taper in at the start and thin out with speed (velocity dynamics; see DRAWING_ENGINE_DESIGN §4.2). A stylus with real pressure works as before.
+

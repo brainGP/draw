@@ -15,11 +15,13 @@ import type { BrushParams } from "./params";
  *   (rotation dynamics) is the one transcendental, and only affects dab angles.
  * - Jitter uses a per-dab PRNG seeded with `seed ^ dabIndex`.
  * - Airbrush time emission uses the committed Δt values, never wall-clock time.
- * - Strokes without a pressure channel (mouse, touch, binary-pressure pens) use pressure 1.0:
- *   pressure is never simulated (Engine §4.2).
+ * - Strokes without a pressure channel (mouse, touch, binary-pressure pens) use pressure 1.0,
+ *   unless the brush opts into **velocity dynamics** (`dynamics.velocity`): then a simulated
+ *   pressure comes from stroke speed (faster → lighter/thinner, like ink) and a short taper
+ *   at the start. Speed is measured from the recorded samples and Δt, segment by segment, so
+ *   live and replay match. A real pressure channel always wins over the simulation.
  *
- * Not supported here (the renderer reports such strokes as pending): texture tips, grain,
- * eraser and velocity dynamics (M4 / later).
+ * Not supported here (the renderer reports such strokes as pending): texture tips and grain.
  */
 
 /** Floats per dab: x, y, radius, roundness, angle (rad), alpha, hardness, (pad). */
@@ -110,12 +112,17 @@ export function dabTouchesTile(d: Float32Array, i: number, tx: number, ty: numbe
 export function brushSupported(b: BrushParams): { ok: true } | { ok: false; reason: string } {
   if (b.tip.shape !== "round") return { ok: false, reason: "texture tips (later)" };
   if (b.grain) return { ok: false, reason: "grain (later)" };
-  if (b.dynamics.velocity) return { ok: false, reason: "velocity dynamics (later)" };
   return { ok: true };
 }
 
 const DEG = Math.PI / 180;
 const MIN_PIECE = 0.5; // px: Catmull-Rom segments are walked in pieces about this long
+/** Velocity dynamics: speed (canvas px/ms) at which the simulated pressure is halfway down. */
+const SPEED_REF = 1.6;
+/** How quickly the smoothed speed follows the measured one, per segment (0–1). */
+const SPEED_EASE = 0.3;
+/** Velocity dynamics: the start taper grows from this pressure to full over the taper length. */
+const TAPER_FROM = 0.3;
 
 /** Inline mulberry32 draws, without allocating a closure per dab. */
 class Rng {
@@ -150,6 +157,14 @@ export class DabGenerator {
   private edy = 0.5;
   private pres = 0.5;
   private diam = 0.5;
+  // Velocity dynamics state: smoothed speed at the current segment's start and end, the arc
+  // length walked so far (start taper), and the arc length at the point being evaluated.
+  private vA = 0.5;
+  private vB = 0.5;
+  private arcBase = 0.5;
+  private arc = 0.5;
+  private readonly velocity: number; // strength 0–1 (0: off)
+  private readonly taper: number; // start taper length in canvas px
 
   constructor(
     private readonly brush: BrushParams,
@@ -157,6 +172,9 @@ export class DabGenerator {
   ) {
     this.lut = bakePressureLut(brush.dynamics.pressure.curve);
     this.interval = brush.airbrush ? 1000 / brush.airbrush.rate : 0;
+    this.velocity = brush.dynamics.velocity?.size ?? 0;
+    this.taper = Math.max(6, brush.size * 2.5);
+    this.vA = this.vB = this.arcBase = this.arc = 0;
   }
 
   get dabCount() {
@@ -191,11 +209,21 @@ export class DabGenerator {
 
   /** Sets `pres`: pressure at (i, j, this.f) after the brush curve; 1.0 without a channel. */
   private pressureAt(s: DecodedSamples, i: number, j: number) {
-    if (!(s.channels & CH_PRESSURE)) {
+    let p: number;
+    if (s.channels & CH_PRESSURE) {
+      p = s.pressure![i] + (s.pressure![j] - s.pressure![i]) * this.f;
+    } else if (this.velocity > 0) {
+      // Simulated pressure: lighter as the stroke speeds up, tapered in at the start.
+      const v = this.vA + (this.vB - this.vA) * this.f;
+      p = 1 - (this.velocity * v) / (v + SPEED_REF);
+      if (this.arc < this.taper) {
+        const t = this.arc / this.taper;
+        p *= TAPER_FROM + (1 - TAPER_FROM) * t * (2 - t);
+      }
+    } else {
       this.pres = 1;
       return;
     }
-    const p = s.pressure![i] + (s.pressure![j] - s.pressure![i]) * this.f;
     // sampleLut, inlined: a double returned from a call that V8 doesn't inline is boxed
     // (a heap allocation per dab), which P3 forbids. Same arithmetic, so same results.
     const lut = this.lut;
@@ -241,6 +269,11 @@ export class DabGenerator {
     let py = y1;
     let pf = 0;
     const dt = s.channels & CH_TIME ? s.dt![i + 1] : 0;
+    if (this.velocity > 0) {
+      // Coalesced events can arrive with Δt≈0: count at least 4 ms per segment.
+      const speed = chord / (dt > 4 ? dt : 4);
+      this.vB = this.vA + (speed - this.vA) * SPEED_EASE;
+    }
     for (let q = 1; q <= pieces; q++) {
       const f = q / pieces;
       const t = t1 + (t2 - t1) * f;
@@ -262,6 +295,7 @@ export class DabGenerator {
       if (len > 0) {
         for (;;) {
           this.f = pf + (f - pf) * (pos / len);
+          this.arc = this.arcBase + pos;
           this.diameterAt(s, i, i + 1);
           const step = Math.max(0.5, this.brush.spacing * this.diam);
           const need = step - this.carry;
@@ -271,6 +305,7 @@ export class DabGenerator {
           }
           pos += need;
           this.carry = 0;
+          this.arc = this.arcBase + pos;
           const g = pos / len;
           this.f = pf + (f - pf) * g;
           this.ex = px + (cx - px) * g;
@@ -280,10 +315,12 @@ export class DabGenerator {
           this.emit(s, i, i + 1, out);
         }
       }
+      this.arcBase += len;
       px = cx;
       py = cy;
       pf = f;
     }
+    this.arc = this.arcBase;
     // Airbrush: extra dabs for time spent on this segment (stationary pens keep spraying).
     if (this.interval > 0 && dt > 0) {
       this.timeCarry += dt;
@@ -299,6 +336,7 @@ export class DabGenerator {
         this.emit(s, i, i + 1, out);
       }
     }
+    this.vA = this.vB;
   }
 
   /** Emits one dab at (ex, ey), interpolation f between samples i and j, direction (edx, edy). */

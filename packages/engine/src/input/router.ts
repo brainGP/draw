@@ -12,8 +12,8 @@ import { CLASSIFY_SAMPLES, PenClassifier, type PenEvent } from "./pressure";
  *   events. `pointercancel` cancels the stroke (nothing is committed). Losing capture doesn't:
  *   the stroke the user can see is kept and ends at release (see `onLost`).
  * - Pressure is only ever the device's: pen strokes carry a pressure channel unless the pen is
- *   known to report binary pressure; mouse and touch strokes never do (no simulated pressure,
- *   no velocity "fake pressure"). On a session's first pen stroke the classifier hasn't
+ *   known to report binary pressure; mouse and touch strokes never do. (Brushes with velocity
+ *   dynamics simulate pressure from the recorded speed at dab time; see brush/dabs.ts.) On a session's first pen stroke the classifier hasn't
  *   decided yet, so up to 16 samples are held back until it can, then replayed.
  * - Input-handler work is O(samples) with no allocation of our own (P3); the browser's
  *   `getCoalescedEvents()` array is the only per-event allocation, and it isn't ours.

@@ -174,3 +174,28 @@ test.describe("site", () => {
     await expect(dialog.getByTestId("size-hint")).toContainText("works best on square");
   });
 });
+
+test("in-app browsers (Instagram) are asked to open the page in Safari", async ({ browser }) => {
+  const ig = await browser.newContext({
+    viewport: { width: 390, height: 780 },
+    userAgent:
+      "Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148 Instagram 357.0.0.25.101 (iPhone15,2; iOS 18_1; en_US; en; scale=3.00; 1179x2556; 667466580)",
+  });
+  const page = await ig.newPage();
+  await page.goto("/room/K7MQ2XDP");
+  const sheet = page.getByTestId("open-in-browser");
+  await expect(sheet).toBeVisible();
+  await expect(sheet).toContainText("Open in Safari to draw");
+  await sheet.getByRole("button", { name: "Not now" }).click();
+  await expect(sheet).toBeHidden();
+  await page.reload();
+  await expect(page.getByText("Come draw together!")).toBeVisible();
+  await expect(sheet).toBeHidden(); // stays dismissed for the visit
+  await ig.close();
+
+  const normal = await browser.newPage();
+  await normal.goto("/room/K7MQ2XDP");
+  await expect(normal.getByText("Come draw together!")).toBeVisible();
+  await expect(normal.getByTestId("open-in-browser")).toHaveCount(0);
+  await normal.close();
+});

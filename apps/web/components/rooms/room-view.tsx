@@ -34,7 +34,7 @@ import { assignedCanvas, canvasIndexFor } from "@/lib/rooms/schedule";
 import type { RoomDTO, RoomParticipantDTO } from "@/lib/rooms/schemas";
 import { cn } from "@/lib/utils";
 import { LostArt } from "@/components/lost-art";
-import { ModeArt, MODE_COPY } from "./mode-art";
+import { MODE_COPY } from "./mode-art";
 import { WaitingRoom } from "./waiting-room";
 
 export type Me = { id: string; name: string; image: string | null };
@@ -351,14 +351,9 @@ function RoomBar({
   const more = room.participants.length - shown.length;
   return (
     <div
-      className="pointer-events-auto flex max-w-full min-w-0 items-center gap-1.5 rounded-full bg-paper p-1.5 shadow-[0_1px_0_rgba(16,16,20,0.04)]"
+      className="pointer-events-auto top-8 flex max-w-full min-w-0 items-center gap-1.5 rounded-full bg-paper p-1.5 shadow-[0_1px_0_rgba(16,16,20,0.04)]"
       data-testid="room-bar"
     >
-      <span
-        className={cn("hidden size-8 shrink-0 rounded-full p-1 sm:block", MODE_COPY[room.mode].bg)}
-      >
-        <ModeArt mode={room.mode} />
-      </span>
       <button
         type="button"
         onClick={copyLink}
@@ -556,8 +551,8 @@ function CanvasPeek({
       className={cn(
         "absolute z-[15] flex flex-col overflow-hidden rounded-[24px] bg-paper p-1.5",
         big
-          ? "inset-x-2 top-[118px] bottom-[132px] min-[1600px]:right-[372px] md:inset-x-auto md:top-[128px] md:right-3 md:bottom-20 md:w-[min(50vw,820px)] lg:right-[332px]"
-          : "top-[118px] right-2 h-[150px] w-[46vw] max-w-[260px] min-[1600px]:right-[372px] md:top-[128px] md:right-3 md:h-[230px] md:w-[340px] md:max-w-none lg:right-[332px]",
+          ? "inset-x-2 top-[128px] bottom-[132px] min-[1600px]:right-[372px] md:inset-x-auto md:top-[134px] md:right-3 md:bottom-20 md:w-[min(50vw,820px)] lg:right-[332px]"
+          : "top-[128px] right-2 h-[150px] w-[46vw] max-w-[260px] min-[1600px]:right-[372px] md:top-[134px] md:right-3 md:h-[230px] md:w-[340px] md:max-w-none lg:right-[332px]",
       )}
     >
       <div className="flex min-w-0 items-center gap-1 pb-1.5">

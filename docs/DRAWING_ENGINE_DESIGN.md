@@ -131,7 +131,12 @@ interface Capabilities {
 1. On each pen stroke, record a histogram of the distinct pressure values seen in the first 16 samples.
 2. If every value is in {0, 0.5, 1}, classify the pen as `binary`. If ≥ 3 distinct values occur in (0, 1), classify it as `real`.
 3. With `binary`, the stroke uses the brush's _constant pressure_ and the UI shows once: "Your browser isn't reporting pen pressure". The notice links to help for Windows Ink and Linux.
-4. Mouse and touch are **never** given simulated pressure, and neither is a pen classified as `binary`. They use a configurable constant (default 1.0). Velocity-based "fake pressure" is an opt-in brush dynamic labelled as such, and it's **off** in presets.
+4. Mouse and touch never get a pressure *channel*, and neither does a pen classified as `binary`. The recorded samples hold only what the device reported. Without a channel, a stroke uses pressure 1.0, unless its brush has **velocity dynamics** (`dynamics.velocity.size`, 0–1).
+   - With velocity dynamics, pressure is simulated: faster means lighter and thinner, and lines taper in over max(6, 2.5 × size) px at the start.
+   - Speed comes from the recorded positions and Δt, so live drawing and replay match exactly.
+   - Since 2026-12-13, at the product owner's request, this is **on** for Pencil (0.35), Ink pen (0.7) and Marker (0.3), so finger and mouse lines feel like real ink.
+   - Real pen pressure always overrides it.
+   - Strokes keep the brush config they were drawn with, so older strokes don't change.
 
 ## 4.3 Input → stroke pipeline
 
