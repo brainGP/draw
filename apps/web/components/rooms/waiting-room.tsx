@@ -17,6 +17,7 @@ import {
   type RoomMode,
 } from "@/lib/rooms/constants";
 import { cn } from "@/lib/utils";
+import { RECOMMENDED_SIZE, ROOM_CANVAS_SIZES } from "@/lib/rooms/canvas-sizes";
 import { ModeArt, MODE_COPY } from "./mode-art";
 import type { Me } from "./room-view";
 
@@ -266,6 +267,47 @@ export function WaitingRoom({
             ))}
           </div>
           <p className="mt-3 text-[14px]">{MODE_COPY[room.mode].blurb}</p>
+
+          <div className="mt-4 rounded-[20px] bg-daylight p-3" data-testid="room-canvas-size">
+            <p className="px-1 text-[14px] font-bold">Canvas</p>
+            <div className="mt-2 flex flex-wrap gap-x-2 gap-y-3 pt-1">
+              {ROOM_CANVAS_SIZES.map((c) => {
+                const on = s.canvasWidth === c.w && s.canvasHeight === c.h;
+                const best = RECOMMENDED_SIZE[room.mode].id === c.id;
+                return (
+                  <button
+                    key={c.id}
+                    type="button"
+                    aria-pressed={on}
+                    disabled={!isHost || busy !== null}
+                    onClick={() =>
+                      !on && void act({ action: "settings", canvasWidth: c.w, canvasHeight: c.h })
+                    }
+                    className={cn(
+                      "relative h-9 rounded-full px-3.5 text-[13px] font-semibold",
+                      on ? "bg-midnight text-paper" : "bg-paper enabled:hover:bg-elev",
+                      !isHost && !on && "opacity-45",
+                    )}
+                  >
+                    {c.label}
+                    <span className="ml-1.5 font-normal tabular-nums opacity-70">
+                      {c.w}×{c.h}
+                    </span>
+                    {best && (
+                      <span className="absolute -top-2 -right-1 rounded-full bg-sunshine px-1.5 py-px text-[10px] font-bold text-midnight">
+                        Best
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+            {!ROOM_CANVAS_SIZES.some((c) => c.w === s.canvasWidth && c.h === s.canvasHeight) && (
+              <p className="mt-2 px-1 text-[13px] text-dim tabular-nums">
+                {s.canvasWidth}×{s.canvasHeight} px
+              </p>
+            )}
+          </div>
 
           {room.mode === "relay" && (
             <div className="mt-4 grid gap-2 sm:grid-cols-2">

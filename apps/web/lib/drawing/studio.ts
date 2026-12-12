@@ -1154,6 +1154,83 @@ export class Studio {
     }, ms);
   }
 
+  /* -------------------------------------------------------------- export */
+
+  /** A small picture of the whole artwork (data URL), for the export preview. */
+  previewImage(maxSide: number): string | null {
+    const snap = this.renderer?.snapshot(maxSide);
+    if (!snap) return null;
+    const c = document.createElement("canvas");
+    c.width = snap.w;
+    c.height = snap.h;
+    const ctx = c.getContext("2d");
+    if (!ctx) return null;
+    ctx.putImageData(new ImageData(new Uint8ClampedArray(snap.data), snap.w, snap.h), 0, 0);
+    return c.toDataURL("image/png");
+  }
+
+  /**
+   * The artwork as an image file at full quality: `scale` 1 gives one image pixel per
+   * canvas pixel (rendered in pieces by the engine, not a screenshot). PNG and WebP keep
+   * a transparent background transparent; JPEG has no transparency, so it gets white.
+   * Shrinks to the browser's canvas limit if needed (`limited`).
+   */
+  async exportImage(opts: {
+    format: ExportFormat;
+    scale: number;
+  }): Promise<{ blob: Blob; width: number; height: number; limited: boolean }> {
+    const r = this.renderer;
+    if (!r || this.state.status !== "ready") throw new Error("The canvas isn't ready yet.");
+    // A stroke in progress isn't part of the artwork yet.
+    for (let i = 0; i < 40 && this.tool?.drawing; i++)
+      await new Promise((res) => setTimeout(res, 50));
+    await r.whenIdle();
+    let out: HTMLCanvasElement | null = null;
+    let ctx: CanvasRenderingContext2D | null = null;
+    let transparentBg = false;
+    const info = r.exportTiles(
+      opts.scale,
+      (t) => {
+        if (!out) throw new Error("export target missing");
+        const px = new Uint8ClampedArray(
+          t.data.buffer as ArrayBuffer,
+          t.data.byteOffset,
+          t.data.byteLength,
+        );
+        if (transparentBg) unpremultiply(px);
+        ctx!.putImageData(new ImageData(px, t.w, t.h), t.x, t.y);
+      },
+      (size) => {
+        out = document.createElement("canvas");
+        out.width = size.width;
+        out.height = size.height;
+        ctx = out.getContext("2d");
+        if (!ctx) throw new Error("This browser can't make an image that big.");
+        transparentBg = size.transparent;
+      },
+    );
+    if (!info || !out) throw new Error("The canvas couldn't be drawn. Try again.");
+    let file: HTMLCanvasElement = out;
+    if (opts.format === "jpeg" && info.transparent) {
+      // JPEG has no transparency: put the artwork on white.
+      const flat = document.createElement("canvas");
+      flat.width = info.width;
+      flat.height = info.height;
+      const f = flat.getContext("2d")!;
+      f.fillStyle = "#ffffff";
+      f.fillRect(0, 0, info.width, info.height);
+      f.drawImage(out, 0, 0);
+      file = flat;
+    }
+    const type = `image/${opts.format}`;
+    const quality = opts.format === "jpeg" ? 0.95 : opts.format === "webp" ? 1 : undefined;
+    const blob = await new Promise<Blob | null>((res) => file.toBlob(res, type, quality));
+    if (!blob) throw new Error("This browser couldn't save the image. Try PNG.");
+    if (blob.type !== type)
+      throw new Error(`This browser can't save ${opts.format.toUpperCase()}. Try PNG.`);
+    return { blob, width: info.width, height: info.height, limited: info.limited };
+  }
+
   /** Renders the artwork at ≤ 512 px and uploads it (WebP, PNG fallback). */
   private async uploadThumbnail() {
     const snap = this.renderer?.snapshot(512);
@@ -1185,4 +1262,18 @@ function gpuName(canvas: HTMLCanvasElement): string {
     ? String(gl.getParameter(ext ? ext.UNMASKED_RENDERER_WEBGL : gl.RENDERER))
     : "unknown";
   return gpuCache;
+}
+
+export type ExportFormat = "png" | "jpeg" | "webp";
+
+/** Premultiplied RGBA (what the GPU gives back) → straight RGBA (what images store). */
+function unpremultiply(px: Uint8ClampedArray) {
+  for (let i = 0; i < px.length; i += 4) {
+    const a = px[i + 3];
+    if (a === 0 || a === 255) continue;
+    const k = 255 / a;
+    px[i] = px[i] * k;
+    px[i + 1] = px[i + 1] * k;
+    px[i + 2] = px[i + 2] * k;
+  }
 }

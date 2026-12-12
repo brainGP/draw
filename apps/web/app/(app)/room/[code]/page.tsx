@@ -1,11 +1,33 @@
 import type { Metadata } from "next";
 import { Suspense } from "react";
 import { RoomNotFound, RoomView } from "@/components/rooms/room-view";
+import { InviteSignIn } from "@/components/rooms/invite-sign-in";
 import { JoinRoomScreen } from "@/components/rooms/join-screen";
-import { requireUser } from "@/lib/auth/session";
+import { getCurrentUser } from "@/lib/auth/session";
 import { findRoomByCode } from "@/lib/rooms/service";
 
-export const metadata: Metadata = { title: "Draw together" };
+const INVITE_TITLE = "You're invited to draw together";
+const INVITE_TEXT =
+  "Open the link, sign in with Google, and draw with friends on DrawTogether, live.";
+
+/** The same title and preview image for every room: link previews show no room data. */
+export const metadata: Metadata = {
+  title: INVITE_TITLE,
+  description: INVITE_TEXT,
+  openGraph: {
+    title: INVITE_TITLE,
+    description: INVITE_TEXT,
+    images: [
+      { url: "/og/invite", width: 1200, height: 630, alt: "Come draw with me on DrawTogether" },
+    ],
+  },
+  twitter: {
+    card: "summary_large_image",
+    title: INVITE_TITLE,
+    description: INVITE_TEXT,
+    images: ["/og/invite"],
+  },
+};
 
 /** A draw-together room: join screen, waiting room, live drawing, then the gallery. */
 export default function RoomPage({ params }: PageProps<"/room/[code]">) {
@@ -18,7 +40,10 @@ export default function RoomPage({ params }: PageProps<"/room/[code]">) {
 
 async function Room({ params }: Pick<PageProps<"/room/[code]">, "params">) {
   const { code } = await params;
-  const user = await requireUser(`/room/${code}`);
+  // Signed out (a friend with the link, or a link preview bot): an invite card that
+  // reveals nothing about the room. The room is looked up only for signed-in people.
+  const user = await getCurrentUser();
+  if (!user) return <InviteSignIn code={code.slice(0, 64)} />;
   const found = await findRoomByCode(user.id, code);
   if (!found) return <RoomNotFound />;
   if ("preview" in found) return <JoinRoomScreen preview={found.preview} />;

@@ -24,6 +24,7 @@ import { createProgram } from "./gl";
 import type { DecodedImage } from "../raster/png";
 import { PatchCache } from "./patches";
 import { CHECKER, checkerCell } from "./reference";
+import { exportSize, exportTilePlan } from "./export";
 import * as S from "./shaders/index.generated";
 import { concatSamples } from "../stroke/samples";
 import { decodeSamples } from "../stroke/smp1";
@@ -208,6 +209,8 @@ export class Renderer {
   private meta: DocMeta | null = null;
   private activeId: string | null = null;
   private cam: Camera = IDENTITY_CAMERA;
+  /** True while exportTiles renders: transparent backgrounds stay transparent (no checkerboard). */
+  private exporting = false;
   private size: ViewportSize = { cssW: 1, cssH: 1, deviceW: 1, deviceH: 1, dpr: 1, capped: false };
   private belowDirty = true;
   private aboveDirty = true;
@@ -418,6 +421,66 @@ export class Renderer {
       this.dirtyCaches();
       this.frame(true);
     }
+  }
+
+  /**
+   * Full-quality export: renders the whole artwork at `scale` (1 = one image pixel per
+   * canvas pixel) in pieces the size of the drawing buffer and hands each piece to `onTile`
+   * (RGBA8, premultiplied, top-left origin; `x`/`y` place it in the image). All in this
+   * call, with the view restored before returning, so nothing flickers on screen. A
+   * transparent background is exported transparent (no checkerboard). Returns null when
+   * the renderer can't draw (context lost, nothing loaded).
+   */
+  exportTiles(
+    scale: number,
+    onTile: (t: { x: number; y: number; w: number; h: number; data: Uint8Array }) => void,
+    /** Called once, before the first piece, with the final image size. */
+    onStart?: (size: { width: number; height: number; transparent: boolean }) => void,
+  ): {
+    width: number;
+    height: number;
+    scale: number;
+    transparent: boolean;
+    limited: boolean;
+  } | null {
+    if (!this.meta || !this.res || this.lost || this.gl.isContextLost()) return null;
+    const gl = this.gl;
+    const size = exportSize(this.meta.width, this.meta.height, scale);
+    const bw = gl.drawingBufferWidth;
+    const bh = gl.drawingBufferHeight;
+    const plan = exportTilePlan(size.width, size.height, size.scale, bw, bh);
+    const transparent = this.meta.background.transparent;
+    onStart?.({ width: size.width, height: size.height, transparent });
+    const saved = this.cam;
+    const dpr = this.size.dpr;
+    this.exporting = true;
+    try {
+      for (const t of plan) {
+        this.cam = {
+          scale: size.scale / dpr,
+          rotation: 0,
+          flipX: false,
+          tx: (-t.canvasX * size.scale) / dpr,
+          ty: (-t.canvasY * size.scale) / dpr,
+        };
+        this.dirtyCaches();
+        this.frame(true);
+        const raw = new Uint8Array(t.w * t.h * 4);
+        this.state.bindFramebuffer(null);
+        gl.readPixels(0, bh - t.h, t.w, t.h, gl.RGBA, gl.UNSIGNED_BYTE, raw);
+        const out = new Uint8Array(raw.length);
+        const row = t.w * 4;
+        for (let y = 0; y < t.h; y++)
+          out.set(raw.subarray((t.h - 1 - y) * row, (t.h - y) * row), y * row);
+        onTile({ x: t.x, y: t.y, w: t.w, h: t.h, data: out });
+      }
+    } finally {
+      this.exporting = false;
+      this.cam = saved;
+      this.dirtyCaches();
+      this.frame(true);
+    }
+    return { ...size, transparent };
   }
 
   /* ------------------------------------------------------- live strokes */
@@ -1116,10 +1179,10 @@ export class Renderer {
     this.state.viewport(0, 0, W, H);
     if (!b) {
       b = this[build] = { layer: 0, drawn: new Set() };
-      if (background) this.state.clearColor(...this.pasteboard);
+      if (background && !this.exporting) this.state.clearColor(...this.pasteboard);
       else this.state.clearColor(0, 0, 0, 0);
       gl.clear(gl.COLOR_BUFFER_BIT);
-      if (background && this.meta) {
+      if (background && this.meta && !(this.exporting && this.meta.background.transparent)) {
         const bg = this.meta.background;
         const p = r.prog.bg;
         this.state.setBlend("off");

@@ -14,6 +14,7 @@ import {
   Lasso,
   Layers,
   Loader2,
+  Download,
   Maximize,
   Pipette,
   Redo2,
@@ -30,6 +31,7 @@ import { projectKeys, projectsApi } from "@/lib/projects/client";
 import { ProjectResponse, type ProjectDTO } from "@/lib/projects/schemas";
 import type { RoomConnection } from "@/lib/rooms/connection";
 import { cn } from "@/lib/utils";
+import { ExportDialog } from "./export-dialog";
 import { BrushCursor } from "./brush-cursor";
 import {
   BrushMenu,
@@ -478,6 +480,7 @@ function TopBar({
   project: ProjectDTO;
   backHref?: string;
 }) {
+  const [exportOpen, setExportOpen] = useState(false);
   return (
     <header className="pointer-events-none absolute inset-x-3 top-3 z-20 flex items-start justify-between gap-2">
       <div className="flex min-w-0 flex-1 items-center gap-2">
@@ -523,9 +526,26 @@ function TopBar({
           label="Fit to screen (⌘0)"
           onClick={() => studio.fit()}
           icon={<Maximize size={18} />}
-          className="max-[359px]:hidden"
+          className="max-[400px]:hidden"
+        />
+        <div className="mx-0.5 h-6 w-px bg-midnight/10" aria-hidden />
+        <BarButton
+          label="Export image"
+          onClick={() => setExportOpen(true)}
+          disabled={state.status !== "ready"}
+          icon={<Download size={18} />}
         />
       </div>
+      {exportOpen && (
+        <ExportDialog
+          open={exportOpen}
+          onOpenChange={setExportOpen}
+          studio={studio}
+          name={project.name}
+          width={project.canvasWidth}
+          height={project.canvasHeight}
+        />
+      )}
     </header>
   );
 }

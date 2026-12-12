@@ -59,6 +59,13 @@ export {
 } from "./render/sources";
 export { TIER_GPU_BUDGET_MIB, tierTileBudget, TILE_SIZE, type Tier } from "./render/tiles";
 export {
+  exportSize,
+  exportTilePlan,
+  MAX_EXPORT_PIXELS,
+  MAX_EXPORT_SIDE,
+  type ExportTile,
+} from "./render/export";
+export {
   generateDoc,
   patternImage,
   referenceSceneFor,

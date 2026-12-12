@@ -150,3 +150,9 @@ See [DB §3.7–3.8](DATABASE_DESIGN.md#37-limits). In summary:
   - One person can host at most 5 open rooms, and a room holds at most 8 people.
 - **Host-only actions:** settings, start, next round, pause/resume, end, and removing someone. Room changes use a revision compare-and-set, so concurrent clicks can't double-advance a round.
 - **Indexes:** room collections are never created or indexed automatically (`autoIndex: false, autoCreate: false`); production indexes go through `npm run db:indexes` after review.
+
+## 7.13 Invite links for signed-out visitors (2026-12-12)
+- `/room/CODE` is no longer redirected to `/login` by the proxy. Instead, the page reads the session itself:
+  - **Signed out:** it shows a static invite card and a "Continue with Google" button that returns to the room. It never looks the code up, so it shows the same thing for real and made-up codes, and nothing about the room (name, host, people).
+  - **Signed in:** it behaves as before (join preview, then the room).
+- The link preview image (`/og/invite`) and title are the same for every room.

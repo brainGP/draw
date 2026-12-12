@@ -1,5 +1,9 @@
-/** Paths that require a signed-in user. Shared by proxy.ts and tests. */
-export const PROTECTED_PREFIXES = ["/lobby", "/settings", "/canvas", "/room"] as const;
+/**
+ * Paths that require a signed-in user. Shared by proxy.ts and tests. `/room/CODE` isn't
+ * here: signed out, it shows an invite card (so link previews work) and checks the session
+ * itself before showing anything about the room.
+ */
+export const PROTECTED_PREFIXES = ["/lobby", "/settings", "/canvas"] as const;
 
 /** Cookie names Auth.js uses for the session token (HTTPS and plain-HTTP dev). */
 export const SESSION_COOKIES = ["__Secure-authjs.session-token", "authjs.session-token"] as const;

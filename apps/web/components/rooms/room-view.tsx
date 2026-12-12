@@ -33,6 +33,7 @@ import { RoomConnection, type RoomSnapshot } from "@/lib/rooms/connection";
 import { assignedCanvas, canvasIndexFor } from "@/lib/rooms/schedule";
 import type { RoomDTO, RoomParticipantDTO } from "@/lib/rooms/schemas";
 import { cn } from "@/lib/utils";
+import { LostArt } from "@/components/lost-art";
 import { ModeArt, MODE_COPY } from "./mode-art";
 import { WaitingRoom } from "./waiting-room";
 
@@ -69,6 +70,7 @@ export function RoomNotFound() {
   return (
     <main className="flex min-h-dvh items-center justify-center bg-daylight p-4">
       <div className="max-w-md rounded-[32px] bg-paper p-8 text-center">
+        <LostArt className="mx-auto mb-4 w-44" />
         <h1 className="text-2xl font-extrabold">No room with that code</h1>
         <p className="mt-2 text-[15px] text-dim">
           Check the code with your friend. Codes stop working when the room ends or after a week.

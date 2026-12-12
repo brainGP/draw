@@ -100,3 +100,6 @@ This table will be updated at the end of every phase. A feature is marked ✅ on
 | 15      | Deliverables                            | `docs/` (these 9 files)                                                                                                                                    |
 | 16      | Phases                                  | [Roadmap](IMPLEMENTATION_ROADMAP.md)                                                                                                                       |
 | 17      | Rules                                   | Followed: no code yet, no deployment, no secrets                                                                                                           |
+
+**2026-12-12 additions:** full-resolution image export (PNG/JPEG/WebP), new brand mark and tab icon, SEO (metadata, share image, robots, sitemap, manifest, JSON-LD), a global 404 page, static invite-link previews, recommended room canvas sizes, and room cards in the lobby.
+

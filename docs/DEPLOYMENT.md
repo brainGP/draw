@@ -109,3 +109,16 @@ npm run test:e2e     # production build + browser tests (in-memory MongoDB; neve
 - **Indexes for rooms** (`rooms`, `canvasupdates`, `roomlive`, `roompresence`) are never created automatically (the models set `autoIndex: false, autoCreate: false`). Review the dry run, then apply them like the others: `MONGODB_DB=<db> npm run db:indexes`, then `-- --apply` (`--allow-db=draw` for production, only after review). Rooms work without them but slower, and room codes are only checked for uniqueness by the unique index.
 - **Function duration.** The room stream (`/api/rooms/[id]/stream`) sets `maxDuration = 300` and closes itself after about 270 s; browsers reconnect at once and catch up. On the Hobby plan, keep Fluid Compute on (the default) so one instance serves many open streams with one change stream.
 - **Atlas M0 limits.** A drawing person sends about 11 small writes a second (live stroke slices). Busy rooms on M0 may hit its operation limits; use M10+ for many simultaneous rooms.
+
+## Link previews, icons and search engines
+- Share images and canonical links use the site's address. On Vercel it comes from `VERCEL_PROJECT_PRODUCTION_URL` (set by Vercel automatically). Elsewhere it comes from `AUTH_URL`, or `http://localhost:3000` as a fallback.
+- `/robots.txt` and `/sitemap.xml` are generated. Signed-in pages are `noindex`, and robots.txt keeps crawlers out of the API, lobby, canvases, rooms and settings.
+- **Room invite links** (`/room/CODE`) show signed-out visitors, including link-preview bots, an invite card. Its title and image (`/og/invite`) are the same for every room, so a preview never reveals a room's name or people.
+
+## Sign-in fails on Vercel ("Sign-in couldn't be completed", `?error=Configuration`)
+1. **The error appears right after clicking, before Google's page opens:** the server couldn't start sign-in.
+   - `AUTH_SECRET`, `AUTH_GOOGLE_ID` or `AUTH_GOOGLE_SECRET` is missing in the Vercel project (Production scope), or was added without a redeploy.
+   - Or `AUTH_URL` points somewhere else, such as `http://localhost:3000`: delete it on Vercel.
+   - The Function log shows `[auth] couldn't start Google sign-in <ErrorName>`.
+2. **The error appears after choosing your Google account:** Atlas Network Access doesn't allow Vercel (add `0.0.0.0/0`), or `MONGODB_URI` / `MONGODB_DB` is wrong. `/api/health` then returns 503.
+3. **Google shows `redirect_uri_mismatch`:** add `https://<your-domain>/api/auth/callback/google` to the OAuth client.

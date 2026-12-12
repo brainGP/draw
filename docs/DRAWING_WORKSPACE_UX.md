@@ -263,3 +263,16 @@ State: the engine owns its document and tool state and exposes `subscribe/getSna
 - **Together**: one canvas. Other people's strokes appear while they draw, as a round line in their colour with their name at the tip; the exact brush replaces it on release. Undo only undoes your own changes.
 - **Side by side**: your canvas fills the workspace; another person's canvas is shown live in a floating viewer (chips pick whose; pan and pinch inside; a button makes it bigger). On tablets and desktops, "fit" leaves room for the viewer.
 - **Relay game**: everyone starts on their own canvas. When the timer ends, your stroke in progress is finished and sent, "Time's up! Next: Bo's canvas" counts down 3-2-1, and the next canvas opens. While paused, drawing stops. At the end, a gallery shows every canvas live ("Keep drawing" on yours, "View" on the others).
+
+## Export, brand and 404 (as built 2026-12-12)
+- **Export** (download icon, top bar right). The dialog shows a preview and offers:
+  - **Format:** PNG (lossless, default), JPEG (quality 0.95; white behind transparent backgrounds) or WebP (lossless).
+  - **Size:** Full (one image pixel per canvas pixel) or Half.
+  - The engine renders the artwork in pieces the size of the screen's drawing buffer and stitches them. It is not a screenshot, so a 4096² canvas exports at 4096². Images bigger than the browser can hold (16.7 MP) are shrunk, with a note.
+  - The file is named after the canvas. Viewers can export too.
+- **Brand:** the mark is a paintbrush on a black tile painting a yellow and a pink stroke (`components/brand-mark.tsx`). The same drawing is the tab icon (`app/icon.svg`), the home-screen icon (`app/apple-icon.tsx`) and part of the share images.
+- **404:** `app/not-found.tsx` (a crumpled sheet sticker, "This page wandered off", links to Your canvases and Home). Canvas and room "not found" screens use the same sticker.
+- **Rooms:**
+  - Each mode suggests a canvas size, marked "Best": Together → Landscape 1920×1080; Side by side → Square 1600×1600; Relay → Quick sketch 1200×1200. A size you pick yourself stays.
+  - The host can still change the size in the waiting room.
+  - The lobby's "Your rooms" are cards: mode sticker, status (waiting / live / round), host, code, avatars, copy invite, Open/Rejoin.

@@ -1,12 +1,16 @@
+import type { Metadata } from "next";
 import Link from "next/link";
 import { Suspense } from "react";
-import { Brush, Clock, Layers, PenTool, Users } from "lucide-react";
+import { Brush, Layers, PenTool, Users } from "lucide-react";
 import { Brand } from "@/components/brand";
 import { StrokeMotif } from "@/components/stroke-motif";
 import { buttonClasses } from "@/components/ui/button";
+import { ModeArt, MODE_COPY } from "@/components/rooms/mode-art";
+import { ROOM_MODES } from "@/lib/rooms/constants";
 import { getCurrentUser } from "@/lib/auth/session";
+import { SITE_DESCRIPTION, SITE_NAME, siteUrl } from "@/lib/site/url";
 
-/** Only features that exist today. Collaboration is labelled as what it is: coming next. */
+/** Only features that exist today. */
 const features = [
   {
     icon: PenTool,
@@ -34,9 +38,35 @@ const features = [
   },
 ];
 
+export const metadata: Metadata = { alternates: { canonical: "/" } };
+
+/** Structured data for search engines: what DrawTogether is. */
+const JSON_LD = {
+  "@context": "https://schema.org",
+  "@type": "WebApplication",
+  name: SITE_NAME,
+  url: siteUrl().toString(),
+  description: SITE_DESCRIPTION,
+  applicationCategory: "DesignApplication",
+  operatingSystem: "Any (web browser)",
+  browserRequirements: "Requires WebGL 2",
+  offers: { "@type": "Offer", price: "0", priceCurrency: "USD" },
+  featureList: [
+    "Draw live with friends using a room code",
+    "One shared canvas, side by side, or a timed relay game",
+    "Pressure-sensitive brushes and layers",
+    "Export drawings as full-resolution PNG, JPEG or WebP",
+  ],
+};
+
 export default function LandingPage() {
   return (
     <div className="flex flex-1 flex-col bg-paper">
+      <script
+        type="application/ld+json"
+        // Static content defined above (no user input).
+        dangerouslySetInnerHTML={{ __html: JSON.stringify(JSON_LD).replace(/</g, "\\u003c") }}
+      />
       <header className="mx-auto flex h-20 w-full max-w-[1440px] items-center justify-between px-5 sm:px-10">
         <Brand />
         <Suspense fallback={<div className="h-11 w-28" aria-hidden />}>
@@ -55,8 +85,8 @@ export default function LandingPage() {
               Draw big. Play loud.
             </h1>
             <p className="relative mt-6 max-w-xl text-lg font-medium sm:text-xl">
-              Pressure-sensitive brushes, layers and up to 100 canvases of your own, on desktop,
-              tablet or phone.
+              Pressure-sensitive brushes, layers and up to 100 canvases of your own, and live
+              drawing with friends. On desktop, tablet or phone.
             </p>
             <div className="relative mt-10 flex flex-wrap gap-3">
               <Suspense
@@ -82,29 +112,50 @@ export default function LandingPage() {
           </ul>
         </section>
 
-        <section className="mx-auto max-w-[1440px] px-3 pb-6 sm:px-6">
-          <div className="flex flex-col gap-6 rounded-[32px] bg-midnight px-6 py-12 text-paper sm:flex-row sm:items-center sm:justify-between sm:px-14">
-            <div className="flex items-start gap-4">
-              <span className="flex size-12 shrink-0 items-center justify-center rounded-full bg-tangerine text-midnight">
-                <Users size={22} aria-hidden />
-              </span>
-              <div>
-                <h2 className="text-3xl font-bold">Drawing together is coming next</h2>
-                <p className="mt-2 max-w-2xl text-paper/80">
-                  Today every canvas is yours alone. Live drawing with friends is the next big
-                  update, and we&apos;ll say so here when it&apos;s ready.
-                </p>
+        <section className="mx-auto max-w-[1440px] px-3 pb-6 sm:px-6" aria-labelledby="together-h">
+          <div className="rounded-[32px] bg-midnight px-6 py-12 text-paper sm:px-14">
+            <div className="flex flex-col gap-6 sm:flex-row sm:items-end sm:justify-between">
+              <div className="flex items-start gap-4">
+                <span className="flex size-12 shrink-0 items-center justify-center rounded-full bg-sunshine text-midnight">
+                  <Users size={22} aria-hidden />
+                </span>
+                <div>
+                  <h2 id="together-h" className="text-3xl font-bold">
+                    Draw together, live
+                  </h2>
+                  <p className="mt-2 max-w-2xl text-paper/80">
+                    Start a room, share its code, and see your friends&apos; strokes appear as they
+                    draw. Up to 8 people, right in the browser.
+                  </p>
+                </div>
               </div>
+              <Suspense
+                fallback={
+                  <span className={buttonClasses({ size: "lg", variant: "sunshine" })}>
+                    Start drawing
+                  </span>
+                }
+              >
+                <PrimaryCta variant="sunshine" />
+              </Suspense>
             </div>
-            <span className="inline-flex shrink-0 items-center gap-2 self-start rounded-full bg-paper/10 px-4 py-2 text-sm font-semibold sm:self-auto">
-              <Clock size={16} aria-hidden /> Not available yet
-            </span>
+            <ul className="mt-10 grid gap-3 sm:grid-cols-3">
+              {ROOM_MODES.map((m) => (
+                <li key={m} className="rounded-[24px] bg-paper/[0.06] p-3">
+                  <div className="rounded-[18px] bg-paper px-4 py-3">
+                    <ModeArt mode={m} className="mx-auto max-w-[200px]" />
+                  </div>
+                  <h3 className="mt-4 px-2 text-lg font-bold">{MODE_COPY[m].title}</h3>
+                  <p className="mt-1 px-2 pb-2 text-[15px] text-paper/75">{MODE_COPY[m].blurb}</p>
+                </li>
+              ))}
+            </ul>
           </div>
         </section>
       </main>
 
       <footer className="mx-auto w-full max-w-[1440px] px-5 py-10 text-sm text-dim sm:px-10">
-        DrawTogether · Artwork is saved on the device you draw on.
+        DrawTogether · Draw with friends, live, in your browser.
       </footer>
     </div>
   );
@@ -123,11 +174,11 @@ async function HeaderAction() {
   );
 }
 
-async function PrimaryCta() {
+async function PrimaryCta({ variant }: { variant?: "primary" | "sunshine" }) {
   const user = await getCurrentUser();
   return (
-    <Link href={user ? "/lobby" : "/login"} className={buttonClasses({ size: "lg" })}>
-      {user ? "Go to your canvases" : "Start drawing with Google"}
+    <Link href={user ? "/lobby" : "/login"} className={buttonClasses({ size: "lg", variant })}>
+      {user ? "Go to your canvases" : "Start drawing"}
     </Link>
   );
 }

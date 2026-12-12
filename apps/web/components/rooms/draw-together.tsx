@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useId, useState } from "react";
-import { ArrowRight, Loader2, Minus, Plus, Users } from "lucide-react";
+import { ArrowRight, Check, Link2, Loader2, Minus, Plus, Users } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent } from "@/components/ui/dialog";
 import { FieldError, Input, Label } from "@/components/ui/field";
@@ -20,13 +20,13 @@ import {
 import { roomsApi, useMyRooms } from "@/lib/rooms/client";
 import type { RoomDTO } from "@/lib/rooms/schemas";
 import { cn } from "@/lib/utils";
+import {
+  RECOMMENDED_SIZE,
+  ROOM_CANVAS_SIZES,
+  roomCanvasSize,
+  type RoomCanvasSizeId,
+} from "@/lib/rooms/canvas-sizes";
 import { ModeArt, MODE_COPY } from "./mode-art";
-
-export const ROOM_CANVAS_SIZES = [
-  { id: "landscape", label: "Landscape", w: 1920, h: 1080 },
-  { id: "square", label: "Square", w: 1600, h: 1600 },
-  { id: "portrait", label: "Portrait", w: 1080, h: 1920 },
-] as const;
 
 /**
  * The lobby's "Draw together" section: start a room, join one with a code, and jump back
@@ -161,11 +161,17 @@ function JoinByCode() {
   );
 }
 
-function roomStatusText(r: RoomDTO): string {
-  if (r.status === "lobby") return `Waiting · ${r.participants.length} in`;
-  if (r.status === "paused") return "Paused";
-  if (r.mode === "relay") return `Round ${r.round + 1} of ${r.totalRounds}`;
-  return "Drawing now";
+function roomStatus(r: RoomDTO): { label: string; live: boolean; tone: string } {
+  if (r.status === "lobby")
+    return { label: "Waiting for friends", live: false, tone: "bg-sunshine/60" };
+  if (r.status === "paused") return { label: "Paused", live: false, tone: "bg-elev" };
+  if (r.mode === "relay")
+    return {
+      label: `Live · round ${r.round + 1} of ${r.totalRounds}`,
+      live: true,
+      tone: "bg-grass/35",
+    };
+  return { label: "Live now", live: true, tone: "bg-grass/35" };
 }
 
 function MyRooms() {
@@ -173,34 +179,135 @@ function MyRooms() {
   const list = rooms.data ?? [];
   if (list.length === 0) return null;
   return (
-    <div className="mt-5" data-testid="my-rooms">
-      <h3 className="mb-2 px-1 text-[13px] font-semibold text-dim">Your rooms</h3>
-      <ul className="flex gap-2 overflow-x-auto pb-1">
+    <div className="mt-6" data-testid="my-rooms">
+      <div className="mb-2 flex items-baseline justify-between px-1">
+        <h3 className="text-[15px] font-bold">Your rooms</h3>
+        <span className="text-[13px] text-dim">
+          {list.length} open {list.length === 1 ? "room" : "rooms"}
+        </span>
+      </div>
+      <ul className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
         {list.map((r) => (
-          <li key={r.id} className="shrink-0">
-            <Link
-              href={`/room/${r.code}`}
-              className="flex items-center gap-3 rounded-full bg-daylight py-1.5 pr-4 pl-1.5 hover:bg-elev"
-            >
-              <span className={cn("size-9 shrink-0 rounded-full p-1", MODE_COPY[r.mode].bg)}>
-                <ModeArt mode={r.mode} />
-              </span>
-              <span className="min-w-0">
-                <span className="block max-w-[180px] truncate text-[14px] font-bold">{r.name}</span>
-                <span className="block text-[12px] text-dim">
-                  {roomStatusText(r)} · {formatRoomCode(r.code)}
-                </span>
-              </span>
-              {r.status !== "lobby" && (
-                <span className="relative flex size-2" aria-hidden>
-                  <span className="absolute inline-flex size-full animate-ping rounded-full bg-success opacity-60" />
-                  <span className="relative inline-flex size-2 rounded-full bg-success" />
-                </span>
-              )}
-            </Link>
+          <li key={r.id}>
+            <RoomCard room={r} />
           </li>
         ))}
       </ul>
+    </div>
+  );
+}
+
+function RoomCard({ room: r }: { room: RoomDTO }) {
+  const st = roomStatus(r);
+  const host = r.participants.find((p) => p.userId === r.hostId);
+  const shown = r.participants.slice(0, 5);
+  const extra = r.participants.length - shown.length;
+  const [copied, setCopied] = useState(false);
+  const copy = async () => {
+    try {
+      await navigator.clipboard.writeText(`${window.location.origin}/room/${r.code}`);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 1600);
+    } catch {
+      /* clipboard blocked: the code is on the card */
+    }
+  };
+  return (
+    <div
+      className="flex h-full gap-3 rounded-[24px] bg-daylight p-2.5 transition-colors hover:bg-elev"
+      data-testid="room-card"
+    >
+      <Link
+        href={`/room/${r.code}`}
+        className={cn(
+          "flex w-24 shrink-0 items-center justify-center rounded-[18px] p-1.5",
+          MODE_COPY[r.mode].bg,
+        )}
+        tabIndex={-1}
+        aria-hidden
+      >
+        <ModeArt mode={r.mode} />
+      </Link>
+      <div className="flex min-w-0 flex-1 flex-col py-0.5 pr-1">
+        <div className="flex items-center gap-2">
+          <span
+            className={cn(
+              "inline-flex items-center gap-1.5 rounded-full px-2 py-0.5 text-[11px] font-bold",
+              st.tone,
+            )}
+          >
+            {st.live && (
+              <span className="relative flex size-1.5" aria-hidden>
+                <span className="absolute inline-flex size-full animate-ping rounded-full bg-success opacity-70" />
+                <span className="relative inline-flex size-1.5 rounded-full bg-success" />
+              </span>
+            )}
+            {st.label}
+          </span>
+        </div>
+        <Link
+          href={`/room/${r.code}`}
+          className="mt-1 truncate text-[15px] font-bold hover:underline"
+        >
+          {r.name}
+        </Link>
+        <span className="truncate text-[12px] text-dim">
+          {MODE_COPY[r.mode].title}
+          {host ? ` · hosted by ${host.name.split(/\s+/)[0]}` : ""}
+        </span>
+        <span className="font-mono text-[12px] font-semibold tracking-wider text-dim">
+          {formatRoomCode(r.code)}
+        </span>
+        <div className="mt-auto flex items-center justify-between gap-2 pt-2">
+          <span className="flex -space-x-1.5" aria-label={`${r.participants.length} people`}>
+            {shown.map((p) => (
+              <span
+                key={p.userId}
+                title={p.name}
+                className="flex size-6 items-center justify-center overflow-hidden rounded-full border-2 border-daylight text-[10px] font-bold text-white"
+                style={{ background: p.color }}
+              >
+                {p.image ? (
+                  // eslint-disable-next-line @next/next/no-img-element
+                  <img
+                    src={p.image}
+                    alt=""
+                    className="size-full object-cover"
+                    referrerPolicy="no-referrer"
+                  />
+                ) : (
+                  p.name.slice(0, 1).toUpperCase()
+                )}
+              </span>
+            ))}
+            {extra > 0 && (
+              <span className="flex size-6 items-center justify-center rounded-full border-2 border-daylight bg-elev text-[10px] font-bold">
+                +{extra}
+              </span>
+            )}
+          </span>
+          <span className="flex items-center gap-1">
+            {r.status === "lobby" && (
+              <button
+                type="button"
+                onClick={() => void copy()}
+                aria-label={copied ? "Invite link copied" : "Copy invite link"}
+                title={copied ? "Copied!" : "Copy invite link"}
+                className="flex size-8 items-center justify-center rounded-full text-dim hover:bg-paper hover:text-fg"
+              >
+                {copied ? <Check size={15} aria-hidden /> : <Link2 size={15} aria-hidden />}
+              </button>
+            )}
+            <Link
+              href={`/room/${r.code}`}
+              className="inline-flex h-8 items-center gap-1 rounded-full bg-midnight px-3.5 text-[12px] font-semibold text-paper hover:bg-[#2a2a33]"
+            >
+              {r.status === "lobby" ? "Open" : "Rejoin"}
+              <ArrowRight size={13} aria-hidden />
+            </Link>
+          </span>
+        </div>
+      </div>
     </div>
   );
 }
@@ -232,7 +339,9 @@ function CreateRoomForm({ initial }: { initial: RoomMode }) {
   const router = useRouter();
   const [mode, setMode] = useState<RoomMode>(initial);
   const [name, setName] = useState("");
-  const [size, setSize] = useState<(typeof ROOM_CANVAS_SIZES)[number]["id"]>("landscape");
+  // The mode's recommended size, until the person picks one themselves.
+  const [picked, setPicked] = useState<RoomCanvasSizeId | null>(null);
+  const size = picked ?? RECOMMENDED_SIZE[mode].id;
   const [bg, setBg] = useState<string>("#ffffff");
   const [minutes, setMinutes] = useState(ROUND_MINUTES_DEFAULT);
   const [rounds, setRounds] = useState(0);
@@ -241,7 +350,7 @@ function CreateRoomForm({ initial }: { initial: RoomMode }) {
 
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
-    const s = ROOM_CANVAS_SIZES.find((x) => x.id === size)!;
+    const s = roomCanvasSize(size);
     setBusy(true);
     setError(null);
     try {
@@ -302,25 +411,38 @@ function CreateRoomForm({ initial }: { initial: RoomMode }) {
 
       <fieldset>
         <legend className="mb-2 text-[13px] font-semibold">Canvas</legend>
-        <div className="flex flex-wrap gap-2">
-          {ROOM_CANVAS_SIZES.map((s) => (
-            <button
-              key={s.id}
-              type="button"
-              aria-pressed={size === s.id}
-              onClick={() => setSize(s.id)}
-              className={cn(
-                "h-10 rounded-full px-4 text-[13px] font-semibold",
-                size === s.id ? "bg-midnight text-paper" : "bg-daylight hover:bg-elev",
-              )}
-            >
-              {s.label}
-              <span className="ml-1.5 font-normal tabular-nums opacity-70">
-                {s.w}×{s.h}
-              </span>
-            </button>
-          ))}
+        <div className="flex flex-wrap gap-x-2 gap-y-3 pt-1">
+          {ROOM_CANVAS_SIZES.map((s) => {
+            const recommended = RECOMMENDED_SIZE[mode].id === s.id;
+            return (
+              <button
+                key={s.id}
+                type="button"
+                aria-pressed={size === s.id}
+                onClick={() => setPicked(s.id)}
+                className={cn(
+                  "relative h-10 rounded-full px-4 text-[13px] font-semibold",
+                  size === s.id ? "bg-midnight text-paper" : "bg-daylight hover:bg-elev",
+                )}
+              >
+                {s.label}
+                <span className="ml-1.5 font-normal tabular-nums opacity-70">
+                  {s.w}×{s.h}
+                </span>
+                {recommended && (
+                  <span className="absolute -top-2 -right-1 rounded-full bg-sunshine px-1.5 py-px text-[10px] font-bold text-midnight">
+                    Best
+                  </span>
+                )}
+              </button>
+            );
+          })}
         </div>
+        <p className="mt-2 text-[13px] text-dim" data-testid="size-hint">
+          {size === RECOMMENDED_SIZE[mode].id
+            ? `Recommended for ${MODE_COPY[mode].title.toLowerCase()}: ${RECOMMENDED_SIZE[mode].why}`
+            : `${MODE_COPY[mode].title} works best on ${roomCanvasSize(RECOMMENDED_SIZE[mode].id).label.toLowerCase()} (${roomCanvasSize(RECOMMENDED_SIZE[mode].id).w}×${roomCanvasSize(RECOMMENDED_SIZE[mode].id).h}).`}
+        </p>
         <div className="mt-3 flex items-center gap-2" role="radiogroup" aria-label="Background">
           {BACKGROUND_SWATCHES.map((c) => (
             <button

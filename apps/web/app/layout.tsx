@@ -1,5 +1,6 @@
 import type { Metadata, Viewport } from "next";
 import { Inter, Outfit } from "next/font/google";
+import { SITE_DESCRIPTION, SITE_NAME, siteUrl } from "@/lib/site/url";
 import "./globals.css";
 
 const inter = Inter({ variable: "--font-inter", subsets: ["latin"] });
@@ -12,9 +13,33 @@ const outfit = Outfit({
 });
 
 export const metadata: Metadata = {
-  title: { default: "DrawTogether", template: "%s · DrawTogether" },
-  description:
-    "A bright, pressure-sensitive drawing studio in your browser: brushes, layers and your own canvases.",
+  metadataBase: siteUrl(),
+  title: { default: "DrawTogether: draw with friends, live", template: "%s · DrawTogether" },
+  description: SITE_DESCRIPTION,
+  applicationName: SITE_NAME,
+  keywords: [
+    "draw together",
+    "collaborative drawing",
+    "online drawing with friends",
+    "multiplayer drawing game",
+    "drawing relay game",
+    "browser paint app",
+    "digital art studio",
+  ],
+  formatDetection: { telephone: false, email: false, address: false },
+  openGraph: {
+    type: "website",
+    siteName: SITE_NAME,
+    title: "DrawTogether: draw with friends, live",
+    description: SITE_DESCRIPTION,
+    url: "/",
+    locale: "en_US",
+  },
+  twitter: {
+    card: "summary_large_image",
+    title: "DrawTogether: draw with friends, live",
+    description: SITE_DESCRIPTION,
+  },
 };
 
 export const viewport: Viewport = {
