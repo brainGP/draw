@@ -70,7 +70,13 @@ export { brushSupported, DabGenerator, DabList, DAB_STRIDE, generateDabs } from 
 export { SampleBuffer, concatSamples } from "./stroke/samples";
 export { StrokeFilter, MAX_STABILIZER_PX, type FilterSettings } from "./stroke/filters";
 export { PenClassifier, CLASSIFY_SAMPLES, type PenEvent } from "./input/pressure";
-export { InputRouter, type RawSample, type RouterOptions } from "./input/router";
+export {
+  InputRouter,
+  type RawSample,
+  type RouterOptions,
+  type StrokeDiscardReason,
+  type StrokeResult,
+} from "./input/router";
 export {
   BrushTool,
   type BrushToolOptions,

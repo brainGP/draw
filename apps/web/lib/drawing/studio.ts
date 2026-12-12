@@ -13,6 +13,9 @@ import type { ProjectDTO } from "@/lib/projects/schemas";
  *  - features the engine doesn't implement have no controls here.
  */
 
+/** Discards the user asked for themselves: not worth a development warning. */
+const USER_CANCELS = new Set(["undo", "redo", "escape", "pinch"]);
+
 export type ToolId = "brush" | "eraser" | "lasso" | "eyedropper" | "hand";
 export type StudioStatus = "loading" | "ready" | "unsupported" | "error";
 
@@ -226,11 +229,21 @@ export class Studio {
         onStroke: (r) => {
           if (r.committed) {
             this.strokeCounts.committed++;
+            if (r.recovered) {
+              this.strokeCounts.recovered[r.recovered] =
+                (this.strokeCounts.recovered[r.recovered] ?? 0) + 1;
+              // Kept, not lost: noted so input problems on a device stay visible in development.
+              if (process.env.NODE_ENV !== "production")
+                console.info(`DrawTogether: stroke kept after ${r.recovered}`, r);
+            }
             this.rememberColor();
           } else {
             this.strokeCounts.cancelled++;
-            if (process.env.NODE_ENV !== "production")
-              console.warn("DrawTogether: a stroke was discarded (cancel or refused)", r);
+            const why = r.reason ?? "unknown";
+            this.strokeCounts.reasons[why] = (this.strokeCounts.reasons[why] ?? 0) + 1;
+            // Expected discards (the user's own Escape, undo, tool switch, pinch) stay quiet.
+            if (process.env.NODE_ENV !== "production" && !USER_CANCELS.has(why))
+              console.warn(`DrawTogether: a stroke was discarded (${why})`, r);
           }
         },
         onError: (err) => console.error("drawing error", err),
@@ -443,7 +456,7 @@ export class Studio {
 
   undo() {
     if (this.state.readOnly) return;
-    this.router?.cancel();
+    this.router?.cancel("undo");
     this.cancelLasso();
     this.store?.undo();
     this.refreshDoc();
@@ -451,7 +464,7 @@ export class Studio {
 
   redo() {
     if (this.state.readOnly) return;
-    this.router?.cancel();
+    this.router?.cancel("redo");
     this.cancelLasso();
     this.store?.redo();
     this.refreshDoc();
@@ -461,8 +474,11 @@ export class Studio {
 
   setTool(tool: ToolId) {
     if (this.state.readOnly && tool !== "hand") return;
-    this.router?.cancel();
-    this.cancelLasso();
+    // Choosing the tool already in use changes nothing (B while drawing with the brush).
+    if (tool === this.state.tool) return;
+    // A stroke in progress is kept as drawn, then the new tool takes over.
+    this.router?.finish();
+    if (this.lasso) this.endLasso(true);
     const preset = tool === "eraser" ? this.state.eraserId : this.state.brushId;
     this.set({
       tool,
@@ -622,7 +638,7 @@ export class Studio {
       if (e.pointerType === "touch") this.touches.set(e.pointerId, this.local(e));
       // Two fingers: cancel any stroke the first finger started and pinch instead.
       if (e.pointerType === "touch" && this.touches.size === 2) {
-        this.router?.cancel();
+        this.router?.cancel("pinch");
         this.beginPinch();
         return;
       }
@@ -788,7 +804,7 @@ export class Studio {
       else if (k === "[") this.setSize(this.state.size / 1.15);
       else if (k === "]") this.setSize(this.state.size * 1.15);
       else if (k === "escape") {
-        this.router?.cancel();
+        this.router?.cancel("escape");
         this.cancelLasso();
       }
     };
@@ -922,7 +938,12 @@ export class Studio {
 
   /* ---------------------------------------------------- test handle (?e2e=1) */
 
-  private strokeCounts = { committed: 0, cancelled: 0 };
+  private strokeCounts = {
+    committed: 0,
+    cancelled: 0,
+    reasons: {} as Record<string, number>,
+    recovered: {} as Record<string, number>,
+  };
   private debugTileBudget: number | undefined;
 
   /**
@@ -933,7 +954,11 @@ export class Studio {
   enableTestHandle(budget?: number) {
     this.debugTileBudget = budget;
     (window as unknown as { __dtStudio?: unknown }).__dtStudio = {
-      counts: () => ({ ...this.strokeCounts }),
+      counts: () => ({
+        ...this.strokeCounts,
+        reasons: { ...this.strokeCounts.reasons },
+        recovered: { ...this.strokeCounts.recovered },
+      }),
       opCount: () =>
         (this.store?.layers() ?? []).reduce((n, l) => n + (this.store?.ops(l.id).length ?? 0), 0),
       stats: () => this.renderer?.stats() ?? null,

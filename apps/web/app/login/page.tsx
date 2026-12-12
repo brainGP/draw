@@ -4,7 +4,7 @@ import { Suspense } from "react";
 import { signInWithGoogle } from "@/app/actions/auth";
 import { Brand } from "@/components/brand";
 import { StrokeMotif } from "@/components/stroke-motif";
-import { Button } from "@/components/ui/button";
+import { GoogleSignInButton } from "@/components/google-sign-in-button";
 import { safeCallbackPath } from "@/lib/auth/redirects";
 import { getCurrentUser } from "@/lib/auth/session";
 
@@ -60,12 +60,7 @@ async function LoginForm({ searchParams }: Pick<PageProps<"/login">, "searchPara
       )}
       <form action={signInWithGoogle} className="mt-8">
         <input type="hidden" name="callbackUrl" value={callbackUrl} />
-        <Button type="submit" size="lg" className="w-full">
-          <span className="flex size-7 items-center justify-center rounded-full bg-paper">
-            <GoogleMark />
-          </span>
-          Continue with Google
-        </Button>
+        <GoogleSignInButton icon={<GoogleMark />} />
       </form>
     </>
   );

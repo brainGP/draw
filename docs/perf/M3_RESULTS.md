@@ -62,3 +62,73 @@ Scene: 4096 × 4096, 20 layers, ~40% coverage each, T2 tile budget, 200 px brush
 
 ## Update (M4): tile-budget livelock fixed
 The fit-zoom livelock recorded above is fixed in M4 by progressive cache builds. The 4096², 20-layer scene now reaches idle in Chromium, Firefox and WebKit, and its settled frame equals a full rebuild. See [M4_RESULTS.md](M4_RESULTS.md).
+
+## Review (2026-12-12): vanishing strokes, discarded strokes and lasso fill
+Recorded after strokes were reported disappearing in the real app (mouse, dev server). Same machine and Playwright browser builds as above. No real pen hardware.
+
+### Strokes that vanished after being drawn
+- **Cause (reproduced):** the brush could change while a stroke was still being drawn. This happened through async brush preparation, or through `[`/`]` mid-stroke. The live preview used the brush the stroke started with, but the stored op named the new one. When the tiles were next rebuilt (zoom, scroll, eviction, reload), the stroke was redrawn with the stored brush. If that brush was the eraser, the stroke vanished.
+  - **Before the fix:** the stress test "changing size mid-stroke" failed with 23,273 / 23,273 / 87,567 differing pixels in Chromium / Firefox / WebKit.
+- **Fix:** `BrushTool.begin()` captures brush, colour and layer; `end()` commits exactly those. Test: `brush-tool.test.ts` swaps all three mid-stroke and expects the started values.
+- **Related fixes:**
+  - *Late signals:* a mouse reuses pointer id 1. A `lostpointercapture` left over from the previous stroke is ignored until the new stroke's own `gotpointercapture` arrives. Test: `router.test.ts`. A mutation check showed the test fails without the guard.
+  - *Restart:* a canvas restart waits for the previous run's final local save before loading. Test: `studio-lifecycle.test.ts`.
+  - *Thumbnails:* the preview thumbnail waits until no stroke is active. Test: E2E "thumbnail mid-stroke".
+
+### Strokes discarded without the user asking (`a stroke was discarded` in the dev console)
+Every stroke that isn't committed now reports a reason (`StrokeResult.reason` in `input/router.ts`):
+
+| Reason | Source | Warns in development? |
+|---|---|---|
+| `empty` | no dabs | yes |
+| `pointercancel` | the browser or OS took the pointer | yes |
+| `error` | commit refused | yes |
+| `undo`, `redo`, `escape`, `pinch` | the user's own cancel | no |
+
+Causes found by a new E2E test ("everyday interruptions…"), and their fixes:
+
+1. **Choosing the current tool cancelled the stroke** (for example `B` while drawing with the brush). Choosing the tool already in use now does nothing. Switching to *another* tool mid-stroke keeps the stroke as drawn (`InputRouter.finish()`) instead of discarding it, and a lasso in progress is filled the same way.
+2. **A lost `pointerup` joined two strokes.** If the release happened somewhere the canvas never heard about (outside the window), the router stayed in the stroke, and the next stroke was appended to it with a straight connecting line. Reproduced in Firefox. A move with no button pressed, or a new press of the same mouse or pen, now ends the open stroke where it was last seen. Test: `router.test.ts`.
+
+3. **Brave: the browser dropped pointer capture mid-stroke** (`lost-capture`, reported from the real app with a mouse). It didn't reproduce in Brave's own browser under Playwright. Losing capture doesn't mean the stroke was cancelled (Engine design §8 lists only `pointercancel` and gestures), so the router no longer discards on it:
+   - The stroke is kept, and capture is taken back once, on the next move with the button down. It is never retaken inside the `lostpointercapture` handler: doing that hung WebKit.
+   - The stroke ends the normal way (pointerup, a buttonless move, or the next press).
+   - The result carries `recovered: "lost-capture"` and the dev console logs a notice.
+   - Tests: `router.test.ts`, plus an E2E test that releases capture mid-stroke in Chromium, Firefox, WebKit and Brave (stroke committed; live ≡ rebuild).
+
+The E2E tests pass in all three browsers with no discards. The stroke and workspace suites also pass in Brave (temporary local config, since removed). The "everyday interruptions" test covers:
+- a click (dot);
+- release over the side panel and outside the window;
+- drags across the options bar;
+- drawing right after the brush, zoom and layer menus;
+- drawing with the colour popover open;
+- `[` `]` `X` `B` mid-stroke, window blur, and a tool switch mid-stroke.
+
+Only Escape produces a discard, named `escape`. The documented cancels are unchanged: `pointercancel`, and a second touch starting a pinch.
+
+### Lasso fill
+- A filled-polygon `shape` op (schema v1; no format change), rasterized on the CPU with non-zero winding and 4×4 supersampling (`render/polygon.ts`). The GPU renderer uploads that result per tile, and the CPU reference folds it in the same way.
+- **Live ≡ replay ≡ reference:**
+  - In all three browsers, with a concave, self-intersecting, sub-pixel star across tile borders, plus an eraser stroke over it: 0 bad pixels.
+  - In the workspace (Chromium): fill, then undo (one step), redo, erase through the fill, reload. The pixels and the live-vs-rebuild comparison (0 bad) hold after the reload.
+- Unit tests: exact square, 16-level edges, triangle and L-shape area, bow tie, tiling seams, and ops too small to fill.
+
+### Final results (this review)
+| Suite | Result |
+|---|---|
+| Engine unit tests (Vitest) | 175 passed |
+| Web unit tests (Vitest) | 197 passed |
+| Playwright, Chromium | 71 passed (one run had 1 intermittent failure, see below) |
+| Playwright, Firefox | 40 passed, 1 skipped (CDP pen input is Chromium-only) |
+| Playwright, WebKit | 40 passed, 1 skipped (same) |
+| Playwright, Brave (stroke, workspace, engine-draw suites) | 25 passed |
+| `npm run check` (typecheck, lint, format, tests), `npm run build` | pass |
+
+- No pixel tolerance or threshold was changed. The reference limit stays ≤ 0.1% of pixels differing by more than 2/255, and live ≡ replay stays exact.
+- **Intermittent failure:** once, the 360 px layout check measured the settings page at 373 px wide (horizontal overflow). It passed in 20 repeats afterwards, and the settings page wasn't changed here. Open.
+- **Limits:**
+  - Real pen hardware and recorded pen traces are still not verified.
+  - Timings are headless runs on this machine, not T2.
+  - The workspace E2E (UI) runs in Chromium only; Firefox and WebKit run the engine and stress suites.
+  - Drawing together (realtime) is not built.
+  - Artwork is saved only in this browser ("Saved on this device").

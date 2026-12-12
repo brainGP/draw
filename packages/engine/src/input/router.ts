@@ -9,7 +9,8 @@ import { CLASSIFY_SAMPLES, PenClassifier, type PenEvent } from "./pressure";
  * - One drawing pointer at a time (primary button / pen tip / first touch); other pointers are
  *   ignored here. Gestures and palm rejection are the caller's (`accept`, `cancel()`).
  * - Coalesced events are read on every pointermove (high-rate pens); timestamps come from the
- *   events. `pointercancel` and `lostpointercapture` cancel the stroke (nothing is committed).
+ *   events. `pointercancel` cancels the stroke (nothing is committed). Losing capture doesn't:
+ *   the stroke the user can see is kept and ends at release (see `onLost`).
  * - Pressure is only ever the device's: pen strokes carry a pressure channel unless the pen is
  *   known to report binary pressure; mouse and touch strokes never do (no simulated pressure,
  *   no velocity "fake pressure"). On a session's first pen stroke the classifier hasn't
@@ -17,13 +18,35 @@ import { CLASSIFY_SAMPLES, PenClassifier, type PenEvent } from "./pressure";
  * - Input-handler work is O(samples) with no allocation of our own (P3); the browser's
  *   `getCoalescedEvents()` array is the only per-event allocation, and it isn't ours.
  */
+/**
+ * Why a stroke wasn't committed: "empty" (no dabs), "pointercancel" (browser/OS took the
+ * pointer), "lost-capture" (no longer produced: a lost capture keeps the stroke), "error"
+ * (commit threw), or the
+ * reason the caller passed to `cancel()` (tool switch, undo, Escape, pinch…).
+ */
+export type StrokeDiscardReason =
+  "empty" | "pointercancel" | "lost-capture" | "error" | (string & {});
+
+export type StrokeResult = {
+  committed: boolean;
+  opIds?: string[];
+  pointerType: string;
+  /** Only when not committed. */
+  reason?: StrokeDiscardReason;
+  /**
+   * The stroke survived an input problem: its capture was lost mid-stroke, or its pointerup
+   * never arrived (ended by a buttonless move or the next press). Diagnostics only.
+   */
+  recovered?: "lost-capture" | "missed-pointerup";
+};
+
 export type RouterOptions = {
   renderer: Renderer;
   tool: BrushTool;
   classifier?: PenClassifier;
   onPenEvent?: (e: PenEvent) => void;
   /** Called after a stroke commits or cancels (UI refresh, tests). */
-  onStroke?: (r: { committed: boolean; opIds?: string[]; pointerType: string }) => void;
+  onStroke?: (r: StrokeResult) => void;
   /** Called with every raw event when a trace is being recorded (dev trace recorder). */
   onRawSample?: (s: RawSample) => void;
   onError?: (err: unknown) => void;
@@ -90,7 +113,15 @@ export class InputRouter {
   }
 
   private onDown = (e: PointerEvent) => {
-    if (this.destroyed || this.pointerId !== null) return;
+    if (this.destroyed) return;
+    if (this.pointerId !== null) {
+      // The same mouse/pen pressing again: its pointerup was never delivered (released outside
+      // the window, the OS took the pointer). Keep that stroke as drawn instead of joining the
+      // new one onto it.
+      if (e.pointerId !== this.pointerId || e.pointerType === "touch") return;
+      this.recovered ??= "missed-pointerup";
+      this.finish();
+    }
     if (e.pointerType === "mouse" && e.button !== 0) return;
     if (!e.isPrimary) return;
     if (this.opts.accept && !this.opts.accept(e)) return;
@@ -104,6 +135,8 @@ export class InputRouter {
     this.pointerId = e.pointerId;
     this.pointerType = e.pointerType;
     this.captured = false;
+    this.recovered = undefined;
+    this.recaptureTried = false;
     try {
       this.el.setPointerCapture(e.pointerId);
     } catch {
@@ -151,6 +184,22 @@ export class InputRouter {
       if (this.opts.onRawSample && this.pointerId === null) this.record(e, "hover");
       return;
     }
+    // Buttons released without a pointerup reaching us: the stroke ended where we last saw it.
+    if (e.buttons === 0 && e.pointerType !== "touch") {
+      this.recovered ??= "missed-pointerup";
+      this.finish();
+      return;
+    }
+    // Capture was lost mid-stroke: take it back once (pointerup outside the canvas then still
+    // reaches us). Once per stroke, so an engine that keeps dropping it can't make a loop.
+    if (!this.captured && this.recovered === "lost-capture" && !this.recaptureTried) {
+      this.recaptureTried = true;
+      try {
+        this.el.setPointerCapture(e.pointerId);
+      } catch {
+        // not capturable any more: moves over the canvas still arrive
+      }
+    }
     const list = typeof e.getCoalescedEvents === "function" ? e.getCoalescedEvents() : null;
     if (list && list.length > 0) for (let i = 0; i < list.length; i++) this.sample(list[i], "move");
     else this.sample(e, "move");
@@ -164,22 +213,47 @@ export class InputRouter {
       this.start();
       this.flushHeld();
     }
+    this.finishStroke();
+  };
+
+  /**
+   * Ends the stroke in progress as if the pointer were lifted, keeping what was drawn
+   * (switching tools mid-stroke). No-op when nothing is being drawn.
+   */
+  finish() {
+    if (this.pointerId === null) return;
+    if (this.holding) {
+      this.holding = false;
+      this.start();
+      this.flushHeld();
+    }
+    this.finishStroke();
+  }
+
+  private finishStroke() {
     const pointerType = this.pointerType;
+    const recovered = this.recovered;
+    this.recovered = undefined;
     this.release();
     if (!this.started) return;
+    this.started = false;
     try {
       const r = this.opts.tool.end();
-      this.opts.onStroke?.({ committed: !!r, opIds: r?.opIds, pointerType });
+      this.opts.onStroke?.(
+        r
+          ? { committed: true, opIds: r.opIds, pointerType, ...(recovered ? { recovered } : {}) }
+          : { committed: false, pointerType, reason: "empty" },
+      );
     } catch (err) {
       this.opts.onError?.(err);
-      this.opts.onStroke?.({ committed: false, pointerType });
+      this.opts.onStroke?.({ committed: false, pointerType, reason: "error" });
     }
-  };
+  }
 
   private onCancel = (e: PointerEvent) => {
     if (e.pointerId !== this.pointerId) return;
     this.record(e, "cancel");
-    this.cancel();
+    this.cancel("pointercancel");
   };
 
   /** True once this stroke's own pointer capture was granted. */
@@ -190,23 +264,34 @@ export class InputRouter {
   };
 
   /**
-   * Capture lost mid-stroke (another element took it, the window lost it): cancel. A mouse
+   * Capture lost mid-stroke (the browser released it: button released outside the page, the
+   * window lost focus, a re-render, a browser extension…). The stroke on screen is kept: we
+   * try to capture again (fails harmlessly once the button is up), and the stroke ends the
+   * normal way: pointerup over the canvas, a buttonless move, or the next press. A mouse
    * reuses pointerId 1, and the lost-capture event of the *previous* stroke's release can be
-   * delivered after the next pointerdown; it arrives before this stroke's capture is granted,
-   * so it's ignored instead of cancelling the new stroke.
+   * delivered after the next pointerdown, before this stroke's capture is granted: ignored.
    */
   private onLost = (e: PointerEvent) => {
     if (e.pointerId !== this.pointerId || !this.captured) return;
-    this.cancel();
+    this.captured = false;
+    // Capture is taken back on the next move with the button down (see onMove), never from
+    // here: calling setPointerCapture inside a lostpointercapture handler hangs WebKit.
+    // Without capture, moves over the canvas still arrive.
+    this.recovered = "lost-capture";
   };
 
-  /** Cancels the stroke in progress (pointercancel, Escape). */
-  cancel() {
+  private recaptureTried = false;
+
+  /** Set when the stroke in progress survived an input problem (reported with the result). */
+  private recovered: StrokeResult["recovered"];
+
+  /** Cancels the stroke in progress (pointercancel, Escape, tool switch…), naming why. */
+  cancel(reason: StrokeDiscardReason = "api") {
     if (this.pointerId === null) return;
     const pointerType = this.pointerType;
     this.release();
     this.opts.tool.cancel();
-    this.opts.onStroke?.({ committed: false, pointerType });
+    this.opts.onStroke?.({ committed: false, pointerType, reason });
   }
 
   private release() {

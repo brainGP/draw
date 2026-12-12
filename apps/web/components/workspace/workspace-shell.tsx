@@ -4,7 +4,7 @@ import Link from "next/link";
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import type * as Engine from "@drawtogether/engine";
-import { DropdownMenu, Popover } from "radix-ui";
+import { DropdownMenu, Popover, Tooltip } from "radix-ui";
 import {
   AlertTriangle,
   ArrowLeft,
@@ -26,6 +26,7 @@ import {
 import { createDrawingStartedNotifier, syncDrawingStarted } from "@/lib/drawing/drawing-started";
 import { Studio, type StudioState, type ToolId } from "@/lib/drawing/studio";
 import { formatDimensions } from "@/lib/format";
+import { SAVE_STATUS_LABEL, SAVED_LOCALLY_HINT } from "@/lib/drawing/save-status";
 import { projectKeys, projectsApi } from "@/lib/projects/client";
 import { ProjectResponse, type ProjectDTO } from "@/lib/projects/schemas";
 import { cn } from "@/lib/utils";
@@ -98,7 +99,9 @@ export function WorkspaceShell({ project, userId }: { project: ProjectDTO; userI
   useEffect(() => {
     const update = () => {
       const w = window.innerWidth;
-      if (w < 768) studio.setInsets({ top: 68, right: 8, bottom: 124, left: 8 });
+      // Phones: the title and the save status take two rows at the top.
+      if (w < 640) studio.setInsets({ top: 104, right: 8, bottom: 124, left: 8 });
+      else if (w < 768) studio.setInsets({ top: 68, right: 8, bottom: 124, left: 8 });
       else
         studio.setInsets({
           top: 68,
@@ -186,8 +189,6 @@ export function WorkspaceShell({ project, userId }: { project: ProjectDTO; userI
         className="pointer-events-none absolute inset-0 z-[4] h-full w-full"
       />
       <BrushCursor studio={studio} canvasRef={canvasRef} />
-      {/* Save state for tests and tooling; problems are shown by the notices below. */}
-      <span hidden data-testid="save-status" data-state={state.save} />
 
       <TopBar studio={studio} state={state} project={project} />
 
@@ -421,26 +422,30 @@ function TopBar({
 }) {
   return (
     <header className="pointer-events-none absolute inset-x-3 top-3 z-20 flex items-start justify-between gap-2">
-      <div className="pointer-events-auto flex min-w-0 items-center gap-1 rounded-full bg-paper p-1.5 pr-4">
-        <Link
-          href="/lobby"
-          aria-label="Back to lobby"
-          className="flex size-10 shrink-0 items-center justify-center rounded-full bg-daylight hover:bg-elev"
-        >
-          <ArrowLeft size={18} />
-        </Link>
-        <div className="ml-1 min-w-0">
-          <h1
-            className="truncate text-[15px] leading-tight font-bold max-sm:max-w-[42vw]"
-            data-testid="workspace-title"
+      {/* Phones: the save status gets its own row under the title, so its wording is never cut. */}
+      <div className="flex min-w-0 flex-1 items-center gap-2 max-sm:flex-col max-sm:items-start max-sm:gap-1.5">
+        <div className="pointer-events-auto flex max-w-full min-w-0 items-center gap-1 rounded-full bg-paper p-1.5 pr-4">
+          <Link
+            href="/lobby"
+            aria-label="Back to lobby"
+            className="flex size-10 shrink-0 items-center justify-center rounded-full bg-daylight hover:bg-elev"
           >
-            {project.name}
-          </h1>
-          <p className="truncate text-[12px] text-dim tabular-nums max-sm:hidden">
-            {formatDimensions(project.canvasWidth, project.canvasHeight)} px ·{" "}
-            <span>{ROLE_LABEL[project.role]}</span>
-          </p>
+            <ArrowLeft size={18} />
+          </Link>
+          <div className="ml-1 min-w-0">
+            <h1
+              className="truncate text-[15px] leading-tight font-bold"
+              data-testid="workspace-title"
+            >
+              {project.name}
+            </h1>
+            <p className="truncate text-[12px] text-dim tabular-nums max-sm:hidden">
+              {formatDimensions(project.canvasWidth, project.canvasHeight)} px ·{" "}
+              <span>{ROLE_LABEL[project.role]}</span>
+            </p>
+          </div>
         </div>
+        <SaveStatus save={state.save} />
       </div>
 
       <div className="pointer-events-auto flex shrink-0 items-center gap-0.5 rounded-full bg-paper p-1.5">
@@ -466,6 +471,51 @@ function TopBar({
         />
       </div>
     </header>
+  );
+}
+
+const SAVE_DOT: Record<Engine.LocalSaveStatus, string> = {
+  loading: "bg-midnight/30",
+  saving: "bg-sunshine",
+  saved: "bg-grass",
+  "memory-only": "bg-[#e5484d]",
+  error: "bg-[#e5484d]",
+};
+
+/**
+ * "Saved on this device" (UX §3.1): Phase 3 saves only in this browser, and the tooltip says
+ * so. Hover, keyboard focus or a tap shows it.
+ */
+function SaveStatus({ save }: { save: Engine.LocalSaveStatus }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <Tooltip.Provider delayDuration={200}>
+      <Tooltip.Root open={open} onOpenChange={setOpen}>
+        <Tooltip.Trigger asChild>
+          <button
+            type="button"
+            onClick={() => setOpen((o) => !o)}
+            className="pointer-events-auto flex h-8 shrink-0 items-center gap-2 rounded-full bg-paper px-3 text-[12px] font-semibold whitespace-nowrap focus-visible:outline-2 focus-visible:outline-offset-2 sm:h-10"
+          >
+            <span aria-hidden className={cn("size-2 rounded-full", SAVE_DOT[save])} />
+            <span role="status" data-testid="save-status" data-state={save}>
+              {SAVE_STATUS_LABEL[save]}
+            </span>
+          </button>
+        </Tooltip.Trigger>
+        <Tooltip.Portal>
+          <Tooltip.Content
+            side="bottom"
+            align="start"
+            sideOffset={8}
+            data-testid="save-status-hint"
+            className="z-50 max-w-[260px] rounded-2xl bg-midnight px-3 py-2 text-[12px] leading-snug text-paper"
+          >
+            {SAVED_LOCALLY_HINT}
+          </Tooltip.Content>
+        </Tooltip.Portal>
+      </Tooltip.Root>
+    </Tooltip.Provider>
   );
 }
 

@@ -84,6 +84,38 @@ for (const { width, height } of VIEWPORTS) {
       await expect(tools).toBeInViewport({ ratio: 1 });
       await expect(page.getByRole("link", { name: "Back to lobby" })).toBeInViewport();
       await expect(page.getByRole("button", { name: /^Undo/ })).toBeInViewport();
+      // "Saved on this device" is shown in full at every size, clear of the other controls.
+      const label = `${width}×${height}`;
+      const status = page.getByTestId("save-status");
+      await expect(status).toHaveText("Saved on this device", { timeout: 15_000 });
+      await expect(status).toBeInViewport({ ratio: 1 });
+      const sb = (await status.boundingBox())!;
+      const ub = (await page.getByRole("button", { name: /^Undo/ }).boundingBox())!;
+      const tb = (await tools.boundingBox())!;
+      const apart = (a: typeof sb, c: typeof sb) =>
+        a.x + a.width <= c.x ||
+        c.x + c.width <= a.x ||
+        a.y + a.height <= c.y ||
+        c.y + c.height <= a.y;
+      expect(apart(sb, ub), `${label}: save status overlaps undo`).toBe(true);
+      expect(apart(sb, tb), `${label}: save status overlaps tools`).toBe(true);
+      // The title pill and the undo/redo pill don't overlap either.
+      const title = (await page
+        .getByRole("link", { name: "Back to lobby" })
+        .locator("xpath=..")
+        .boundingBox())!;
+      expect(apart(title, ub), `${label}: title overlaps undo`).toBe(true);
+      // Phone brush strip: the size value and the settings button don't overlap.
+      const strip = page.getByTestId("brush-strip").filter({ visible: true });
+      if (await strip.count()) {
+        const value = (await strip.getByText(/^\d+ px$/).boundingBox())!;
+        const gear = (await strip.getByRole("button", { name: "Brush settings" }).boundingBox())!;
+        expect(apart(value, gear), `${label}: size value under the settings button`).toBe(true);
+      }
+      expect(
+        await status.evaluate((el) => el.scrollWidth <= el.clientWidth + 1),
+        `${label}: save status text cut`,
+      ).toBe(true);
       if (width >= 1024)
         await expect(page.getByRole("region", { name: "Layers" })).toBeInViewport();
       await noOverflow("workspace");

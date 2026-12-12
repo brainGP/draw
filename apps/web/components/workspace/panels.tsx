@@ -79,7 +79,10 @@ export function Slider({
   if (compact)
     return (
       <label className="flex min-w-0 flex-1 items-center gap-2">
-        <span className="shrink-0 text-[12px] font-semibold text-dim">{label}</span>
+        {/* Narrow phones: the value says enough; the name stays for screen readers. */}
+        <span className="shrink-0 text-[12px] font-semibold text-dim max-[379px]:sr-only">
+          {label}
+        </span>
         <input
           type="range"
           min={min}

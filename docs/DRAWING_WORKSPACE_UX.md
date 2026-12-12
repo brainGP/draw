@@ -63,6 +63,12 @@ An iPad Pro in landscape (1366 px, coarse pointer) gets the **tablet** layout. A
 - A tool with variants shows a corner triangle: long-press or right-click opens a flyout.
 - Active tool: `bg-elev` plus an accent left bar, with `aria-pressed="true"`.
 - Phase 3 ships only the tools in its scope ([plan §3](PHASE_3_IMPLEMENTATION_PLAN.md#3-scope)). Later tools are **not shown** rather than shown disabled, to keep the rail honest.
+- **As built (Phase 3 review, 2026-12-12):**
+  - **Rail:** Brush, Eraser, **Lasso fill** (`L`), Eyedropper, Hand, then the colour pair.
+  - **Lasso fill:** draw around an area; on release it fills with the front colour as one undoable step. A dashed outline and a translucent preview follow the pointer. Escape cancels; switching tools fills what was traced.
+  - **Colour pair:** the front disc opens the colour picker (saturation/value square, hue, hex, swatches, recent). The back disc swaps the colours, as does `X`. Alt-click with the eyedropper picks the back colour.
+  - **Brush cursor:** a ring the size of the brush at the current zoom, dashed for the eraser and a crosshair under 4 px. It shows the new size at the canvas centre briefly when the size changes.
+  - **Mid-stroke:** switching tools keeps the stroke drawn so far; only Escape, undo and a two-finger pinch discard it.
 
 ### 3.3 Tool options bar (40 px)
 This bar is contextual to the active tool. For brushes it shows the preset picker, size, opacity and flow (plus hardness when there's room), and ⚙ (opens the Brush panel). The shape tools show stroke width, fill on/off and corner radius. Fill shows tolerance, contiguous, sample all and gap closing. Sliders accept scrubbing, typing and arrow keys (Shift = ×10).

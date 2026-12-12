@@ -64,9 +64,16 @@ test.describe("workspace (desktop)", () => {
     });
     await signIn(page, ada);
     await openCanvas(page, `/canvas/${id}`);
-    await expect(page.getByTestId("save-status")).toHaveAttribute("data-state", "saved", {
+    await expect(page.getByTestId("save-status")).toHaveText("Saved on this device", {
       timeout: 15_000,
     });
+    // The tooltip says it's stored only here, not synced or backed up (UX §3.1).
+    await page.getByTestId("save-status").hover();
+    await expect(page.getByTestId("save-status-hint")).toContainText(
+      "stored only in this browser on this device",
+    );
+    await expect(page.getByTestId("save-status-hint")).toContainText("isn't synced or backed up");
+    await page.mouse.move(0, 0);
 
     const b = await canvasBox(page);
     // The fitted artboard sits centered; draw well inside it.
@@ -116,7 +123,7 @@ test.describe("workspace (desktop)", () => {
     expect(await sample(page, cx, cy)).toBe("#59acff");
 
     // Everything is saved locally; reload restores it from IndexedDB.
-    await expect(page.getByTestId("save-status")).toHaveAttribute("data-state", "saved", {
+    await expect(page.getByTestId("save-status")).toHaveText("Saved on this device", {
       timeout: 15_000,
     });
     await page.reload();
@@ -290,6 +297,29 @@ test.describe("lasso fill (Phase 3)", () => {
     await page.keyboard.press("ControlOrMeta+z");
     expect(await sample(page, cx, cy)).toBe("#ffffff");
 
+    // Redo brings it back; the eraser cuts through it; both survive a reload.
+    await page.keyboard.press("ControlOrMeta+Shift+z");
+    expect(await sample(page, cx, cy)).toBe("#62d962");
+    await page.keyboard.press("e");
+    await drawLine(page, [cx - 160, cy], [cx + 160, cy], 12);
+    expect(await sample(page, cx, cy)).toBe("#ffffff");
+    expect(await sample(page, cx, cy - 60)).toBe("#62d962");
+    await expect(page.getByTestId("save-status")).toHaveText("Saved on this device", {
+      timeout: 15_000,
+    });
+    await page.reload();
+    await openCanvas(page, `/canvas/${id}?e2e=1`);
+    expect(await sample(page, cx, cy)).toBe("#ffffff");
+    expect(await sample(page, cx, cy - 60)).toBe("#62d962");
+    expect(await sample(page, cx + 200, cy)).toBe("#ffffff");
+    await page.waitForFunction(() => "__dtStudio" in window);
+    const afterReload = await page.evaluate(() =>
+      (
+        window as unknown as { __dtStudio: { liveVsRebuild(): Promise<{ bad: number }> } }
+      ).__dtStudio.liveVsRebuild(),
+    );
+    expect(afterReload.bad).toBe(0);
+
     // A locked layer refuses the fill and says why.
     await page.getByRole("button", { name: "More for Layer 1" }).click();
     await page.getByRole("menuitem", { name: "Lock" }).click();
@@ -332,7 +362,7 @@ test.describe("local data (M7)", () => {
         [b.x + b.width * 0.3, b.y + b.height / 2],
         [b.x + b.width * 0.7, b.y + b.height / 2],
       );
-      await expect(page.getByTestId("save-status")).toHaveAttribute("data-state", "saved", {
+      await expect(page.getByTestId("save-status")).toHaveText("Saved on this device", {
         timeout: 15_000,
       });
     }
@@ -373,7 +403,7 @@ test.describe("local data (M7)", () => {
       [b.x + b.width * 0.3, b.y + b.height / 2],
       [b.x + b.width * 0.7, b.y + b.height / 2],
     );
-    await expect(page.getByTestId("save-status")).toHaveAttribute("data-state", "saved", {
+    await expect(page.getByTestId("save-status")).toHaveText("Saved on this device", {
       timeout: 15_000,
     });
     await page.goto("/settings");
