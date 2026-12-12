@@ -29,7 +29,16 @@ export const test = base.extend<Fixtures>({
     const client = await MongoClient.connect(uri);
     const db = client.db(dbName);
     await Promise.all(
-      ["users", "sessions", "projects", "projectopens"].map((c) => db.collection(c).deleteMany({})),
+      [
+        "users",
+        "sessions",
+        "projects",
+        "projectopens",
+        "rooms",
+        "canvasupdates",
+        "roomlive",
+        "roompresence",
+      ].map((c) => db.collection(c).deleteMany({})),
     );
     await provide(db);
     await client.close();

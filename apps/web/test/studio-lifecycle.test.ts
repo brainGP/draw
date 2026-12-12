@@ -136,6 +136,7 @@ const project = {
   backgroundTransparent: false,
   thumbnailUrl: "/thumb",
   drawingStartedAt: null,
+  roomId: null,
 } as never;
 
 const fakeCanvas = () =>

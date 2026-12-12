@@ -3,6 +3,7 @@
 Related: [Architecture §2.6](SYSTEM_ARCHITECTURE.md#26-component-structure-web) · [Engine](DRAWING_ENGINE_DESIGN.md)
 
 > **Redesign, 2026-12-12 (implemented): this note supersedes the dark tokens in §6.1–6.2.** The visual identity now follows the repository's [DESIGN.md](../DESIGN.md) reference: a light palette (Paper `#fff`, Daylight `#f2f2ff`, Midnight `#101014`, with Sky, Grass, Bubblegum, Tangerine and Sunshine as colour blocks), pill controls (9999 px), 24–32 px slabs, hierarchy from colour blocks rather than borders or shadows, and Midnight focus rings. It is split in two moods:
+>
 > - **Playful pages:** landing, sign-in, lobby, settings, error pages. Full-bleed colour blocks, large display type, an original brush-stroke motif (`components/stroke-motif.tsx`), hover lifts with transforms only.
 > - **Calm studio:** the drawing workspace. Neutral Daylight/Paper chrome on a grey pasteboard (`#e9e9f1`); colour appears only on active states (Midnight tool with a Sunshine icon, Sky selected layer, Grass "Add layer"). The canvas stays the most saturated thing on screen, which was the intent of the old dark chrome.
 >
@@ -11,32 +12,35 @@ Related: [Architecture §2.6](SYSTEM_ARCHITECTURE.md#26-component-structure-web)
 > Contrast: text on Sky, Grass, Bubblegum and Sunshine is always Midnight; white text appears only on Midnight. Semantic tokens: accent `#1d64c4`, danger `#c8321b`, success `#1c7f3c`, dim text `#56566b` (all ≥ 4.5:1 on Paper and Daylight). High-contrast and reduced-motion overrides are kept.
 
 ## 6.1 Design language
+
 - **Original "studio" identity.** The canvas is the brightest thing on screen; the chrome recedes. The UI is inspired by the conventions of professional painting tools (docked panels, contextual options bar), but the visual language is our own: no copied icons, layouts or naming.
 - **Dark, neutral and low-saturation chrome**, so it doesn't bias color perception. It uses one accent color, for the active tool, focus and selection.
 - Small, dense controls on desktop and large touch targets (≥ 44 px) on touch devices.
 - Motion: 120–180 ms ease-out for panel and sheet transitions. No motion on the canvas itself. `prefers-reduced-motion` turns transitions into fades.
 
 ## 6.2 Design tokens (Tailwind theme + CSS variables)
-| Token | Value | Use |
-|---|---|---|
-| `--bg-app` | `#16171a` | Pasteboard |
-| `--bg-panel` | `#1e1f23` | Panels, toolbars |
-| `--bg-elev` | `#26282d` | Popovers, menus |
-| `--border` | `#2f3237` | Dividers |
-| `--text` | `#e7e8ea` | Primary text (contrast 13:1 on panel) |
-| `--text-dim` | `#9a9ea6` | Secondary text (≥ 4.6:1) |
-| `--accent` | `#5b8cff` | Active tool, focus ring, selection |
-| `--danger` | `#ff5c5c` | Delete |
-| `--success` | `#3ccf91` | Saved |
-| Radius | 6 px (controls), 10 px (panels/cards) | |
-| Font | Inter Variable (UI); bundled webfonts for the text tool: Inter, Noto Serif, JetBrains Mono, Caveat | |
-| Type scale | 11 / 12 / 13 / 15 / 18 / 24 | Desktop panels use 12–13 |
+
+| Token        | Value                                                                                              | Use                                   |
+| ------------ | -------------------------------------------------------------------------------------------------- | ------------------------------------- |
+| `--bg-app`   | `#16171a`                                                                                          | Pasteboard                            |
+| `--bg-panel` | `#1e1f23`                                                                                          | Panels, toolbars                      |
+| `--bg-elev`  | `#26282d`                                                                                          | Popovers, menus                       |
+| `--border`   | `#2f3237`                                                                                          | Dividers                              |
+| `--text`     | `#e7e8ea`                                                                                          | Primary text (contrast 13:1 on panel) |
+| `--text-dim` | `#9a9ea6`                                                                                          | Secondary text (≥ 4.6:1)              |
+| `--accent`   | `#5b8cff`                                                                                          | Active tool, focus ring, selection    |
+| `--danger`   | `#ff5c5c`                                                                                          | Delete                                |
+| `--success`  | `#3ccf91`                                                                                          | Saved                                 |
+| Radius       | 6 px (controls), 10 px (panels/cards)                                                              |                                       |
+| Font         | Inter Variable (UI); bundled webfonts for the text tool: Inter, Noto Serif, JetBrains Mono, Caveat |                                       |
+| Type scale   | 11 / 12 / 13 / 15 / 18 / 24                                                                        | Desktop panels use 12–13              |
 
 Icons: Lucide, plus a few custom SVG tool glyphs (airbrush, watercolor), drawn in the same 1.5 px stroke style.
 
 ## 6.3 Layouts by device
 
 ### Desktop (≥ 1200 px)
+
 ```
 ┌───────────────────────────────────────────────────────────────────────────┐
 │ ◧ DrawTogether  │ Project name ▾ │ ● Saved │      (A)(B)(C) +2 │Share│Export│ ↶ ↷ │  TopBar 44px
@@ -58,10 +62,12 @@ Icons: Lucide, plus a few custom SVG tool glyphs (airbrush, watercolor), drawn i
 └──┴────────────────────────────────────────────────────────────┴───────────┘
  48px tool rail                                                    280px dock
 ```
+
 - The dock panels are collapsible, reorderable and resizable, and can move to the left side (left-handed mode). The layout persists per user.
 - Tab toggles all UI for a clean canvas view.
 
 ### Tablet (768–1199 px, touch/stylus)
+
 - A floating, compact tool rail on the left (draggable to either side).
 - The options bar collapses to the active tool's three key sliders (size, opacity, flow) plus a "more" popover.
 - Color, brush and layers open as **floating popover panels** anchored to top-bar buttons, instead of a permanent dock. One panel can be pinned.
@@ -69,6 +75,7 @@ Icons: Lucide, plus a few custom SVG tool glyphs (airbrush, watercolor), drawn i
 - Palm rejection is on automatically once a stylus is detected. Finger gestures: pinch zoom, two-finger pan/rotate, two-finger tap undo, three-finger tap redo, long-press for the eyedropper.
 
 ### Mobile (< 768 px)
+
 ```
 ┌──────────────────────────┐
 │ ←  Name  ● Saved  (A)(B) ⋯│  48px
@@ -83,6 +90,7 @@ Icons: Lucide, plus a few custom SVG tool glyphs (airbrush, watercolor), drawn i
 │ 🖌  ⌫  ◉color  ▤layers  ⋯ │  bottom dock 56px + safe-area
 └──────────────────────────┘
 ```
+
 - A **bottom dock** with the five most important actions: brush (tap = brush picker sheet), eraser, color (opens a bottom-sheet color picker), layers (bottom sheet) and more (tools grid: fill, select, shapes, text, eyedropper, transform, plus undo/redo).
 - **Bottom sheets** have half and full snap points and swipe to dismiss. The canvas stays visible above a half sheet.
 - **Undo and redo** have floating buttons at the top corner, plus gestures.
@@ -91,6 +99,7 @@ Icons: Lucide, plus a few custom SVG tool glyphs (airbrush, watercolor), drawn i
 - Viewport: `100dvh` with safe-area insets. Pinch-zoom on the page itself is disabled only on the canvas element (`touch-action:none`), not via the viewport meta, which preserves accessibility zoom elsewhere.
 
 ## 6.4 Lobby
+
 - **Header:** logo, a search field (debounced 200 ms, `/` to focus), a sort dropdown (Recently modified · Name · Date created), a grid/list toggle, and the avatar menu (Settings, Sign out).
 - **Primary action:** "New canvas" opens a dialog with name, presets (Screen 1920×1080, Square 2048², A4 300 dpi 2480×3508, Phone 1170×2532, Custom W×H) and background (white, transparent or a color).
 - **Quota:** "37 / 100 canvases". At 100 the New button is disabled with an explanation.
@@ -102,6 +111,7 @@ Icons: Lucide, plus a few custom SVG tool glyphs (airbrush, watercolor), drawn i
 - Loading uses skeleton cards. Errors show an inline retry.
 
 ## 6.5 Editor details
+
 - **Active tool indicator:** the accent background on the rail button, the tool name in the options bar, and a canvas cursor that matches the tool (brush outline at the true size and angle, crosshair under 4 px on screen).
 - **Save status:** the states are `● Saved`, `◌ Saving…`, `⚠ Offline – 12 changes pending` and `✕ Error – Retry`. Clicking it shows details, including the last saved time and "Version history…".
 - **Share dialog (owner):** member list with role dropdowns, "Create link" (role, expiry 1 h/1 day/7 days/never, max uses), copy and revoke.
@@ -109,25 +119,26 @@ Icons: Lucide, plus a few custom SVG tool glyphs (airbrush, watercolor), drawn i
 - **Export dialog:** format, scale (1×/2×/4× with pixel dimensions shown), background on/off, JPG quality, and the SVG vector/raster disclosure.
 - **Keyboard shortcuts** (customizable later):
 
-| Key | Action |
-|---|---|
-| B / E / I / G | Brush, eraser, eyedropper, fill |
-| M / V / T | Selection, move, text |
-| U | Shape (cycles: rectangle, ellipse, line, polygon) |
-| H / Space | Hand |
-| Ctrl+T | Transform |
-| [ ] / Shift+[ ] | Brush size / hardness |
-| 1–0 | Opacity 10–100% |
-| X | Swap foreground/background |
-| D | Reset to black/white |
-| Ctrl+Z / Ctrl+Shift+Z | Undo / redo |
-| Ctrl+S | Save version |
-| Ctrl+0 / Ctrl+1 | Fit / 100% |
-| R | Rotate view |
-| Tab | Hide UI |
-| Ctrl+Shift+N | New layer |
+| Key                   | Action                                            |
+| --------------------- | ------------------------------------------------- |
+| B / E / I / G         | Brush, eraser, eyedropper, fill                   |
+| M / V / T             | Selection, move, text                             |
+| U                     | Shape (cycles: rectangle, ellipse, line, polygon) |
+| H / Space             | Hand                                              |
+| Ctrl+T                | Transform                                         |
+| [ ] / Shift+[ ]       | Brush size / hardness                             |
+| 1–0                   | Opacity 10–100%                                   |
+| X                     | Swap foreground/background                        |
+| D                     | Reset to black/white                              |
+| Ctrl+Z / Ctrl+Shift+Z | Undo / redo                                       |
+| Ctrl+S                | Save version                                      |
+| Ctrl+0 / Ctrl+1       | Fit / 100%                                        |
+| R                     | Rotate view                                       |
+| Tab                   | Hide UI                                           |
+| Ctrl+Shift+N          | New layer                                         |
 
 ## 6.6 Color picker
+
 - **Hue ring + SV square** (an original rendering in a small WebGL/Canvas2D component). Optional alternate mode: HSV sliders.
 - **Inputs:** HEX (accepts 3, 6 or 8 digits), RGB (0–255), HSL (°/%/%), and alpha. All are synced, and invalid input reverts on blur.
 - **Foreground/background swatches** with swap and reset.
@@ -137,6 +148,7 @@ Icons: Lucide, plus a few custom SVG tool glyphs (airbrush, watercolor), drawn i
 - Color math runs in linear sRGB for wheel rendering. Display is sRGB. Wide-gamut (P3) is noted as a later enhancement.
 
 ## 6.7 Accessibility
+
 - All chrome is keyboard reachable with a visible focus ring (`--accent`, 2 px). Tool rail and layers use the roving tabindex pattern.
 - Radix primitives provide dialogs, menus, sliders and tooltips with correct ARIA.
 - Sliders have `aria-valuetext` (e.g. "Size 12 pixels").
@@ -147,6 +159,7 @@ Icons: Lucide, plus a few custom SVG tool glyphs (airbrush, watercolor), drawn i
 - The canvas itself is inherently visual. Its `aria-label` describes the project and its layer count; this is an honest limitation.
 
 ## 6.8 UX testing
+
 - Usability checks on each device class against the task list: create, draw, layer, share, export.
 - Lighthouse accessibility ≥ 95 on the lobby, and axe-core in Playwright on the lobby and editor chrome.
 - Visual regression snapshots of the lobby and editor chrome at 375, 820 and 1440 widths.

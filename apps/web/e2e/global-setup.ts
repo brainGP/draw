@@ -3,6 +3,9 @@ import { randomBytes } from "node:crypto";
 import { existsSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { MongoMemoryReplSet } from "mongodb-memory-server";
+import { mongo } from "mongoose";
+
+const { MongoClient } = mongo;
 
 export const STATE_FILE = path.join(__dirname, ".e2e-state.json");
 const PORT = 3211;
@@ -17,6 +20,23 @@ export default async function globalSetup() {
   });
   const uri = rs.getUri();
   const dbName = "drawtogether_e2e";
+  // Room collections are never indexed automatically: build them from the reviewed spec,
+  // as `npm run db:indexes -- --apply` would.
+  const { INDEX_SPEC } = await import("../scripts/index-spec.mjs");
+  const client = await MongoClient.connect(uri);
+  try {
+    const spec = INDEX_SPEC as Record<
+      string,
+      { key: Record<string, 1 | -1>; options?: Record<string, unknown> }[]
+    >;
+    for (const coll of ["rooms", "canvasupdates", "roomlive", "roompresence"]) {
+      await client.db(dbName).createCollection(coll);
+      for (const ix of spec[coll])
+        await client.db(dbName).collection(coll).createIndex(ix.key, ix.options);
+    }
+  } finally {
+    await client.close();
+  }
   const base = `http://localhost:${PORT}`;
   const server = spawn("npx", ["next", "start", "-p", String(PORT)], {
     cwd: appDir,

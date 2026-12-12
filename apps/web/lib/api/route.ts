@@ -71,6 +71,10 @@ export function withRoute<P = Record<string, never>, B extends z.ZodType | undef
         requestId,
       });
     } catch (err) {
+      // The client went away mid-request (page closed): nothing to report.
+      if (req.signal.aborted) {
+        return jsonError(new ApiError(400, "ABORTED", "Request was cancelled"), requestId);
+      }
       if (err instanceof ApiError) return jsonError(err, requestId);
       if (err instanceof z.ZodError) return jsonError(validationError(err), requestId);
       // A value that can't be cast to the schema type (e.g. a malformed id) is a client

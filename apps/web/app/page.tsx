@@ -1,6 +1,6 @@
 import Link from "next/link";
 import { Suspense } from "react";
-import { Brush, Clock, HardDrive, Layers, PenTool, Users } from "lucide-react";
+import { Brush, Clock, Layers, PenTool, Users } from "lucide-react";
 import { Brand } from "@/components/brand";
 import { StrokeMotif } from "@/components/stroke-motif";
 import { buttonClasses } from "@/components/ui/button";
@@ -27,9 +27,9 @@ const features = [
     color: "bg-grass",
   },
   {
-    icon: HardDrive,
-    title: "Saved on this device",
-    text: "Your artwork saves in this browser as you draw. It isn't synced or backed up yet.",
+    icon: Users,
+    title: "Draw together",
+    text: "Share a code and draw live with friends: on one canvas, side by side, or in a timed relay game.",
     color: "bg-sky",
   },
 ];

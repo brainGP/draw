@@ -1,10 +1,10 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import type * as Engine from "@drawtogether/engine";
-import { DropdownMenu, Popover, Tooltip } from "radix-ui";
+import { DropdownMenu, Popover } from "radix-ui";
 import {
   AlertTriangle,
   ArrowLeft,
@@ -26,9 +26,9 @@ import {
 import { createDrawingStartedNotifier, syncDrawingStarted } from "@/lib/drawing/drawing-started";
 import { Studio, type StudioState, type ToolId } from "@/lib/drawing/studio";
 import { formatDimensions } from "@/lib/format";
-import { SAVE_STATUS_LABEL, SAVED_LOCALLY_HINT } from "@/lib/drawing/save-status";
 import { projectKeys, projectsApi } from "@/lib/projects/client";
 import { ProjectResponse, type ProjectDTO } from "@/lib/projects/schemas";
+import type { RoomConnection } from "@/lib/rooms/connection";
 import { cn } from "@/lib/utils";
 import { BrushCursor } from "./brush-cursor";
 import {
@@ -66,6 +66,24 @@ const TOOLS: { id: ToolId; label: string; key: string; icon: typeof Brush }[] = 
 
 type Sheet = "brush" | "color" | "layers" | null;
 
+/** A canvas opened inside a draw-together room. */
+export type WorkspaceRoom = {
+  roomId: string;
+  connection: RoomConnection | null;
+  /** Name and colour of a participant. Must be stable: the studio keeps the first one. */
+  person: (userId: string) => { name: string; color: string } | null;
+  /** Why drawing is paused here right now (not your turn, game paused…), or null. */
+  lock: string | null;
+  /** The room bar, shown under the top bar. */
+  bar?: ReactNode;
+  /** Anything floating above the canvas (the side-by-side viewer). */
+  children?: ReactNode;
+  /** Width (px) kept free on the right on tablets and desktops, e.g. for the viewer. */
+  reserveRight?: number;
+  /** Where the back arrow goes (default: the lobby). */
+  backHref?: string;
+};
+
 /**
  * The drawing workspace: a calm studio around the WebGL canvas.
  * - Phones (< 768 px): top bar, a brush strip and a bottom dock; colour, layers and brush
@@ -73,10 +91,19 @@ type Sheet = "brush" | "color" | "layers" | null;
  * - Tablets (768–1023 px): left tool rail, floating options pill, panels on demand.
  * - Desktops (≥ 1024 px): the same, with the Colour and Layers column always shown.
  */
-export function WorkspaceShell({ project, userId }: { project: ProjectDTO; userId: string }) {
+export function WorkspaceShell({
+  project,
+  userId,
+  room,
+}: {
+  project: ProjectDTO;
+  userId: string;
+  room?: WorkspaceRoom;
+}) {
   const qc = useQueryClient();
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const overlayRef = useRef<HTMLCanvasElement>(null);
+  const liveRef = useRef<HTMLCanvasElement>(null);
   const [studio] = useState(
     () =>
       new Studio({
@@ -86,8 +113,21 @@ export function WorkspaceShell({ project, userId }: { project: ProjectDTO; userI
           await uploadThumbnail(project.id, blob);
           await qc.invalidateQueries({ queryKey: projectKeys.all });
         },
+        room: room
+          ? {
+              roomId: room.roomId,
+              connection: room.connection,
+              person: room.person,
+            }
+          : undefined,
       }),
   );
+  const lock = room?.lock ?? null;
+  useEffect(() => {
+    studio.setLock(lock);
+  }, [studio, lock]);
+  const hasBar = Boolean(room?.bar);
+  const reserveRight = room?.reserveRight ?? 0;
   const state = useSyncExternalStore(studio.subscribe, studio.getState, studio.getState);
   const [presets, setPresets] = useState<readonly Engine.BrushPreset[]>([]);
   const [sheet, setSheet] = useState<Sheet>(null);
@@ -99,13 +139,13 @@ export function WorkspaceShell({ project, userId }: { project: ProjectDTO; userI
   useEffect(() => {
     const update = () => {
       const w = window.innerWidth;
-      // Phones: the title and the save status take two rows at the top.
-      if (w < 640) studio.setInsets({ top: 104, right: 8, bottom: 124, left: 8 });
-      else if (w < 768) studio.setInsets({ top: 68, right: 8, bottom: 124, left: 8 });
+      // The room bar sits under the top bar.
+      const top = hasBar ? (w < 768 ? 120 : 124) : 68;
+      if (w < 768) studio.setInsets({ top, right: 8, bottom: 124, left: 8 });
       else
         studio.setInsets({
-          top: 68,
-          right: w >= 1024 || panelsOpen ? (w >= 1600 ? 360 : 320) : 12,
+          top,
+          right: (w >= 1024 || panelsOpen ? (w >= 1600 ? 360 : 320) : 12) + reserveRight,
           bottom: 72,
           left: 72,
         });
@@ -113,7 +153,7 @@ export function WorkspaceShell({ project, userId }: { project: ProjectDTO; userI
     update();
     window.addEventListener("resize", update);
     return () => window.removeEventListener("resize", update);
-  }, [studio, panelsOpen]);
+  }, [studio, panelsOpen, hasBar, reserveRight]);
 
   useEffect(() => {
     const canvas = canvasRef.current!;
@@ -130,6 +170,7 @@ export function WorkspaceShell({ project, userId }: { project: ProjectDTO; userI
     }
     let cancelled = false;
     studio.setOverlay(overlayRef.current);
+    studio.setLiveOverlay(liveRef.current);
     void studio.start(canvas).then(async () => {
       // A newer mount (React Strict Mode remounts in development) owns the studio now.
       if (cancelled) return;
@@ -182,6 +223,13 @@ export function WorkspaceShell({ project, userId }: { project: ProjectDTO; userI
               : "cursor-crosshair",
         )}
       />
+      {/* Other people's strokes in progress (rooms); never receives input. */}
+      <canvas
+        ref={liveRef}
+        aria-hidden
+        data-testid="live-overlay"
+        className="pointer-events-none absolute inset-0 z-[3] h-full w-full"
+      />
       {/* Tool previews (lasso outline) drawn above the artwork; never receives input. */}
       <canvas
         ref={overlayRef}
@@ -190,7 +238,15 @@ export function WorkspaceShell({ project, userId }: { project: ProjectDTO; userI
       />
       <BrushCursor studio={studio} canvasRef={canvasRef} />
 
-      <TopBar studio={studio} state={state} project={project} />
+      {/* Save state for tests and tooling only; problems are shown by the notices. */}
+      <span hidden data-testid="save-status" data-state={state.save} />
+      <TopBar studio={studio} state={state} project={project} backHref={room?.backHref} />
+      {room?.bar && (
+        <div className="pointer-events-none absolute inset-x-3 top-[64px] z-20 flex justify-center md:top-[68px]">
+          {room.bar}
+        </div>
+      )}
+      {room?.children}
 
       {/* Tool rail: tablet and desktop */}
       <nav
@@ -415,18 +471,19 @@ function TopBar({
   studio,
   state,
   project,
+  backHref = "/lobby",
 }: {
   studio: Studio;
   state: StudioState;
   project: ProjectDTO;
+  backHref?: string;
 }) {
   return (
     <header className="pointer-events-none absolute inset-x-3 top-3 z-20 flex items-start justify-between gap-2">
-      {/* Phones: the save status gets its own row under the title, so its wording is never cut. */}
-      <div className="flex min-w-0 flex-1 items-center gap-2 max-sm:flex-col max-sm:items-start max-sm:gap-1.5">
+      <div className="flex min-w-0 flex-1 items-center gap-2">
         <div className="pointer-events-auto flex max-w-full min-w-0 items-center gap-1 rounded-full bg-paper p-1.5 pr-4">
           <Link
-            href="/lobby"
+            href={backHref}
             aria-label="Back to lobby"
             className="flex size-10 shrink-0 items-center justify-center rounded-full bg-daylight hover:bg-elev"
           >
@@ -445,7 +502,6 @@ function TopBar({
             </p>
           </div>
         </div>
-        <SaveStatus save={state.save} />
       </div>
 
       <div className="pointer-events-auto flex shrink-0 items-center gap-0.5 rounded-full bg-paper p-1.5">
@@ -471,51 +527,6 @@ function TopBar({
         />
       </div>
     </header>
-  );
-}
-
-const SAVE_DOT: Record<Engine.LocalSaveStatus, string> = {
-  loading: "bg-midnight/30",
-  saving: "bg-sunshine",
-  saved: "bg-grass",
-  "memory-only": "bg-[#e5484d]",
-  error: "bg-[#e5484d]",
-};
-
-/**
- * "Saved on this device" (UX §3.1): Phase 3 saves only in this browser, and the tooltip says
- * so. Hover, keyboard focus or a tap shows it.
- */
-function SaveStatus({ save }: { save: Engine.LocalSaveStatus }) {
-  const [open, setOpen] = useState(false);
-  return (
-    <Tooltip.Provider delayDuration={200}>
-      <Tooltip.Root open={open} onOpenChange={setOpen}>
-        <Tooltip.Trigger asChild>
-          <button
-            type="button"
-            onClick={() => setOpen((o) => !o)}
-            className="pointer-events-auto flex h-8 shrink-0 items-center gap-2 rounded-full bg-paper px-3 text-[12px] font-semibold whitespace-nowrap focus-visible:outline-2 focus-visible:outline-offset-2 sm:h-10"
-          >
-            <span aria-hidden className={cn("size-2 rounded-full", SAVE_DOT[save])} />
-            <span role="status" data-testid="save-status" data-state={save}>
-              {SAVE_STATUS_LABEL[save]}
-            </span>
-          </button>
-        </Tooltip.Trigger>
-        <Tooltip.Portal>
-          <Tooltip.Content
-            side="bottom"
-            align="start"
-            sideOffset={8}
-            data-testid="save-status-hint"
-            className="z-50 max-w-[260px] rounded-2xl bg-midnight px-3 py-2 text-[12px] leading-snug text-paper"
-          >
-            {SAVED_LOCALLY_HINT}
-          </Tooltip.Content>
-        </Tooltip.Portal>
-      </Tooltip.Root>
-    </Tooltip.Provider>
   );
 }
 
@@ -667,6 +678,7 @@ const LARGE_CANVAS_PIXELS = 16_777_216; // 4096 × 4096
 function Notices({ state, project }: { state: StudioState; project: ProjectDTO }) {
   const [penDismissed, setPenDismissed] = useState(false);
   const [largeDismissed, setLargeDismissed] = useState(false);
+  const [problemDismissed, setProblemDismissed] = useState<string | null>(null);
   const items: { key: string; text: string; tone: "info" | "warn"; dismiss?: () => void }[] = [];
   if (state.status === "ready" && state.save === "memory-only")
     items.push({
@@ -697,6 +709,19 @@ function Notices({ state, project }: { state: StudioState; project: ProjectDTO }
       tone: "info",
       text: "Pen pressure unavailable: this pen or browser doesn't report pressure, so lines keep an even width.",
       dismiss: () => setPenDismissed(true),
+    });
+  if (state.status === "ready" && state.sync === "pending")
+    items.push({
+      key: "sync",
+      tone: "info",
+      text: "Reconnecting… what you draw is kept here and shared when you're back online.",
+    });
+  if (state.syncProblem && problemDismissed !== state.syncProblem)
+    items.push({
+      key: "sync-problem",
+      tone: "warn",
+      text: `${state.syncProblem}. That change stays on this device only.`,
+      dismiss: () => setProblemDismissed(state.syncProblem),
     });
   if (
     state.status === "ready" &&

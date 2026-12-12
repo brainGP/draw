@@ -20,6 +20,7 @@ describe("isProtectedPath", () => {
   it("matches protected sections only", () => {
     expect(isProtectedPath("/lobby")).toBe(true);
     expect(isProtectedPath("/canvas/123")).toBe(true);
+    expect(isProtectedPath("/room/K7MQ2XDP")).toBe(true);
     expect(isProtectedPath("/settings")).toBe(true);
     expect(isProtectedPath("/lobbyist")).toBe(false);
     expect(isProtectedPath("/login")).toBe(false);

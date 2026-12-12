@@ -5,6 +5,7 @@ Related: [UI/UX design](UI_UX_DESIGN.md) · [Engine](DRAWING_ENGINE_DESIGN.md) �
 > **Status: design (Phase 3 preparation).** It extends [UI/UX §6.3–6.6](UI_UX_DESIGN.md#63-layouts-by-device) and replaces the placeholder workspace shipped in Phase 2 (`components/workspace/workspace-shell.tsx`). It uses the Phase 2 design tokens: `bg-app`, `bg-panel`, `bg-elev`, `border-line`, `text-fg`, `text-dim`, `accent`, `danger`, `rounded-control` and `rounded-panel`.
 
 ## 1. Principles
+
 1. **The canvas is the product.** Chrome is quiet (dark neutral panels, at most one accent color), collapsible, and hidden with one key (`Tab`).
 2. **Three layouts, not one shrunk layout.** Desktop, tablet and phone each have a layout designed for their input and reach.
 3. **Never block drawing.** Panels never cover the pointer's current stroke. Saving, syncing and loading are visible but non-modal.
@@ -12,11 +13,12 @@ Related: [UI/UX design](UI_UX_DESIGN.md) · [Engine](DRAWING_ENGINE_DESIGN.md) �
 5. **Muscle memory.** Shortcuts follow common painting-app conventions where they don't conflict (§8).
 
 ## 2. Layout selection
-| Layout | Selected when | Primary input |
-|---|---|---|
-| **Phone** | width < 768 px | Touch (and stylus where present) |
-| **Tablet** | 768–1199 px; **or** 1200–1399 px when the primary pointer is coarse (`(pointer: coarse)`) | Stylus + touch |
-| **Desktop** | every other width ≥ 1200 px | Mouse or pen tablet + keyboard |
+
+| Layout      | Selected when                                                                             | Primary input                    |
+| ----------- | ----------------------------------------------------------------------------------------- | -------------------------------- |
+| **Phone**   | width < 768 px                                                                            | Touch (and stylus where present) |
+| **Tablet**  | 768–1199 px; **or** 1200–1399 px when the primary pointer is coarse (`(pointer: coarse)`) | Stylus + touch                   |
+| **Desktop** | every other width ≥ 1200 px                                                               | Mouse or pen tablet + keyboard   |
 
 An iPad Pro in landscape (1366 px, coarse pointer) gets the **tablet** layout. A 1280-px laptop gets **desktop**. The user can override the choice in View → Layout.
 
@@ -24,7 +26,7 @@ An iPad Pro in landscape (1366 px, coarse pointer) gets the **tablet** layout. A
 
 ```
 ┌──────────────────────────────────────────────────────────────────────────────────────┐
-│ ← │ Moonlit harbor ▾ │ ● Saved on this device │ ↶ ↷ │        (A) │ − 100% + ⤢ │ [Share] [Export] │ 48px TOP BAR
+│ ← │ Moonlit harbor ▾ │ ↶ ↷ │        (A) │ − 100% + ⤢ │ [Share] [Export] │ 48px TOP BAR
 ├────┬───────────────────────────────────────────────────────────────────┬─────────────┤
 │ 🖌 │ Pen ▾ │ Size ━━━●━━ 12 px │ Opacity ━━━━● 100% │ Flow ━●━ 40% │ ⚙ │ COLOR      ▾│ 40px OPTIONS
 │ ✏ ├───────────────────────────────────────────────────────────────────┤  ◐ wheel    │
@@ -47,18 +49,20 @@ An iPad Pro in landscape (1366 px, coarse pointer) gets the **tablet** layout. A
 ```
 
 ### 3.1 Top bar (48 px)
-| Element | Behavior |
-|---|---|
-| ← Back | Goes to the lobby. The current stroke commits first; local save completes in the background. |
-| Project name ▾ | Click to rename inline (owner/editor). The menu has Rename, Duplicate and Delete (owner). Canvas size… and Background… arrive in Phase 6, when they become document operations; until then the API refuses them once a canvas has drawing data. |
-| **Save status** | `● Saved on this device` (Phase 3), with a tooltip saying the artwork is stored only in this browser and isn't synced or backed up yet. Then from Phase 6: `Saving…`, `● Saved`, `Offline · 3 changes pending`, `⚠ Not saved: retry`. It has `role="status"` and a tooltip with the last save time. |
-| Undo / Redo | Disabled when empty. The tooltip shows the action name ("Undo Pen stroke"). |
-| **Presence** (placeholder) | Phase 3 shows only *your* avatar, with no invite prompt and no fake collaborators. Layout space for up to 5 avatars + "+N" is reserved, so the bar doesn't reflow in Phase 7. |
-| Zoom | `−`, a percentage button (click → menu: Fit, Fill, 50/100/200%, Actual pixels), `+`, and ⤢ Fit |
-| Share `[Phase 7]` | **Not shown** until sharing works, matching the rule for unavailable tools (§3.2) |
-| Export `[Phase 6]` | **Not shown** until export works |
+
+| Element                    | Behavior                                                                                                                                                                                                                                                                                                                                                                                                                   |
+| -------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| ← Back                     | Goes to the lobby. The current stroke commits first; local save completes in the background.                                                                                                                                                                                                                                                                                                                               |
+| Project name ▾             | Click to rename inline (owner/editor). The menu has Rename, Duplicate and Delete (owner). Canvas size… and Background… arrive in Phase 6, when they become document operations; until then the API refuses them once a canvas has drawing data.                                                                                                                                                                            |
+| **Save status**            | **Removed (2026-12-12, the user's decision: "unnecessary").** The top bar no longer shows "Saved on this device". Saving still happens as you draw; only problems are shown, as notices above the dock: the browser can't store drawings (memory only), saving failed, a room canvas is reconnecting with changes waiting, or the server refused a change. A hidden `data-testid="save-status"` keeps the state for tests. |
+| Undo / Redo                | Disabled when empty. The tooltip shows the action name ("Undo Pen stroke").                                                                                                                                                                                                                                                                                                                                                |
+| **Presence** (placeholder) | Phase 3 shows only _your_ avatar, with no invite prompt and no fake collaborators. Layout space for up to 5 avatars + "+N" is reserved, so the bar doesn't reflow in Phase 7.                                                                                                                                                                                                                                              |
+| Zoom                       | `−`, a percentage button (click → menu: Fit, Fill, 50/100/200%, Actual pixels), `+`, and ⤢ Fit                                                                                                                                                                                                                                                                                                                             |
+| Share `[Phase 7]`          | **Not shown** until sharing works, matching the rule for unavailable tools (§3.2)                                                                                                                                                                                                                                                                                                                                          |
+| Export `[Phase 6]`         | **Not shown** until export works                                                                                                                                                                                                                                                                                                                                                                                           |
 
 ### 3.2 Left tool rail (52 px)
+
 - Order: Brush tools (Pencil, Pen, Marker, Airbrush), Eraser, | Shapes (Line, Rectangle, Ellipse, Polygon), Text, | Selection (Rect, Ellipse, Lasso, Wand), Move/Transform, | Fill, Eyedropper, | Hand, | **FG/BG color chips** (click → color panel; `X` swaps).
 - A tool with variants shows a corner triangle: long-press or right-click opens a flyout.
 - Active tool: `bg-elev` plus an accent left bar, with `aria-pressed="true"`.
@@ -71,9 +75,11 @@ An iPad Pro in landscape (1366 px, coarse pointer) gets the **tablet** layout. A
   - **Mid-stroke:** switching tools keeps the stroke drawn so far; only Escape, undo and a two-finger pinch discard it.
 
 ### 3.3 Tool options bar (40 px)
+
 This bar is contextual to the active tool. For brushes it shows the preset picker, size, opacity and flow (plus hardness when there's room), and ⚙ (opens the Brush panel). The shape tools show stroke width, fill on/off and corner radius. Fill shows tolerance, contiguous, sample all and gap closing. Sliders accept scrubbing, typing and arrow keys (Shift = ×10).
 
 ### 3.4 Canvas area
+
 - A neutral pasteboard (`bg-app`) with the artboard centered and a drop shadow, as in Phase 2. The background is a color or a checkerboard.
 - **Cursor:**
   - the brush outline at its true size, plus a crosshair when it's smaller than 4 px;
@@ -84,36 +90,42 @@ This bar is contextual to the active tool. For brushes it shows the preset picke
 - **Rulers and grid** are toggleable from View, off by default.
 
 ### 3.5 Right dock (288 px, resizable 240–400 px)
+
 The panels are **Color**, **Brush**, **Layers** and **Properties** (selection/shape/text properties appear only when relevant). Each panel can:
+
 - collapse (header click) or fully hide (View menu);
 - be reordered by dragging its header;
 - move to the **left side** (left-handed mode) or float (desktop only, snapped to edges).
 
 **Color panel:**
+
 - An HSV wheel with an SV square (default), or HSL sliders, RGB sliders, or a hex field.
 - FG/BG swatches and the last 16 colors. The project palette and the HSL/RGB fields come in Phase 5.
 - The eyedropper button and **contrast-aware** hex text.
 
 **Brush panel:**
+
 - A preset grid with live stroke previews (rendered by the engine into small canvases, lazily).
 - Settings groups: Tip (size, hardness, roundness, angle), Opacity & flow, Spacing, **Pressure** (size/opacity/flow toggles plus a curve editor with a live pressure dot), Tilt, Jitter and Smoothing & stabilizer.
 - Actions: Reset, and Save as preset (Phase 4).
 
 **Layers panel:**
+
 - Rows show a thumbnail, name (double-click to rename), visibility 👁, lock 🔒, alpha lock, and opacity with blend in a row submenu.
 - Drag to reorder (also keyboard: Alt+↑/↓).
 - Footer: Add and Delete (Phase 3); Duplicate, Merge down, alpha lock, blend modes and ⋯ (Clear, Flip, Properties) come in Phase 5.
 - The active layer has an accent border. A soft-deleted layer is restored with "Undo delete layer" (toast).
 
 ### 3.6 Customization (persisted)
-| Setting | Scope | Storage |
-|---|---|---|
+
+| Setting                                                     | Scope                | Storage                                                    |
+| ----------------------------------------------------------- | -------------------- | ---------------------------------------------------------- |
 | Dock side, panel order, collapsed/hidden panels, dock width | Per user, per layout | `localStorage` (Phase 3); server-synced user prefs (later) |
-| Left-handed mode (mirrors rail and dock) | Per user | Same |
-| UI hidden (`Tab`) | Session | Memory |
-| Brush settings per tool, recent colors | Per user | `localStorage` |
-| Pressure calibration curve | Per user + device | `localStorage` (Phase 4 settings screen) |
-| Performance tier override | Per device | `localStorage` |
+| Left-handed mode (mirrors rail and dock)                    | Per user             | Same                                                       |
+| UI hidden (`Tab`)                                           | Session              | Memory                                                     |
+| Brush settings per tool, recent colors                      | Per user             | `localStorage`                                             |
+| Pressure calibration curve                                  | Per user + device    | `localStorage` (Phase 4 settings screen)                   |
+| Performance tier override                                   | Per device           | `localStorage`                                             |
 
 "Reset workspace" restores the defaults.
 
@@ -134,6 +146,7 @@ The panels are **Color**, **Brush**, **Layers** and **Properties** (selection/sh
 │ └──┘   ┃ opacity                                         │  (non-dominant side)
 └──────────────────────────────────────────────────────────┘
 ```
+
 - **Floating compact tool rail** (draggable to either edge, 56-px targets). The options bar is replaced by **edge quick-sliders** for size and opacity, placed on the non-dominant-hand side (configurable).
 - **Color, Brush and Layers open as popovers** anchored to their buttons. One popover can be **pinned** as a side panel when the screen is wide enough (≥ 1100 px).
 - **Pen and finger roles:**
@@ -141,8 +154,9 @@ The panels are **Color**, **Brush**, **Layers** and **Properties** (selection/sh
   - **fingers navigate**: pinch zoom, two-finger pan and rotate (rotation toggleable);
   - two-finger tap undoes, three-finger tap redoes;
   - long-press with a finger opens the eyedropper.
-  
+
   Palm rejection turns on automatically after the first pen event. "Draw with finger" is an explicit toggle in ⋯.
+
 - Apple Pencil hover (where reported) shows the brush outline before contact.
 - Safe areas are respected, and controls never sit under the home indicator.
 
@@ -161,6 +175,7 @@ The panels are **Color**, **Brush**, **Layers** and **Properties** (selection/sh
 │  🖌    ⌫    ◉    ▤    ⋯     │ 60px bottom dock + safe area
 └────────────────────────────┘
 ```
+
 - **Bottom dock:** Brush (tap → brush sheet), Eraser, Color (the current color; tap → color sheet), Layers (sheet) and ⋯ (a tools grid: shapes, text, selection, fill, eyedropper, transform, plus view and settings).
 - **Bottom sheets** have half and full snap points, swipe to dismiss and a drag handle. The canvas stays interactive above a half sheet.
 - Gestures as on tablet. **Finger drawing is on by default**, because no pen is assumed; once a pen is detected, the user is asked whether fingers should only navigate.
@@ -168,18 +183,21 @@ The panels are **Color**, **Brush**, **Layers** and **Properties** (selection/sh
 - **Large canvas notice** for 8192² on phones ([Perf §8.4](RENDERING_PERFORMANCE.md#84-memory-model-and-budgets)).
 
 ## 6. States and feedback
-| State | Presentation |
-|---|---|
-| Loading the document | Artboard skeleton at the right aspect ratio with a progress ring; the viewport fills in progressively (chunked replay) |
-| Unsupported (no WebGL2) | Full-page message, "Your browser can't run the DrawTogether canvas", with supported browsers and a back-to-lobby link |
-| Restoring after context loss | Non-modal overlay "Restoring canvas…"; input paused |
-| Viewer role | Tools hidden. The top bar shows a "View only" badge, plus "Duplicate to edit" if allowed. Zoom and pan work. |
-| Pen pressure unavailable | A one-time toast with a "Why?" link; the status corner indicator turns amber |
-| Local storage unavailable or full | A persistent warning banner (Perf §8.9) |
-| Offline (Phase 6+) | The save status shows offline with the pending count; drawing continues |
+
+| State                             | Presentation                                                                                                           |
+| --------------------------------- | ---------------------------------------------------------------------------------------------------------------------- |
+| Loading the document              | Artboard skeleton at the right aspect ratio with a progress ring; the viewport fills in progressively (chunked replay) |
+| Unsupported (no WebGL2)           | Full-page message, "Your browser can't run the DrawTogether canvas", with supported browsers and a back-to-lobby link  |
+| Restoring after context loss      | Non-modal overlay "Restoring canvas…"; input paused                                                                    |
+| Viewer role                       | Tools hidden. The top bar shows a "View only" badge, plus "Duplicate to edit" if allowed. Zoom and pan work.           |
+| Pen pressure unavailable          | A one-time toast with a "Why?" link; the status corner indicator turns amber                                           |
+| Local storage unavailable or full | A persistent warning banner (Perf §8.9)                                                                                |
+| Offline (Phase 6+)                | The save status shows offline with the pending count; drawing continues                                                |
 
 ## 7. Presence placeholders (Phase 3 → Phase 7)
+
 The UI reserves, but doesn't fake, these areas:
+
 - **Top-bar avatar stack:** shows only you in Phase 3.
 - **Canvas cursor layer:** a DOM overlay element exists (empty) for remote cursors and names.
 - **Layers panel:** reserves a 16-px slot per row for "someone is drawing here" dots.
@@ -188,23 +206,25 @@ The UI reserves, but doesn't fake, these areas:
 Nothing implies that other people are present until Phase 7 ships.
 
 ## 8. Keyboard shortcuts (desktop; also with tablet keyboards)
-| Action | Keys |
-|---|---|
+
+| Action                                                                                      | Keys                                                                         |
+| ------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------- |
 | Brush / Eraser / Eyedropper / Fill / Text / Shapes / Move / Selection / Lasso / Hand / Zoom | `B` / `E` / `I` / `G` / `T` / `U` / `V` / `M` / `L` / `H` (Space hold) / `Z` |
-| Brush size − / + | `[` / `]` (Shift = ×5) |
-| Opacity 10%…100% | `1` … `0` |
-| Undo / Redo | `Ctrl/Cmd+Z` / `Ctrl/Cmd+Shift+Z`, `Ctrl+Y` |
-| Zoom in / out / fit / 100% | `Ctrl/Cmd+=` / `Ctrl/Cmd+−` / `Ctrl/Cmd+0` / `Ctrl/Cmd+1` |
-| Rotate view / reset | `R`+drag / `Shift+R` |
-| Swap FG/BG, default colors | `X`, `D` |
-| New layer / duplicate / merge down | `Ctrl/Cmd+Shift+N` / `Ctrl/Cmd+J` / `Ctrl/Cmd+E` |
-| Hide UI | `Tab` |
-| Transform / deselect / select all | `Ctrl/Cmd+T` / `Ctrl/Cmd+D` / `Ctrl/Cmd+A` |
-| Shortcut sheet | `?` |
+| Brush size − / +                                                                            | `[` / `]` (Shift = ×5)                                                       |
+| Opacity 10%…100%                                                                            | `1` … `0`                                                                    |
+| Undo / Redo                                                                                 | `Ctrl/Cmd+Z` / `Ctrl/Cmd+Shift+Z`, `Ctrl+Y`                                  |
+| Zoom in / out / fit / 100%                                                                  | `Ctrl/Cmd+=` / `Ctrl/Cmd+−` / `Ctrl/Cmd+0` / `Ctrl/Cmd+1`                    |
+| Rotate view / reset                                                                         | `R`+drag / `Shift+R`                                                         |
+| Swap FG/BG, default colors                                                                  | `X`, `D`                                                                     |
+| New layer / duplicate / merge down                                                          | `Ctrl/Cmd+Shift+N` / `Ctrl/Cmd+J` / `Ctrl/Cmd+E`                             |
+| Hide UI                                                                                     | `Tab`                                                                        |
+| Transform / deselect / select all                                                           | `Ctrl/Cmd+T` / `Ctrl/Cmd+D` / `Ctrl/Cmd+A`                                   |
+| Shortcut sheet                                                                              | `?`                                                                          |
 
 Shortcuts for tools that aren't shipped yet are inactive and don't appear on the `?` sheet. Single-letter shortcuts are ignored while a text input has focus. The browser's own `Ctrl/Cmd+−/=` page zoom is overridden **only** while the canvas has focus.
 
 ## 9. Accessibility
+
 - Every control is a real button, slider or menu (Radix primitives), with labels, `aria-pressed` on tools and `aria-valuetext` on sliders ("Size 12 pixels").
 - Panels are landmarks (`<aside aria-label="Layers">`). `F6` cycles focus regions (top bar → tool rail → canvas → dock).
 - The canvas element has `role="img"` with a live description (size, layer count). Drawing itself is inherently visual; keyboard users can still manage layers, colors, zoom and export.
@@ -212,6 +232,7 @@ Shortcuts for tools that aren't shipped yet are inactive and don't appear on the
 - `prefers-reduced-motion` disables panel animations and the marching-ants animation (static dashes instead).
 
 ## 10. Component structure (React, `apps/web/components/workspace/`)
+
 ```
 <WorkspacePage>                   server: requireUser + getProject (exists since Phase 2)
  └─ <WorkspaceClient project role>   dynamic import, ssr:false; creates Engine; error boundary
@@ -224,10 +245,21 @@ Shortcuts for tools that aren't shipped yet are inactive and don't appear on the
      ├─ <ShortcutLayer>
      └─ <Toasts>                  (existing ToastProvider)
 ```
+
 State: the engine owns its document and tool state and exposes `subscribe/getSnapshot` (read with `useSyncExternalStore`). The workspace layout preferences live in a small module store backed by `localStorage`. **No new state library** is added. TanStack Query (already present) handles server data such as project metadata.
 
 ## 11. UX testing
+
 - **Playwright:** layout selection at 375, 820, 1024 (coarse), 1280 and 1440. Tool switching, panel collapse and reorder persistence, keyboard shortcuts, viewer read-only state, and the unsupported-WebGL message (simulated).
 - **Visual snapshots** per layout. Screenshots are written outside git, as in Phase 2.
 - **axe accessibility scans** on the workspace chrome.
 - **Manual sessions on real devices** ([Phase 3 plan §6](PHASE_3_IMPLEMENTATION_PLAN.md#6-testing-strategy)): a 10-minute drawing task per device, recording palm-rejection mistakes, missed strokes and gesture conflicts.
+
+## Draw together (rooms), as built 2026-12-12
+
+- **Lobby → "Draw together"**: three mode cards (Together, Side by side, Relay game) open "Start a room" (mode, name, canvas size, background; relay: minutes per turn 1–15, rounds "Everyone" or 1–12). "Have a code?" joins with a code typed loosely (`k7mq-2xdp`, spaces, a pasted link). "Your rooms" lists rooms you're in that haven't ended.
+- **`/room/CODE`**: someone with the link who isn't in the room sees a join card (host, mode, people). After joining, the **waiting room** shows the big code (copy link, copy code, share sheet on phones), who's here with online dots, and the mode and settings, which only the host can change. The host presses **Start drawing**.
+- **Room bar** (under the top bar): mode, code (copies the invite link), relay clock ("4:59 · 1/2 · on your canvas"; it turns orange in the last 30 s), avatars (faded when away), a reconnecting indicator, and the host menu (Pause/Resume, Next round now / Finish the last round, End for everyone).
+- **Together**: one canvas. Other people's strokes appear while they draw, as a round line in their colour with their name at the tip; the exact brush replaces it on release. Undo only undoes your own changes.
+- **Side by side**: your canvas fills the workspace; another person's canvas is shown live in a floating viewer (chips pick whose; pan and pinch inside; a button makes it bigger). On tablets and desktops, "fit" leaves room for the viewer.
+- **Relay game**: everyone starts on their own canvas. When the timer ends, your stroke in progress is finished and sent, "Time's up! Next: Bo's canvas" counts down 3-2-1, and the next canvas opens. While paused, drawing stops. At the end, a gallery shows every canvas live ("Keep drawing" on yours, "View" on the others).

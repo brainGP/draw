@@ -29,6 +29,7 @@ import {
 } from "@/lib/projects/client";
 import { SORT_OPTIONS, type ProjectScope, type SortKey } from "@/lib/projects/constants";
 import type { ProjectDTO } from "@/lib/projects/schemas";
+import { DrawTogether } from "@/components/rooms/draw-together";
 import { cn } from "@/lib/utils";
 import { StrokeMotif } from "@/components/stroke-motif";
 import { NewCanvasDialog } from "./new-canvas-dialog";
@@ -243,6 +244,8 @@ export function LobbyView({ firstName }: { firstName: string | null }) {
           </p>
         </div>
       )}
+
+      {view === "home" && <DrawTogether />}
 
       {/* Recent */}
       {showRecent && recentItems.length > 0 && items.length > 4 && (

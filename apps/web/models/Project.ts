@@ -72,6 +72,11 @@ const ProjectSchema = new Schema(
      * Never copied by duplicate (the copy has no artwork). Missing on older projects = null.
      */
     drawingStartedAt: { type: Date, default: null },
+    /**
+     * Set on canvases made by a draw-together room. Their artwork is also kept on the server
+     * (`canvasupdates`) and synced live. Missing on solo canvases = null.
+     */
+    roomId: { type: Schema.Types.ObjectId, ref: "Room", default: null },
   },
   { timestamps: true, collection: "projects" },
 );

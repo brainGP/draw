@@ -317,6 +317,37 @@ export class YDocStore {
     return true;
   }
 
+  /* ------------------------------------------------------------ sync (rooms) */
+
+  /**
+   * Applies a Yjs update received from the server (another participant's change). It uses
+   * the "remote" origin: never part of this user's undo history, and allowed on read-only
+   * stores (viewers still see live changes).
+   */
+  applyRemoteUpdate(update: Uint8Array): void {
+    Y.applyUpdate(this.doc, update, ORIGINS.remote);
+  }
+
+  /** This copy's state vector: what it has, for asking the server for only what's missing. */
+  encodeStateVector(): Uint8Array {
+    return Y.encodeStateVector(this.doc);
+  }
+
+  /** Everything this copy has that a peer with state vector `sv` lacks (all of it without one). */
+  encodeDiff(sv?: Uint8Array): Uint8Array {
+    return Y.encodeStateAsUpdate(this.doc, sv);
+  }
+
+  /**
+   * Every change to the document as a Yjs update. `remote` is true for updates that came
+   * from `applyRemoteUpdate` (don't send those back).
+   */
+  onUpdate(cb: (update: Uint8Array, remote: boolean) => void): () => void {
+    const h = (u: Uint8Array, origin: unknown) => cb(u, origin === ORIGINS.remote);
+    this.doc.on("update", h);
+    return () => this.doc.off("update", h);
+  }
+
   /** Runs `fn` as one Yjs transaction. With origin "local" it becomes exactly one undo step. */
   transact(origin: Origin, fn: (tx: DocTx) => void): void {
     if (origin !== "migration" && this.readOnly) throw new DocReadOnlyError();

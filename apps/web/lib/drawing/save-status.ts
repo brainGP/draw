@@ -1,8 +1,9 @@
 import type { LocalSaveStatus } from "@drawtogether/engine";
 
 /**
- * User-facing wording for local save states (docs/DRAWING_WORKSPACE_UX.md: "Honest states").
- * Phase 3 saves only in this browser: nothing here may suggest cloud saving, backup or sync.
+ * Wording for local save states, used by the developer document harness (/dev/doc).
+ * The workspace no longer shows a save chip (the user's decision, 2026-12-12): problems
+ * (memory-only, errors, changes waiting to sync) appear as notices instead.
  */
 export const SAVE_STATUS_LABEL: Record<LocalSaveStatus, string> = {
   loading: "Opening…",

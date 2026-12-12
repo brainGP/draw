@@ -1,6 +1,10 @@
 import { describe, expect, it } from "vitest";
 import type { Model } from "mongoose";
 import { Account } from "@/models/Account";
+import { CanvasUpdate } from "@/models/CanvasUpdate";
+import { Room } from "@/models/Room";
+import { RoomLive, ROOM_LIVE_TTL_SECONDS } from "@/models/RoomLive";
+import { RoomPresence, ROOM_PRESENCE_TTL_SECONDS } from "@/models/RoomPresence";
 import { Project } from "@/models/Project";
 import { ProjectOpen } from "@/models/ProjectOpen";
 import { Session } from "@/models/Session";
@@ -26,7 +30,17 @@ const norm = (specs: Spec[]) =>
   specs.map((s) => JSON.stringify({ key: s.key, options: s.options ?? {} })).sort();
 
 describe("scripts/index-spec.mjs", () => {
-  const models = [User, Account, Session, Project, ProjectOpen] as unknown as Model<never>[];
+  const models = [
+    User,
+    Account,
+    Session,
+    Project,
+    ProjectOpen,
+    Room,
+    CanvasUpdate,
+    RoomLive,
+    RoomPresence,
+  ] as unknown as Model<never>[];
 
   it("covers exactly the models' collections", () => {
     expect(Object.keys(INDEX_SPEC).sort()).toEqual(
@@ -39,4 +53,20 @@ describe("scripts/index-spec.mjs", () => {
       expect(norm(INDEX_SPEC[m.collection.collectionName])).toEqual(norm(declared(m)));
     });
   }
+});
+
+describe("room collections", () => {
+  it("keep TTLs in step with the models and are never indexed automatically", () => {
+    const ttl = (c: string) =>
+      INDEX_SPEC[c].find((s) => s.options?.expireAfterSeconds !== undefined)?.options
+        ?.expireAfterSeconds;
+    expect(ttl("roomlive")).toBe(ROOM_LIVE_TTL_SECONDS);
+    expect(ttl("roompresence")).toBe(ROOM_PRESENCE_TTL_SECONDS);
+    // Index builds on these go through `npm run db:indexes` only (never on a production
+    // database by accident from a dev server).
+    for (const m of [Room, CanvasUpdate, RoomLive, RoomPresence] as unknown as Model<never>[]) {
+      expect(m.schema.get("autoIndex")).toBe(false);
+      expect(m.schema.get("autoCreate")).toBe(false);
+    }
+  });
 });

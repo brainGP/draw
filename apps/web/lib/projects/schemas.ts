@@ -130,6 +130,8 @@ export const ProjectDTO = z.object({
   deletedAt: z.string().nullable(),
   /** When artwork was first saved on some device (local only in Phase 3; see F8). */
   drawingStartedAt: z.string().nullable(),
+  /** The draw-together room this canvas belongs to (synced through the server), or null. */
+  roomId: z.string().nullable(),
 });
 export type ProjectDTO = z.infer<typeof ProjectDTO>;
 

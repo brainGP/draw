@@ -73,41 +73,43 @@ drawtogether/
 ## 2.4 Routes
 
 ### Pages
-| Route | Access | Purpose |
-|---|---|---|
-| `/` | public | Landing page, "Sign in with Google" |
-| `/login` | public | Sign-in page (redirects to `/lobby` if already signed in) |
-| `/lobby` ✅ | auth | Project dashboard. `?view=shared\|trash` selects a view; `?new=1` opens the New canvas dialog. |
-| `/canvas/[id]` ✅ placeholder | auth + membership | Editor. Phase 2 shows a placeholder workspace; non-members get a 404 page. |
-| `/invite/[token]` | auth (redirects through login) | Accept an invite → membership → redirect to the canvas |
-| `/settings` | auth | Profile, pressure calibration, shortcuts, data export |
+
+| Route                         | Access                         | Purpose                                                                                        |
+| ----------------------------- | ------------------------------ | ---------------------------------------------------------------------------------------------- |
+| `/`                           | public                         | Landing page, "Sign in with Google"                                                            |
+| `/login`                      | public                         | Sign-in page (redirects to `/lobby` if already signed in)                                      |
+| `/lobby` ✅                   | auth                           | Project dashboard. `?view=shared\|trash` selects a view; `?new=1` opens the New canvas dialog. |
+| `/canvas/[id]` ✅ placeholder | auth + membership              | Editor. Phase 2 shows a placeholder workspace; non-members get a 404 page.                     |
+| `/invite/[token]`             | auth (redirects through login) | Accept an invite → membership → redirect to the canvas                                         |
+| `/settings`                   | auth                           | Profile, pressure calibration, shortcuts, data export                                          |
 
 ### API (route handlers; every handler checks session + authz + zod input)
-| Method & path | Role | Purpose |
-|---|---|---|
-| `GET/POST /api/auth/*` | – | Auth.js |
-| `GET /api/projects?q=&sort=&scope=&limit=&cursor=` ✅ | member | List own and shared projects. Sorts: `updated\|created\|name\|opened`; scopes: `all\|owned\|shared\|trash`; signed keyset page token. |
-| `GET /api/projects/quota` ✅ | user | `{ used, limit }` |
-| `POST /api/projects` ✅ | user | Create (201). Enforces the 100 cap; returns 409 `PROJECT_LIMIT_REACHED` when full. |
-| `GET /api/projects/[id]` ✅ | member | Read |
-| `PATCH /api/projects/[id]` ✅ | owner/editor | Name, description, background, dimensions. Resize and background are owner only (F17); every field in a request must be allowed, otherwise 403 and nothing is written. Size and background return 409 `CANVAS_LOCKED` once drawing has started (F8). Permission is checked first, so an editor gets 403, not 409. |
-| `POST /api/projects/[id]/rename` ✅ | owner/editor | Rename |
-| `DELETE /api/projects/[id]` ✅ | owner | Soft delete (204). `?permanent=true` purges, only from the trash. |
-| `POST /api/projects/[id]/restore` ✅ | owner | Restore from the trash (needs a free slot) |
-| `POST /api/projects/[id]/duplicate` ✅ | member\* | Copy into your own projects (201; counts toward the cap). \*Collaborators only when `permissions.collaboratorsCanDuplicate` allows it. |
-| `POST /api/projects/[id]/open` ✅ | member | Records *the caller's* last open in `projectopens` (for their Recent strip). Never writes to the project. |
-| `POST /api/projects/[id]/drawing-started` ✅ | owner/editor | F8 (Phase 3 M1): records that a device saved artwork **locally**. No body accepted (413). Idempotent; returns `{ drawingStartedAt }`. Metadata only: no artwork reaches the server. |
-| `GET /api/projects/[id]/thumbnail` ✅ | member | Streams from GridFS with an ETag (304 support), `private, immutable`, `nosniff`, `CSP: sandbox` |
-| `GET/PATCH/DELETE /api/projects/[id]/members` | owner | Manage roles, remove members |
-| `GET/POST/DELETE /api/projects/[id]/invites` | owner | Create and revoke share links |
-| `POST /api/invites/[token]/accept` | user | Join |
-| `POST /api/projects/[id]/ticket` | member | Mint a 60 s WS ticket `{sub, pid, role}` |
-| `PUT /api/projects/[id]/thumbnail` ✅ | editor+ | Upload a raw WebP/PNG body (≤ 256 KB; type checked by magic bytes) |
-| `POST /api/projects/[id]/patches` | editor+ | Upload a fill/raster patch (≤ 8 MB) → fileId |
-| `GET /api/files/[fileId]` | member of the owning project | Stream from GridFS with ETag |
-| `GET/POST /api/projects/[id]/snapshots` | member / editor+ | List or create named versions |
-| `POST /api/projects/[id]/snapshots/[sid]/restore` | owner | Restore (as a new history state) |
-| `GET/PUT /api/me/palettes`, `/api/me/brush-presets` | user | Personal libraries |
+
+| Method & path                                         | Role                         | Purpose                                                                                                                                                                                                                                                                                                           |
+| ----------------------------------------------------- | ---------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `GET/POST /api/auth/*`                                | –                            | Auth.js                                                                                                                                                                                                                                                                                                           |
+| `GET /api/projects?q=&sort=&scope=&limit=&cursor=` ✅ | member                       | List own and shared projects. Sorts: `updated\|created\|name\|opened`; scopes: `all\|owned\|shared\|trash`; signed keyset page token.                                                                                                                                                                             |
+| `GET /api/projects/quota` ✅                          | user                         | `{ used, limit }`                                                                                                                                                                                                                                                                                                 |
+| `POST /api/projects` ✅                               | user                         | Create (201). Enforces the 100 cap; returns 409 `PROJECT_LIMIT_REACHED` when full.                                                                                                                                                                                                                                |
+| `GET /api/projects/[id]` ✅                           | member                       | Read                                                                                                                                                                                                                                                                                                              |
+| `PATCH /api/projects/[id]` ✅                         | owner/editor                 | Name, description, background, dimensions. Resize and background are owner only (F17); every field in a request must be allowed, otherwise 403 and nothing is written. Size and background return 409 `CANVAS_LOCKED` once drawing has started (F8). Permission is checked first, so an editor gets 403, not 409. |
+| `POST /api/projects/[id]/rename` ✅                   | owner/editor                 | Rename                                                                                                                                                                                                                                                                                                            |
+| `DELETE /api/projects/[id]` ✅                        | owner                        | Soft delete (204). `?permanent=true` purges, only from the trash.                                                                                                                                                                                                                                                 |
+| `POST /api/projects/[id]/restore` ✅                  | owner                        | Restore from the trash (needs a free slot)                                                                                                                                                                                                                                                                        |
+| `POST /api/projects/[id]/duplicate` ✅                | member\*                     | Copy into your own projects (201; counts toward the cap). \*Collaborators only when `permissions.collaboratorsCanDuplicate` allows it.                                                                                                                                                                            |
+| `POST /api/projects/[id]/open` ✅                     | member                       | Records _the caller's_ last open in `projectopens` (for their Recent strip). Never writes to the project.                                                                                                                                                                                                         |
+| `POST /api/projects/[id]/drawing-started` ✅          | owner/editor                 | F8 (Phase 3 M1): records that a device saved artwork **locally**. No body accepted (413). Idempotent; returns `{ drawingStartedAt }`. Metadata only: no artwork reaches the server.                                                                                                                               |
+| `GET /api/projects/[id]/thumbnail` ✅                 | member                       | Streams from GridFS with an ETag (304 support), `private, immutable`, `nosniff`, `CSP: sandbox`                                                                                                                                                                                                                   |
+| `GET/PATCH/DELETE /api/projects/[id]/members`         | owner                        | Manage roles, remove members                                                                                                                                                                                                                                                                                      |
+| `GET/POST/DELETE /api/projects/[id]/invites`          | owner                        | Create and revoke share links                                                                                                                                                                                                                                                                                     |
+| `POST /api/invites/[token]/accept`                    | user                         | Join                                                                                                                                                                                                                                                                                                              |
+| `POST /api/projects/[id]/ticket`                      | member                       | Mint a 60 s WS ticket `{sub, pid, role}`                                                                                                                                                                                                                                                                          |
+| `PUT /api/projects/[id]/thumbnail` ✅                 | editor+                      | Upload a raw WebP/PNG body (≤ 256 KB; type checked by magic bytes)                                                                                                                                                                                                                                                |
+| `POST /api/projects/[id]/patches`                     | editor+                      | Upload a fill/raster patch (≤ 8 MB) → fileId                                                                                                                                                                                                                                                                      |
+| `GET /api/files/[fileId]`                             | member of the owning project | Stream from GridFS with ETag                                                                                                                                                                                                                                                                                      |
+| `GET/POST /api/projects/[id]/snapshots`               | member / editor+             | List or create named versions                                                                                                                                                                                                                                                                                     |
+| `POST /api/projects/[id]/snapshots/[sid]/restore`     | owner                        | Restore (as a new history state)                                                                                                                                                                                                                                                                                  |
+| `GET/PUT /api/me/palettes`, `/api/me/brush-presets`   | user                         | Personal libraries                                                                                                                                                                                                                                                                                                |
 
 ## 2.5 Authentication & session flow
 
@@ -130,6 +132,7 @@ sequenceDiagram
 ```
 
 ### Realtime ticket flow
+
 ```mermaid
 sequenceDiagram
   participant B as Browser
@@ -163,6 +166,7 @@ sequenceDiagram
 ```
 
 **Lobby (✅ Phase 2, as built):**
+
 ```
 app/(app)/layout.tsx                 <Providers> (TanStack Query + toasts)
 app/(app)/(dashboard)/layout.tsx     desktop sidebar (≥ lg): Brand · NewCanvasLink · SidebarNav · QuotaMeter · SidebarUser
@@ -178,19 +182,22 @@ app/(app)/canvas/[id]/page.tsx       Suspense → requireUser → getProject (40
   components/workspace/workspace-shell.tsx   top bar · disabled tool rail · artboard; on mount: POST /open and,
                                              for editors, upload a background thumbnail if missing
 ```
+
 Server logic lives in `lib/projects/` (`service.ts`, `authz.ts`, `schemas.ts`, `constants.ts`). Route handlers are thin `withRoute` wrappers around it. The client hooks in `lib/projects/client.ts` make rename/delete/restore/purge optimistic, roll back on error, and invalidate `["projects"]` when a mutation settles.
 
 State ownership:
-| State | Owner |
-|---|---|
-| Artwork, layers, document metadata | Y.Doc (shared) |
+
+| State                                           | Owner                                                             |
+| ----------------------------------------------- | ----------------------------------------------------------------- |
+| Artwork, layers, document metadata              | Y.Doc (shared)                                                    |
 | Active tool, brush params, colors, panel layout | Zustand (persisted to localStorage; presets synced to the server) |
-| Camera (zoom/pan/rotate) | Engine (not React; React only subscribes to throttled snapshots) |
-| Server data (projects, members) | TanStack Query |
+| Camera (zoom/pan/rotate)                        | Engine (not React; React only subscribes to throttled snapshots)  |
+| Server data (projects, members)                 | TanStack Query                                                    |
 
 ## 2.7 Fetch & error-handling strategy
 
 `lib/api-fetch.ts`, shared by all client calls:
+
 - `apiFetch<T>(path, { schema, method, body, signal, retries })`
 - Sends JSON with `credentials: 'same-origin'`. Bodies over 64 KB are gzipped with `CompressionStream`, and the server decompresses them.
 - Responses are validated with the zod `schema`. A mismatch throws `ApiError{code:'BAD_RESPONSE'}`.
@@ -201,17 +208,20 @@ State ownership:
 Server side: route handlers are wrapped in `withRoute(handler, {auth, role, schema})`. The wrapper catches `ZodError` → 400, `AuthzError` → 403/404, `LimitError` → 409/413, and anything else → a logged 500 with a request id. Stack traces are never leaked.
 
 UI side:
+
 - `error.tsx` per route segment, plus a React error boundary around the editor that offers "Reload editor". Local IndexedDB keeps unsent work.
 - Toasts for recoverable errors.
 - TanStack Query uses optimistic updates with rollback for rename and delete.
 
 ## 2.8 Observability
+
 - Structured JSON logs (pino) in both apps, with a request id and project id.
 - Realtime metrics: rooms, connections, messages/s, persist latency, doc size.
 - Client: a `PerformanceObserver` for long tasks plus an engine frame-time histogram, sampled to `/api/telemetry` (opt-out).
 - Error reporting: Sentry or similar is optional in Phase 10. Artwork data is never sent.
 
 ## 2.9 Performance considerations (cross-cutting)
+
 - The editor bundle is code-split away from the lobby. Engine shaders are inlined as strings.
 - The lobby is server-rendered, and thumbnails load lazily with `loading="lazy"` plus an ETag.
 - Pointer handling never touches React state. UI updates (cursor, zoom %) are throttled to rAF.

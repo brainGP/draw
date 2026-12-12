@@ -23,5 +23,10 @@
   "devDependencies": {
     "prettier": "^3.10.2",
     "prettier-plugin-tailwindcss": "^0.8.1"
+  },
+  "config": {
+    "mongodbMemoryServer": {
+      "disablePostinstall": "1"
+    }
   }
 }

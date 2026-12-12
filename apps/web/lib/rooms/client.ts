@@ -1,0 +1,33 @@
+"use client";
+
+import { useQuery } from "@tanstack/react-query";
+import { apiFetch } from "@/lib/api/api-fetch";
+import { ProjectResponse } from "@/lib/projects/schemas";
+import { RoomListResponse, RoomResponse, type CreateRoomInput } from "./schemas";
+
+export const roomKeys = {
+  all: ["rooms"] as const,
+  mine: () => [...roomKeys.all, "mine"] as const,
+};
+
+export const roomsApi = {
+  create: (body: CreateRoomInput) =>
+    apiFetch("/api/rooms", { method: "POST", body, schema: RoomResponse }).then((r) => r.room),
+  join: (code: string) =>
+    apiFetch("/api/rooms/join", { method: "POST", body: { code }, schema: RoomResponse }).then(
+      (r) => r.room,
+    ),
+  mine: () => apiFetch("/api/rooms", { schema: RoomListResponse }).then((r) => r.rooms),
+  project: (id: string) =>
+    apiFetch(`/api/projects/${id}`, { schema: ProjectResponse }).then((r) => r.project),
+};
+
+/** Rooms you're in that haven't ended (lobby strip). Refreshed every 20 s while shown. */
+export function useMyRooms() {
+  return useQuery({
+    queryKey: roomKeys.mine(),
+    queryFn: roomsApi.mine,
+    refetchInterval: 20_000,
+    staleTime: 5_000,
+  });
+}

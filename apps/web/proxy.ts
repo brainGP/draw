@@ -29,5 +29,5 @@ export function isDevPath(pathname: string): boolean {
 }
 
 export const config = {
-  matcher: ["/lobby/:path*", "/settings/:path*", "/canvas/:path*", "/dev/:path*"],
+  matcher: ["/lobby/:path*", "/settings/:path*", "/canvas/:path*", "/room/:path*", "/dev/:path*"],
 };

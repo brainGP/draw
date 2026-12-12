@@ -1,0 +1,468 @@
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import * as Y from "yjs";
+import type { CurrentUser } from "@/lib/auth/session";
+import { MAX_PROJECTS_PER_USER } from "@/lib/projects/constants";
+import { CanvasUpdate } from "@/models/CanvasUpdate";
+import { Project } from "@/models/Project";
+import { Room } from "@/models/Room";
+import { RoomLive } from "@/models/RoomLive";
+import { makeUser, startReplSet } from "./helpers/replset";
+
+/**
+ * Draw-together rooms through the real route handlers against an isolated replica set:
+ * codes, joining, starting (canvases and their first state), the relay's turn rules, the
+ * author check, ending, live slices and the change-stream hub. Only the session is faked.
+ */
+const currentUser = vi.hoisted(() => ({ value: null as CurrentUser | null }));
+vi.mock("@/lib/auth/session", () => ({
+  getCurrentUser: async () => currentUser.value,
+  requireUser: async () => currentUser.value,
+}));
+vi.mock("next/server", async (orig) => ({
+  ...(await orig<typeof import("next/server")>()),
+  connection: async () => {},
+}));
+
+const rooms = await import("@/app/api/rooms/route");
+const join = await import("@/app/api/rooms/join/route");
+const item = await import("@/app/api/rooms/[id]/route");
+const live = await import("@/app/api/rooms/[id]/live/route");
+const sync = await import("@/app/api/projects/[id]/sync/route");
+const updates = await import("@/app/api/projects/[id]/updates/route");
+const engine = await import("@drawtogether/engine");
+const { roomHub } = await import("@/lib/sync/hub");
+
+const ORIGIN = "http://localhost:3000";
+const ctx = (id = "") => ({ params: Promise.resolve({ id }) });
+const noParams = { params: Promise.resolve({}) } as never;
+
+function req(path: string, init: RequestInit & { json?: unknown; bytes?: Uint8Array } = {}) {
+  const headers = new Headers(init.headers);
+  headers.set("host", "localhost:3000");
+  if (init.method && init.method !== "GET") headers.set("origin", ORIGIN);
+  let body = init.body;
+  if (init.json !== undefined) {
+    headers.set("content-type", "application/json");
+    body = JSON.stringify(init.json);
+  }
+  if (init.bytes !== undefined) {
+    headers.set("content-type", "application/octet-stream");
+    body = init.bytes as BodyInit;
+  }
+  return new Request(ORIGIN + path, { ...init, headers, body });
+}
+
+type U = CurrentUser;
+async function user(name: string, projectCount = 0): Promise<U> {
+  const id = await makeUser(name, projectCount);
+  return { id, name, email: `${name.toLowerCase()}@example.com`, image: null };
+}
+function as(u: U) {
+  currentUser.value = u;
+}
+
+type RoomJson = {
+  id: string;
+  code: string;
+  status: string;
+  round: number;
+  totalRounds: number;
+  participants: { userId: string; canvasId: string | null; color: string }[];
+};
+
+async function createRoom(host: U, json: Record<string, unknown>) {
+  as(host);
+  const res = await rooms.POST(req("/api/rooms", { method: "POST", json }), noParams);
+  expect(res.status).toBe(201);
+  return ((await res.json()) as { room: RoomJson }).room;
+}
+async function joinRoom(u: U, code: string) {
+  as(u);
+  return join.POST(req("/api/rooms/join", { method: "POST", json: { code } }), noParams);
+}
+async function act(u: U, roomId: string, json: Record<string, unknown>) {
+  as(u);
+  return item.PATCH(req(`/api/rooms/${roomId}`, { method: "PATCH", json }), ctx(roomId));
+}
+async function started(host: U, roomId: string) {
+  const res = await act(host, roomId, { action: "start" });
+  expect(res.status).toBe(200);
+  return ((await res.json()) as { room: RoomJson }).room;
+}
+
+/** A local copy of a room canvas, loaded through /sync like the browser does. */
+async function openCanvas(u: U, projectId: string) {
+  as(u);
+  const res = await sync.POST(
+    req(`/api/projects/${projectId}/sync`, { method: "POST", bytes: new Uint8Array() }),
+    ctx(projectId),
+  );
+  expect(res.status).toBe(200);
+  const store = engine.createDocStore();
+  store.applyRemoteUpdate(new Uint8Array(await res.arrayBuffer()));
+  return store;
+}
+
+/** Adds a filled shape by `author` and returns the Yjs update it made. */
+function drawShape(store: ReturnType<typeof engine.createDocStore>, author: string, x = 0) {
+  const sent: Uint8Array[] = [];
+  const off = store.onUpdate((u, remote) => {
+    if (!remote) sent.push(u);
+  });
+  const op = engine.lassoFillOp([x, 0, x + 100, 0, x + 100, 100, x, 100], 0xff0000, author)!;
+  const layer = store.layers()[0].id;
+  store.transact("local", (tx) => tx.addOp(layer, op));
+  off();
+  return { update: Y.mergeUpdates(sent), opId: op.id };
+}
+
+async function push(u: U, projectId: string, bytes: Uint8Array) {
+  as(u);
+  return updates.POST(
+    req(`/api/projects/${projectId}/updates`, { method: "POST", bytes }),
+    ctx(projectId),
+  );
+}
+
+let db: Awaited<ReturnType<typeof startReplSet>>;
+beforeAll(async () => {
+  db = await startReplSet("drawtogether_rooms_test");
+}, 120_000);
+afterAll(async () => {
+  await db?.stop();
+});
+beforeEach(async () => {
+  await db.reset();
+});
+afterEach(() => {
+  vi.useRealTimers();
+});
+
+describe("creating and joining", () => {
+  it("makes a readable code and lets a friend join with it, typed loosely", async () => {
+    const ada = await user("Ada");
+    const bo = await user("Bo");
+    const room = await createRoom(ada, { mode: "shared" });
+    expect(room.code).toMatch(/^[A-HJKMNP-Z2-9]{8}$/);
+    expect(room.participants).toHaveLength(1);
+
+    const typed = `  ${room.code.slice(0, 4).toLowerCase()}-${room.code.slice(4)} `;
+    const res = await joinRoom(bo, typed);
+    expect(res.status).toBe(200);
+    const joined = ((await res.json()) as { room: RoomJson }).room;
+    expect(joined.participants.map((p) => p.userId)).toEqual([ada.id, bo.id]);
+    // Everyone gets their own colour.
+    expect(new Set(joined.participants.map((p) => p.color)).size).toBe(2);
+    // Joining again changes nothing.
+    expect(
+      ((await (await joinRoom(bo, room.code)).json()) as { room: RoomJson }).room.participants,
+    ).toHaveLength(2);
+  });
+
+  it("refuses malformed and unknown codes, and hides rooms from outsiders", async () => {
+    const ada = await user("Ada");
+    const eve = await user("Eve");
+    const room = await createRoom(ada, { mode: "shared" });
+    expect((await joinRoom(eve, "nope")).status).toBe(400);
+    expect((await joinRoom(eve, "AAAA-AAAA")).status).toBe(404);
+    as(eve);
+    expect((await item.GET(req(`/api/rooms/${room.id}`), ctx(room.id))).status).toBe(404);
+    expect((await act(eve, room.id, { action: "start" })).status).toBe(404);
+  });
+
+  it("needs a signed-in user", async () => {
+    currentUser.value = null;
+    const res = await rooms.POST(
+      req("/api/rooms", { method: "POST", json: { mode: "relay" } }),
+      noParams,
+    );
+    expect(res.status).toBe(401);
+  });
+
+  it("only the host starts, and a relay needs two people", async () => {
+    const ada = await user("Ada");
+    const bo = await user("Bo");
+    const room = await createRoom(ada, { mode: "relay" });
+    expect((await act(ada, room.id, { action: "start" })).status).toBe(409);
+    await joinRoom(bo, room.code);
+    expect((await act(bo, room.id, { action: "start" })).status).toBe(403);
+    // After the start, a side-by-side or relay room takes no one new.
+    await started(ada, room.id);
+    const cy = await user("Cy");
+    expect((await joinRoom(cy, room.code)).status).toBe(409);
+  });
+
+  it("names the person without free canvas slots and starts nothing", async () => {
+    const ada = await user("Ada");
+    const full = await user("Full", MAX_PROJECTS_PER_USER);
+    const room = await createRoom(ada, { mode: "side-by-side" });
+    await joinRoom(full, room.code);
+    const res = await act(ada, room.id, { action: "start" });
+    expect(res.status).toBe(409);
+    expect(((await res.json()) as { error: { message: string } }).error.message).toContain("Full");
+    expect(await Project.countDocuments({})).toBe(0);
+    expect((await Room.findById(room.id).lean())!.status).toBe("lobby");
+  });
+});
+
+describe("shared canvas", () => {
+  it("everyone edits one canvas; a late joiner can draw too", async () => {
+    const ada = await user("Ada");
+    const bo = await user("Bo");
+    const room = await createRoom(ada, { mode: "shared", canvasWidth: 800, canvasHeight: 600 });
+    await joinRoom(bo, room.code);
+    const live = await started(ada, room.id);
+    const canvasId = live.participants[0].canvasId!;
+    expect(live.participants.every((p) => p.canvasId === canvasId)).toBe(true);
+
+    // The server made the first state: both copies agree on size and the one first layer.
+    const a = await openCanvas(ada, canvasId);
+    const b = await openCanvas(bo, canvasId);
+    expect(a.meta).toMatchObject({ width: 800, height: 600 });
+    expect(b.layers().map((l) => l.id)).toEqual(a.layers().map((l) => l.id));
+
+    const { update } = drawShape(b, bo.id);
+    expect((await push(bo, canvasId, update)).status).toBe(201);
+
+    const cy = await user("Cy");
+    expect((await joinRoom(cy, room.code)).status).toBe(200);
+    const c = await openCanvas(cy, canvasId);
+    expect(c.ops(c.layers()[0].id)).toHaveLength(1);
+    expect((await push(cy, canvasId, drawShape(c, cy.id, 200).update)).status).toBe(201);
+  });
+
+  it("refuses strokes in someone else's name, but lets a removed stroke come back", async () => {
+    const ada = await user("Ada");
+    const bo = await user("Bo");
+    const room = await createRoom(ada, { mode: "shared" });
+    await joinRoom(bo, room.code);
+    const canvasId = (await started(ada, room.id)).participants[0].canvasId!;
+
+    const a = await openCanvas(ada, canvasId);
+    const forged = drawShape(a, bo.id);
+    const res = await push(ada, canvasId, forged.update);
+    expect(res.status).toBe(403);
+
+    // Bo's own stroke is stored; re-inserting it (an undo of a removal) by Ada is a restore.
+    const b = await openCanvas(bo, canvasId);
+    const mine = drawShape(b, bo.id, 300);
+    expect((await push(bo, canvasId, mine.update)).status).toBe(201);
+    const c = await openCanvas(ada, canvasId);
+    // Ada removes it (deletions carry no author)…
+    const removed: Uint8Array[] = [];
+    const off = c.onUpdate((u, remote) => {
+      if (!remote) removed.push(u);
+    });
+    c.transact("local", (tx) => tx.removeOp(c.layers()[0].id, mine.opId));
+    off();
+    expect((await push(ada, canvasId, Y.mergeUpdates(removed))).status).toBe(201);
+    // …and undo brings the same op back, still in Bo's name.
+    const restore = drawShapeWithId(c, bo.id, mine.opId);
+    expect((await push(ada, canvasId, restore)).status).toBe(201);
+  });
+
+  it("rejects bytes that aren't an update, and solo canvases", async () => {
+    const ada = await user("Ada");
+    const room = await createRoom(ada, { mode: "shared" });
+    const canvasId = (await started(ada, room.id)).participants[0].canvasId!;
+    expect((await push(ada, canvasId, new Uint8Array([9, 9, 9, 9, 9]))).status).toBe(400);
+    const solo = await Project.create({
+      ownerId: ada.id,
+      name: "Solo",
+      canvasWidth: 100,
+      canvasHeight: 100,
+    });
+    expect(
+      (
+        await push(
+          ada,
+          solo._id.toString(),
+          drawShape(await openCanvas(ada, canvasId), ada.id).update,
+        )
+      ).status,
+    ).toBe(409);
+  });
+});
+
+/** Like drawShape but reusing an existing op id (what an undo of a removal re-inserts). */
+function drawShapeWithId(
+  store: ReturnType<typeof engine.createDocStore>,
+  author: string,
+  id: string,
+) {
+  const sent: Uint8Array[] = [];
+  const off = store.onUpdate((u, remote) => {
+    if (!remote) sent.push(u);
+  });
+  const op = { ...engine.lassoFillOp([0, 0, 50, 0, 50, 50], 0x00ff00, author)!, id };
+  store.transact("local", (tx) => tx.addOp(store.layers()[0].id, op));
+  off();
+  return Y.mergeUpdates(sent);
+}
+
+describe("side by side", () => {
+  it("each person draws only on their own canvas and sees the others", async () => {
+    const ada = await user("Ada");
+    const bo = await user("Bo");
+    const room = await createRoom(ada, { mode: "side-by-side" });
+    await joinRoom(bo, room.code);
+    const live = await started(ada, room.id);
+    const [adaCanvas, boCanvas] = live.participants.map((p) => p.canvasId!);
+    expect(adaCanvas).not.toBe(boCanvas);
+
+    const b = await openCanvas(bo, adaCanvas); // can view
+    expect((await push(bo, adaCanvas, drawShape(b, bo.id).update)).status).toBe(403);
+    const own = await openCanvas(bo, boCanvas);
+    expect((await push(bo, boCanvas, drawShape(own, bo.id).update)).status).toBe(201);
+    const p = await Project.findById(adaCanvas).lean();
+    expect(p!.ownerId.toString()).toBe(ada.id);
+  });
+});
+
+describe("relay game", () => {
+  async function relay(minutes = 5) {
+    const ada = await user("Ada");
+    const bo = await user("Bo");
+    const cy = await user("Cy");
+    const room = await createRoom(ada, { mode: "relay", roundMinutes: minutes });
+    await joinRoom(bo, room.code);
+    await joinRoom(cy, room.code);
+    const live = await started(ada, room.id);
+    const canvases = live.participants.map((p) => p.canvasId!);
+    return { ada, bo, cy, room: live, canvases };
+  }
+
+  it("everyone starts on their own canvas, then the canvases rotate", async () => {
+    const { ada, bo, cy, room, canvases } = await relay();
+    expect(room.totalRounds).toBe(3);
+    // Round 0: own canvas only.
+    const a0 = await openCanvas(ada, canvases[0]);
+    expect((await push(ada, canvases[0], drawShape(a0, ada.id).update)).status).toBe(201);
+    const b0 = await openCanvas(bo, canvases[0]);
+    const notYours = await push(bo, canvases[0], drawShape(b0, bo.id).update);
+    expect(notYours.status).toBe(403);
+    expect(((await notYours.json()) as { error: { code: string } }).error.code).toBe(
+      "NOT_YOUR_TURN",
+    );
+
+    // Host: next round. Ada → Bo's canvas, Bo → Cy's, Cy → Ada's.
+    const next = await act(ada, room.id, { action: "next" });
+    expect(((await next.json()) as { room: RoomJson }).room.round).toBe(1);
+    const c1 = await openCanvas(cy, canvases[0]);
+    expect((await push(cy, canvases[0], drawShape(c1, cy.id, 200).update)).status).toBe(201);
+    const a1 = await openCanvas(ada, canvases[1]);
+    expect((await push(ada, canvases[1], drawShape(a1, ada.id).update)).status).toBe(201);
+    // Ada's last stroke on her own canvas still lands just after the swap…
+    const late = await openCanvas(ada, canvases[0]);
+    expect((await push(ada, canvases[0], drawShape(late, ada.id, 400).update)).status).toBe(201);
+    // …but not once the grace period is over.
+    vi.useFakeTimers({ toFake: ["Date"], now: Date.now() + 6_000 });
+    const later = await openCanvas(ada, canvases[0]);
+    expect((await push(ada, canvases[0], drawShape(later, ada.id, 500).update)).status).toBe(403);
+  });
+
+  it("the clock advances on its own and the game ends after the last round", async () => {
+    const { ada, bo, room, canvases } = await relay(1);
+    vi.useFakeTimers({ toFake: ["Date"], now: Date.now() + 61_000 });
+    as(bo);
+    const r1 = (
+      (await (await item.GET(req(`/api/rooms/${room.id}`), ctx(room.id))).json()) as {
+        room: RoomJson;
+      }
+    ).room;
+    expect(r1.round).toBe(1);
+    vi.setSystemTime(Date.now() + 5 * 60_000);
+    const over = (
+      (await (await item.GET(req(`/api/rooms/${room.id}`), ctx(room.id))).json()) as {
+        room: RoomJson;
+      }
+    ).room;
+    expect(over.status).toBe("ended");
+    vi.useRealTimers();
+    // Canvases go back to their starters; the others keep view access.
+    const p = await Project.findById(canvases[0]).lean();
+    expect(p!.ownerId.toString()).toBe(ada.id);
+    expect(p!.collaborators.map((c) => c.role)).toEqual(["viewer", "viewer"]);
+    const b = await openCanvas(bo, canvases[0]);
+    expect((await push(bo, canvases[0], drawShape(b, bo.id).update)).status).toBe(403);
+    const a = await openCanvas(ada, canvases[0]);
+    expect((await push(ada, canvases[0], drawShape(a, ada.id).update)).status).toBe(201);
+  });
+
+  it("pausing stops all drawing; resuming keeps the time that was left", async () => {
+    const { ada, room, canvases } = await relay();
+    const paused = (
+      (await (await act(ada, room.id, { action: "pause" })).json()) as {
+        room: RoomJson & { pausedRemainingMs: number };
+      }
+    ).room;
+    expect(paused.status).toBe("paused");
+    expect(paused.pausedRemainingMs).toBeGreaterThan(4 * 60_000);
+    const a = await openCanvas(ada, canvases[0]);
+    expect((await push(ada, canvases[0], drawShape(a, ada.id).update)).status).toBe(403);
+    const resumed = (
+      (await (await act(ada, room.id, { action: "resume" })).json()) as {
+        room: RoomJson & { roundEndsAt: string };
+      }
+    ).room;
+    expect(resumed.status).toBe("live");
+    expect(new Date(resumed.roundEndsAt).getTime() - Date.now()).toBeGreaterThan(4 * 60_000);
+  });
+
+  it("relays a stroke in progress only from whoever's turn it is", async () => {
+    const { ada, bo, room, canvases } = await relay();
+    const slice = (projectId: string) => ({
+      projectId,
+      strokeId: "s1",
+      seq: 0,
+      pts: [1, 2, 0.5, 3, 4, 0.6],
+      style: { color: 0x112233, size: 12, opacity: 1, erase: false },
+      done: false,
+    });
+    as(ada);
+    const ok = await live.POST(
+      req(`/api/rooms/${room.id}/live`, { method: "POST", json: slice(canvases[0]) }),
+      ctx(room.id),
+    );
+    expect(ok.status).toBe(204);
+    as(bo);
+    const no = await live.POST(
+      req(`/api/rooms/${room.id}/live`, { method: "POST", json: slice(canvases[0]) }),
+      ctx(room.id),
+    );
+    expect(no.status).toBe(403);
+    expect(await RoomLive.countDocuments({})).toBe(1);
+  });
+});
+
+describe("change-stream hub", () => {
+  it("delivers a room's canvas updates and room changes to its listeners only", async () => {
+    const ada = await user("Ada");
+    const bo = await user("Bo");
+    const room = await createRoom(ada, { mode: "shared" });
+    await joinRoom(bo, room.code);
+    const canvasId = (await started(ada, room.id)).participants[0].canvasId!;
+
+    const got: { type: string; projectId?: string }[] = [];
+    const other: unknown[] = [];
+    const sub = roomHub.subscribe(room.id, (e) => got.push(e));
+    const sub2 = roomHub.subscribe("000000000000000000000000", (e) => other.push(e));
+    expect(await sub.ready).toBe(true);
+
+    const a = await openCanvas(ada, canvasId);
+    await push(ada, canvasId, drawShape(a, ada.id).update);
+    await act(ada, room.id, { action: "end" });
+    await vi.waitFor(
+      () => {
+        expect(got.some((e) => e.type === "update" && e.projectId === canvasId)).toBe(true);
+        expect(got.some((e) => e.type === "room")).toBe(true);
+      },
+      { timeout: 10_000 },
+    );
+    expect(other).toEqual([]);
+    sub.close();
+    sub2.close();
+    // The server's own first state (compacted) is never broadcast.
+    expect(await CanvasUpdate.countDocuments({ projectId: canvasId, compacted: true })).toBe(1);
+  });
+});

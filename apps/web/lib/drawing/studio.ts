@@ -1,5 +1,8 @@
 import type * as Engine from "@drawtogether/engine";
 import type { ProjectDTO } from "@/lib/projects/schemas";
+import type { RoomConnection } from "@/lib/rooms/connection";
+import { CanvasSync } from "./canvas-sync";
+import { LiveSender, RemoteLiveLayer } from "./live-strokes";
 
 /**
  * Studio: the drawing workspace's controller (client only). It owns the engine objects
@@ -8,7 +11,8 @@ import type { ProjectDTO } from "@/lib/projects/schemas";
  * path: input goes straight from the canvas to the engine.
  *
  * Honest by construction:
- *  - saving is local only (LocalPersistence); the UI shows its real status;
+ *  - saving is local (LocalPersistence); room canvases are also synced through the server
+ *    (CanvasSync) and say so when changes are waiting or were refused;
  *  - pen pressure is the device's or nothing (the engine never simulates it);
  *  - features the engine doesn't implement have no controls here.
  */
@@ -48,6 +52,10 @@ export type StudioState = {
   /** Why drawing is blocked right now (locked/hidden layer, read-only), or null. */
   blocked: string | null;
   spacePan: boolean;
+  /** Room canvases: "live" while in step with the server, "pending" while changes wait. */
+  sync: "off" | "loading" | "live" | "pending";
+  /** The server refused a change (e.g. "It's not your turn on this canvas"), or null. */
+  syncProblem: string | null;
 };
 
 const MAX_RECENT = 10;
@@ -60,6 +68,16 @@ type Opts = {
   project: ProjectDTO;
   userId: string;
   onThumbnail?: (blob: Blob) => Promise<void>;
+  /** False for a secondary canvas on the page (side-by-side viewer): no shortcuts. */
+  keyboard?: boolean;
+  /** A draw-together room canvas: synced through the server, with live strokes. */
+  room?: {
+    roomId: string;
+    /** Null when the room has expired: the canvas still syncs on open and close. */
+    connection: RoomConnection | null;
+    /** Name and colour of a participant, for the name tag on their live strokes. */
+    person: (userId: string) => { name: string; color: string } | null;
+  };
 };
 
 export type PerfSample = { stats: Engine.RendererStats; fps: number; gpu: string };
@@ -75,6 +93,9 @@ export class Studio {
   private router: Engine.InputRouter | null = null;
   private canvas: HTMLCanvasElement | null = null;
   private readonly cleanups: (() => void)[] = [];
+  private sync: CanvasSync | null = null;
+  private lock: string | null = null;
+  private liveOverlay: HTMLCanvasElement | null = null;
   /** Bumped by every start() and dispose(); stale async work from an earlier run stops. */
   private gen = 0;
   private sizes = new Map<Engine.BrushPresetId, number>();
@@ -123,6 +144,8 @@ export class Studio {
       readOnly: viewer,
       blocked: viewer ? "View only" : null,
       spacePan: false,
+      sync: opts.room ? "loading" : "off",
+      syncProblem: null,
     };
   }
 
@@ -168,6 +191,44 @@ export class Studio {
       this.cleanups.push(persistence.onStatus((s) => this.set({ save: s })));
       const loadResult = await persistence.loaded;
       if (!live()) return;
+
+      // Room canvas: bring the local copy up to date before anything else (the server made
+      // its first state; initialize() below then changes nothing).
+      let serverSV: Uint8Array | null = null;
+      const room = this.opts.room;
+      const sync = room
+        ? new CanvasSync({
+            store,
+            projectId: project.id,
+            connection: room.connection,
+            canWrite: () => this.opts.project.role !== "viewer" && this.lock === null,
+            onProblem: (p) =>
+              this.set({
+                sync: p?.kind === "pending" ? "pending" : "live",
+                ...(p?.kind === "rejected" ? { syncProblem: p.message } : {}),
+              }),
+          })
+        : null;
+      this.sync = sync;
+      if (sync) {
+        try {
+          serverSV = await Promise.race([
+            sync.pull(),
+            new Promise<never>((_, rej) => setTimeout(() => rej(new Error("timeout")), 15_000)),
+          ]);
+        } catch {
+          if (!live()) return;
+          if (!store.initialized) {
+            this.set({
+              status: "error",
+              error: "Couldn't load this room canvas. Check your connection, then reload.",
+            });
+            return;
+          }
+          // A copy is on this device: draw now, catch up when the connection is back.
+        }
+        if (!live()) return;
+      }
       store.initialize(
         {
           width: project.canvasWidth,
@@ -218,10 +279,39 @@ export class Studio {
       const tool = new engine.BrushTool({ store, renderer, author: userId });
       this.tool = tool;
       tool.color = this.state.color;
+      // Live strokes: yours go to the room as you draw; theirs appear on the live overlay.
+      const liveOut = room?.connection
+        ? new LiveSender({
+            roomId: room.roomId,
+            projectId: project.id,
+            enabled: () => !this.state.readOnly,
+            style: () => ({
+              color: this.state.color,
+              size: this.state.size,
+              opacity: this.state.opacity,
+              erase: this.state.tool === "eraser",
+            }),
+          })
+        : null;
+      if (room?.connection && liveOut) {
+        const remote = new RemoteLiveLayer({
+          canvas: () => this.liveOverlay,
+          camera: () => this.renderer?.camera ?? null,
+          canvasToView: engine.canvasToView,
+          person: room.person,
+        });
+        this.cleanups.push(
+          room.connection.onLive(project.id, (s) => remote.add(s)),
+          room.connection.onUpdate(project.id, (_u, by) => remote.settle(by ?? undefined)),
+          () => remote.dispose(),
+          () => liveOut.dispose(),
+        );
+      }
       const router = new engine.InputRouter(canvas, {
         renderer,
         tool,
         accept: (e) => this.acceptDraw(e),
+        onRawSample: liveOut ? (s) => liveOut.sample(s) : undefined,
         onPenEvent: (e) => {
           if (e === "pressure-binary") this.set({ penNotice: true, pressure: "binary" });
           if (e === "pressure-real") this.set({ pressure: "real" });
@@ -238,6 +328,7 @@ export class Studio {
             }
             this.rememberColor();
           } else {
+            liveOut?.end();
             this.strokeCounts.cancelled++;
             const why = r.reason ?? "unknown";
             this.strokeCounts.reasons[why] = (this.strokeCounts.reasons[why] ?? 0) + 1;
@@ -265,8 +356,12 @@ export class Studio {
           if (this.thumbDirty) this.scheduleThumbnail(4_000);
         }),
       );
+      if (sync) {
+        sync.start(serverSV ?? new Uint8Array());
+        this.set({ sync: "live" });
+      }
       this.bindGestures(canvas);
-      this.bindKeys();
+      if (this.opts.keyboard !== false) this.bindKeys();
       const top = store.layers().at(-1)?.id ?? null;
       this.setActiveLayer(top);
       await this.applyBrush();
@@ -302,8 +397,10 @@ export class Studio {
     const cleanups = this.cleanups.splice(0).reverse();
     const persistence = this.persistence;
     const store = this.store;
+    const sync = this.sync;
     this.persistence = null;
     this.store = null;
+    this.sync = null;
     if (this.thumbTimer) clearTimeout(this.thumbTimer);
     this.thumbTimer = null;
     // snapshot() runs synchronously at the start of uploadThumbnail, before the renderer goes.
@@ -323,9 +420,45 @@ export class Studio {
     this.panPointer = null;
     this.fitted = false;
     await thumb;
+    // Room canvases: send what's still waiting before the copy goes away.
+    await sync?.dispose().catch(() => {});
     await persistence?.flush().catch(() => false);
     await persistence?.destroy().catch(() => {});
     store?.destroy();
+  }
+
+  /**
+   * Stops (reason) or allows (null) drawing for a while, e.g. a relay canvas when it isn't
+   * your turn. A stroke in progress is finished, not dropped.
+   */
+  setLock(reason: string | null) {
+    if (this.lock === reason) return;
+    this.lock = reason;
+    if (reason) {
+      this.router?.finish();
+      this.cancelLasso();
+    }
+    const viewer = this.opts.project.role === "viewer";
+    const readOnly = viewer || this.store?.readOnly === true || reason !== null;
+    this.set({
+      readOnly,
+      blocked: this.blockReason(this.state.activeLayerId),
+      canUndo: !readOnly && !!this.store?.canUndo(),
+      canRedo: !readOnly && !!this.store?.canRedo(),
+      ...(readOnly && this.state.tool !== "hand" ? { tool: "hand" as ToolId } : {}),
+      ...(!readOnly && this.state.tool === "hand" && !viewer ? { tool: "brush" as ToolId } : {}),
+    });
+    void this.applyBrush();
+  }
+
+  /** The 2D canvas where other people's strokes in progress are drawn (rooms). */
+  setLiveOverlay(canvas: HTMLCanvasElement | null) {
+    this.liveOverlay = canvas;
+  }
+
+  /** Sends room changes now (before a relay swap). */
+  async flushSync() {
+    await this.sync?.flush();
   }
 
   /** Persistence, store, renderer and tool, for the drawing-started notifier and tests. */
@@ -354,13 +487,14 @@ export class Studio {
       activeLayerId: active,
       canUndo: !this.state.readOnly && store.canUndo(),
       canRedo: !this.state.readOnly && store.canRedo(),
-      readOnly: this.opts.project.role === "viewer" || store.readOnly,
+      readOnly: this.opts.project.role === "viewer" || store.readOnly || this.lock !== null,
       blocked: this.blockReason(active),
     });
   }
 
   private blockReason(layerId: string | null): string | null {
     if (this.opts.project.role === "viewer") return "View only";
+    if (this.lock) return this.lock;
     if (this.store?.readOnly)
       return "This canvas was saved by a newer version of DrawTogether and opens read-only";
     if (!layerId) return "Add a layer to draw";

@@ -56,3 +56,13 @@ export function createRateLimiter({
 export const thumbnailUploadLimiter = createRateLimiter({ limit: 30, windowMs: 60_000 });
 /** Project create / duplicate. The 100-project quota is the real cap; this stops tight loops. */
 export const projectCreateLimiter = createRateLimiter({ limit: 30, windowMs: 60_000 });
+
+// Draw-together rooms. Generous for normal play; they stop runaway loops, not people.
+export const roomCreateLimiter = createRateLimiter({ limit: 10, windowMs: 60_000 });
+/** Joining by code: also slows down guessing codes. */
+export const roomJoinLimiter = createRateLimiter({ limit: 20, windowMs: 60_000 });
+export const roomActionLimiter = createRateLimiter({ limit: 60, windowMs: 60_000 });
+/** Live stroke slices: about 8 a second while drawing. */
+export const roomLiveLimiter = createRateLimiter({ limit: 220, windowMs: 10_000 });
+export const canvasUpdateLimiter = createRateLimiter({ limit: 900, windowMs: 60_000 });
+export const canvasSyncLimiter = createRateLimiter({ limit: 120, windowMs: 60_000 });

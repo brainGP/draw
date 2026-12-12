@@ -106,6 +106,7 @@ docs/                     Planning documents (architecture, security, roadmap, â
 | 11  | [RENDERING_PERFORMANCE](docs/RENDERING_PERFORMANCE.md)                 | Performance targets, memory budgets, measurement, recovery           |
 | 12  | [DRAWING_WORKSPACE_UX](docs/DRAWING_WORKSPACE_UX.md)                   | Desktop, tablet and phone workspace layouts                          |
 | 13  | [PHASE_3_IMPLEMENTATION_PLAN](docs/PHASE_3_IMPLEMENTATION_PLAN.md)     | Phase 2 review findings, Phase 3 scope, milestones, tests (approved) |
+| 14  | [DEPLOYMENT](docs/DEPLOYMENT.md)                                       | Deploying to Vercel: Atlas, Google OAuth, env vars, checks           |
 
 ### Phase 1 deviations from the plan
 

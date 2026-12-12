@@ -1,0 +1,284 @@
+import type { Browser, Page } from "@playwright/test";
+import { expect, test, type Seeded } from "./fixtures";
+
+/**
+ * Drawing together, with two real people: two browser contexts, each signed in as a
+ * different user, against the production build and a real (in-memory) replica set, so the
+ * change stream, SSE and sync paths are the ones that ship.
+ */
+test.describe.configure({ mode: "serial" });
+test.skip(({ browserName }) => browserName !== "chromium", "two-person flows run in Chromium");
+
+type Person = { page: Page; user: Seeded; close: () => Promise<void> };
+
+async function person(
+  browser: Browser,
+  user: Seeded,
+  signIn: (page: Page, user: Seeded) => Promise<void>,
+): Promise<Person> {
+  const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+  const page = await context.newPage();
+  await signIn(page, user);
+  return { page, user, close: () => context.close() };
+}
+
+/** Ada makes a room of `mode` in the lobby; returns its code. */
+async function createRoom(page: Page, mode: "shared" | "side-by-side" | "relay") {
+  await page.goto("/lobby");
+  await page.getByTestId(`start-${mode}`).click();
+  await page.getByRole("button", { name: "Create room" }).click();
+  await page.waitForURL(/\/room\/[A-Z0-9]{8}$/);
+  await expect(page.getByTestId("waiting-room")).toBeVisible();
+  return page.url().split("/room/")[1];
+}
+
+async function joinWithCode(page: Page, code: string) {
+  await page.goto("/lobby");
+  // Typed the way people type it: lower case, with the dash (retried until hydrated).
+  const typed = `${code.slice(0, 4)}-${code.slice(4)}`.toLowerCase();
+  const field = page.getByLabel("Have a code?");
+  await expect(async () => {
+    await field.fill(typed);
+    await expect(field).toHaveValue(typed.toUpperCase(), { timeout: 500 });
+  }).toPass();
+  await page.getByRole("button", { name: "Join", exact: true }).click();
+  await page.waitForURL(new RegExp(`/room/${code}$`));
+}
+
+/** The host starts; the waiting room turns into the canvas once the server has made it. */
+async function start(page: Page) {
+  await page.getByTestId("start-room").click();
+  await expect(page.getByTestId("waiting-room")).toBeHidden({ timeout: 20_000 });
+}
+
+async function ready(page: Page) {
+  await expect(page.getByTestId("workspace")).toHaveAttribute("data-status", "ready", {
+    timeout: 20_000,
+  });
+}
+
+const opCount = (page: Page) =>
+  page.evaluate(() =>
+    (window as unknown as { __dtStudio: { opCount(): number } }).__dtStudio.opCount(),
+  );
+
+/** Presses, drags and (unless `hold`) releases across the middle of the artboard. */
+async function scribble(page: Page, opts: { hold?: boolean; dy?: number } = {}) {
+  const box = (await page.getByTestId("artboard").boundingBox())!;
+  const x0 = box.x + box.width * 0.35;
+  const y0 = box.y + box.height * (0.5 + (opts.dy ?? 0));
+  await page.mouse.move(x0, y0);
+  await page.mouse.down();
+  for (let i = 1; i <= 20; i++) await page.mouse.move(x0 + i * 8, y0 + Math.sin(i / 3) * 20);
+  if (!opts.hold) await page.mouse.up();
+}
+
+/** Whether anything is drawn on the live overlay (others' strokes in progress). */
+const overlayHasInk = (page: Page) =>
+  page.getByTestId("live-overlay").evaluate((c: HTMLCanvasElement) => {
+    const ctx = c.getContext("2d");
+    if (!ctx || c.width === 0) return false;
+    const d = ctx.getImageData(0, 0, c.width, c.height).data;
+    for (let i = 3; i < d.length; i += 16) if (d[i] > 0) return true;
+    return false;
+  });
+
+test("together: a friend joins by code, sees strokes live, and undo stays personal", async ({
+  browser,
+  makeUser,
+  signIn,
+}) => {
+  const ada = await person(browser, await makeUser("Ada"), signIn);
+  const bo = await person(browser, await makeUser("Bo"), signIn);
+  try {
+    const code = await createRoom(ada.page, "shared");
+    await joinWithCode(bo.page, code);
+    // Ada's waiting room updates live when Bo arrives.
+    await expect(ada.page.getByTestId("participants").getByRole("listitem")).toHaveCount(2);
+
+    await start(ada.page);
+    for (const p of [ada, bo]) {
+      await p.page.goto(`/room/${code}?e2e=1`);
+      await ready(p.page);
+      await expect(p.page.getByTestId("room-bar")).toBeVisible();
+    }
+    await expect(bo.page.getByTestId("room-code")).toContainText(code.slice(0, 4));
+
+    // While Ada is still drawing, Bo already sees the stroke on the live layer.
+    await scribble(ada.page, { hold: true });
+    await expect.poll(() => overlayHasInk(bo.page), { timeout: 10_000 }).toBe(true);
+    await ada.page.mouse.up();
+    await expect.poll(() => opCount(bo.page), { timeout: 10_000 }).toBe(1);
+
+    // Bo can't undo Ada's stroke; Bo's own stroke reaches Ada.
+    await expect(bo.page.getByRole("button", { name: /^Undo/ })).toBeDisabled();
+    await bo.page.keyboard.press("ControlOrMeta+z");
+    expect(await opCount(bo.page)).toBe(1);
+    await scribble(bo.page, { dy: 0.15 });
+    await expect.poll(() => opCount(ada.page), { timeout: 10_000 }).toBe(2);
+
+    // A reload loads the server copy (and the local one) without duplicating anything.
+    await bo.page.reload();
+    await ready(bo.page);
+    expect(await opCount(bo.page)).toBe(2);
+  } finally {
+    await ada.close();
+    await bo.close();
+  }
+});
+
+test("together: offline strokes are kept and shared when the connection is back", async ({
+  browser,
+  makeUser,
+  signIn,
+}) => {
+  const ada = await person(browser, await makeUser("Ada"), signIn);
+  const bo = await person(browser, await makeUser("Bo"), signIn);
+  try {
+    const code = await createRoom(ada.page, "shared");
+    await joinWithCode(bo.page, code);
+    await start(ada.page);
+    for (const p of [ada, bo]) {
+      await p.page.goto(`/room/${code}?e2e=1`);
+      await ready(p.page);
+    }
+    await ada.page.context().setOffline(true);
+    await scribble(ada.page);
+    await expect(ada.page.getByText(/Reconnecting… what you draw is kept here/)).toBeVisible({
+      timeout: 10_000,
+    });
+    expect(await opCount(bo.page)).toBe(0);
+    await ada.page.context().setOffline(false);
+    await expect.poll(() => opCount(bo.page), { timeout: 40_000 }).toBe(1);
+  } finally {
+    await ada.close();
+    await bo.close();
+  }
+});
+
+test("side by side: everyone draws on their own canvas and watches the other live", async ({
+  browser,
+  makeUser,
+  signIn,
+  db,
+}) => {
+  const ada = await person(browser, await makeUser("Ada"), signIn);
+  const bo = await person(browser, await makeUser("Bo"), signIn);
+  try {
+    const code = await createRoom(ada.page, "side-by-side");
+    await joinWithCode(bo.page, code);
+    await start(ada.page);
+    for (const p of [ada, bo]) {
+      await p.page.goto(`/room/${code}?e2e=1`);
+      await ready(p.page);
+      await expect(p.page.getByTestId("canvas-peek")).toBeVisible();
+      await expect(p.page.getByTestId("peek-artboard")).toHaveAttribute("data-status", "ready", {
+        timeout: 20_000,
+      });
+    }
+    await expect(ada.page.getByTestId("workspace-title")).toContainText("Ada");
+    await expect(bo.page.getByTestId("workspace-title")).toContainText("Bo");
+    await expect(bo.page.getByRole("tab", { name: /Ada/ })).toHaveAttribute(
+      "aria-selected",
+      "true",
+    );
+
+    await scribble(ada.page);
+    await scribble(bo.page);
+    const room = await db.collection("rooms").findOne({ code });
+    const [adaCanvas, boCanvas] = room!.participants.map((p: { canvasId: unknown }) => p.canvasId);
+    // Each stroke went to its owner's canvas only (plus the server's first state).
+    await expect
+      .poll(() => db.collection("canvasupdates").countDocuments({ projectId: adaCanvas }))
+      .toBe(2);
+    await expect
+      .poll(() => db.collection("canvasupdates").countDocuments({ projectId: boCanvas }))
+      .toBe(2);
+    const adaUpdate = await db
+      .collection("canvasupdates")
+      .findOne({ projectId: adaCanvas, compacted: false });
+    expect(String(adaUpdate!.by)).toBe(String(ada.user.id));
+  } finally {
+    await ada.close();
+    await bo.close();
+  }
+});
+
+test("relay: canvases swap at the host's signal, then the gallery shows them all", async ({
+  browser,
+  makeUser,
+  signIn,
+}) => {
+  const ada = await person(browser, await makeUser("Ada"), signIn);
+  const bo = await person(browser, await makeUser("Bo"), signIn);
+  try {
+    const code = await createRoom(ada.page, "relay");
+    await joinWithCode(bo.page, code);
+    await expect(ada.page.getByTestId("start-room")).toBeEnabled();
+    await start(ada.page);
+    for (const p of [ada, bo]) {
+      await p.page.goto(`/room/${code}?e2e=1`);
+      await ready(p.page);
+      await expect(p.page.getByTestId("relay-clock")).toBeVisible();
+    }
+    await expect(ada.page.getByTestId("workspace-title")).toContainText("Ada");
+    await scribble(ada.page);
+    await expect.poll(() => opCount(ada.page)).toBe(1);
+
+    // The host moves everyone on: "Time's up", then each person is on the other's canvas.
+    await ada.page.getByRole("button", { name: "Room controls" }).click();
+    await ada.page.getByRole("menuitem", { name: /Next round now/ }).click();
+    await expect(bo.page.getByTestId("swap-overlay")).toBeVisible({ timeout: 10_000 });
+    await expect(ada.page.getByTestId("workspace-title")).toContainText("Bo", { timeout: 15_000 });
+    await expect(bo.page.getByTestId("workspace-title")).toContainText("Ada", { timeout: 15_000 });
+    await ready(bo.page);
+    await expect(bo.page.getByTestId("swap-overlay")).toBeHidden();
+    // Bo continues Ada's drawing: her stroke is there.
+    await expect.poll(() => opCount(bo.page), { timeout: 10_000 }).toBe(1);
+    await scribble(bo.page, { dy: 0.1 });
+    await expect.poll(() => opCount(bo.page)).toBe(2);
+
+    // Last round: the host finishes it and both see the gallery.
+    await ada.page.getByRole("button", { name: "Room controls" }).click();
+    await ada.page.getByRole("menuitem", { name: "Finish the last round" }).click();
+    for (const p of [ada, bo]) {
+      await expect(p.page.getByTestId("room-gallery")).toBeVisible({ timeout: 15_000 });
+      await expect(p.page.getByText("That's a wrap!")).toBeVisible();
+    }
+    await expect(ada.page.getByRole("link", { name: "Keep drawing" })).toBeVisible();
+  } finally {
+    await ada.close();
+    await bo.close();
+  }
+});
+
+test("joining: wrong codes are explained, and links open a join screen", async ({
+  browser,
+  makeUser,
+  signIn,
+}) => {
+  const ada = await person(browser, await makeUser("Ada"), signIn);
+  const bo = await person(browser, await makeUser("Bo"), signIn);
+  try {
+    await bo.page.goto("/lobby");
+    await expect(async () => {
+      await bo.page.getByLabel("Have a code?").fill("hello");
+      await expect(bo.page.getByLabel("Have a code?")).toHaveValue("HELLO", { timeout: 500 });
+    }).toPass();
+    await bo.page.getByRole("button", { name: "Join", exact: true }).click();
+    await expect(bo.page.getByText(/Codes are 8 letters and numbers/)).toBeVisible();
+    await bo.page.getByLabel("Have a code?").fill("AAAA-AAAA");
+    await bo.page.getByRole("button", { name: "Join", exact: true }).click();
+    await expect(bo.page.getByText(/No room has that code/)).toBeVisible();
+
+    const code = await createRoom(ada.page, "relay");
+    await bo.page.goto(`/room/${code}`);
+    await expect(bo.page.getByRole("heading", { name: /relay game/i })).toBeVisible();
+    await bo.page.getByRole("button", { name: "Join the room" }).click();
+    await expect(bo.page.getByTestId("waiting-room")).toBeVisible();
+    await expect(ada.page.getByTestId("participants").getByRole("listitem")).toHaveCount(2);
+  } finally {
+    await ada.close();
+    await bo.close();
+  }
+});

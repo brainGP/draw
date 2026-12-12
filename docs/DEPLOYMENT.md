@@ -1,0 +1,111 @@
+# Deploying DrawTogether to Vercel
+
+This guide covers the web app, `apps/web`. It's a single Next.js project: the pages (frontend) and the `/api/*` route handlers (backend) deploy together as one Vercel project, and the backend runs as Vercel Functions. MongoDB Atlas holds the data and Google provides sign-in.
+
+> Solo canvases are saved in each browser (IndexedDB). **Drawing together** (rooms) runs on Vercel itself: Server-Sent Events plus MongoDB change streams, no extra server. Room canvases are stored on the server (`canvasupdates`). The server also stores accounts, sessions, projects and thumbnails.
+
+## What's already prepared in the repo
+
+| Item                                                                                                                      | Where                                            |
+| ------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------ |
+| Vercel project config (Next.js framework)                                                                                 | `apps/web/vercel.json`                           |
+| Node.js version for Vercel (`>=22.15`, so the newest available major)                                                     | `apps/web/package.json` `engines`                |
+| No MongoDB server download during `npm install`. It's a test-only package; tests fetch the binary on first use            | root `package.json` `config.mongodbMemoryServer` |
+| Secrets aren't needed to build: settings are checked when first used, and errors name a missing variable, never its value | `apps/web/lib/env.ts`                            |
+| One database connection reused across warm Function invocations; no automatic index builds in production                  | `apps/web/lib/db/connect.ts`                     |
+| Request bodies are well under Vercel's 4.5 MB limit (JSON ≤ 1 MB, thumbnails ≤ 256 KB)                                    | `lib/api/route.ts`, `lib/projects/constants.ts`  |
+| Developer pages (`/dev/*`) return 404 in production                                                                       | `proxy.ts`, `lib/dev-pages.ts`                   |
+| Health check: `GET /api/health` → `{ ok, db, dbMs }`, with no configuration details                                       | `app/api/health/route.ts`                        |
+| Security headers (HSTS, nosniff, frame-deny, referrer, permissions)                                                       | `next.config.ts`                                 |
+| Auth.js trusts the host automatically on Vercel; secure cookies over HTTPS                                                | `auth.ts`                                        |
+
+## 1. MongoDB Atlas
+
+1. **Choose the production database name** (`MONGODB_DB`).
+   - The app reads and writes only that database on the cluster.
+   - The existing `draw` database is treated as production. Development and tests use `draw_dev`.
+2. **Database user:** give the production connection string a user with `readWrite` on that database only.
+3. **Network access:** Vercel Functions don't have fixed outbound IPs on every plan. Either:
+   - allow `0.0.0.0/0`, protected by the strong user password and TLS; or
+   - use Vercel's Static IPs / Secure Compute (paid plans) and allow only those addresses.
+4. **Indexes.** Production doesn't build them automatically, so create them once before going live.
+   - These include the unique indexes on users, accounts and sessions, and the TTL indexes that expire old sessions and "recently opened" records.
+   - The script refuses the `draw` database unless you name it explicitly.
+   - Run these commands from your machine, with `.env.local` pointing at the production cluster:
+
+     ```sh
+     cd apps/web
+     npm run db:indexes                                # dry run: lists what's missing
+     npm run db:indexes -- --apply --allow-db=draw     # creates them (only after reviewing the dry run)
+     ```
+
+## 2. Google OAuth
+
+In Google Cloud Console → APIs & Services → Credentials → your OAuth "Web application" client:
+
+- **Authorized JavaScript origins:** `https://<your-domain>`
+- **Authorized redirect URIs:** `https://<your-domain>/api/auth/callback/google`
+
+Use your production domain: either the `*.vercel.app` one or your custom domain. Google needs every exact address listed, so **preview deployments** (random `*.vercel.app` URLs) can't complete Google sign-in. Test sign-in on the production domain, or add a fixed preview domain to the list.
+
+You can keep the local `http://localhost:3000` entries for development.
+
+## 3. Create the Vercel project
+
+1. Push the repository to GitHub, GitLab or Bitbucket, then in Vercel choose **Add New → Project** and import it.
+2. **Root Directory:** `apps/web`. Keep "Include files outside the root directory" on: the app uses the `packages/engine` workspace.
+3. **Framework preset:** Next.js (from `vercel.json`). Leave the build, install and output commands at their defaults. Vercel installs the npm workspace from the repository root, using `package-lock.json`.
+4. **Node.js version:** 24.x or 26.x (Project Settings → Build and Deployment). The app is tested on Node 26.
+5. **Function region:** Project Settings → Functions. Pick the region closest to your Atlas cluster; this matters for every API call.
+
+## 4. Environment variables
+
+Set these in Project Settings → Environment Variables. Mark the secret ones **Sensitive**.
+
+| Name                 | Environments                     | Value                                                                                                                      |
+| -------------------- | -------------------------------- | -------------------------------------------------------------------------------------------------------------------------- |
+| `AUTH_SECRET`        | Production (and Preview if used) | A new random value: `openssl rand -base64 32`. Use a different one from local development.                                 |
+| `AUTH_GOOGLE_ID`     | Production, Preview              | OAuth client ID                                                                                                            |
+| `AUTH_GOOGLE_SECRET` | Production, Preview              | OAuth client secret                                                                                                        |
+| `MONGODB_URI`        | Production, Preview              | Atlas connection string (`mongodb+srv://…`)                                                                                |
+| `MONGODB_DB`         | Production, Preview              | Production database name. Use a separate one (for example `draw_dev`) for Preview so previews never write production data. |
+
+**Don't set these on Vercel:**
+
+- `AUTH_URL` and `AUTH_TRUST_HOST`: Vercel provides the host.
+- `DRAWTOGETHER_DEV_PAGES`: it would expose the developer pages.
+
+Changing a variable takes effect on the next deployment.
+
+## 5. Deploy and verify
+
+1. Deploy (the import does the first one; later, every push to the production branch deploys).
+2. Open `https://<your-domain>/api/health`. Expect `{"ok":true,"db":"up",…}`. `503 {"ok":false,"db":"down"}` means the connection string, the network access list or the database user is wrong.
+3. Sign in with Google, create a canvas, draw, then reload. The drawing is still there, and the lobby shows its thumbnail.
+4. Drawing together: in a second browser (another Google account), start a room in the lobby, join it with the code, start, and draw. The other browser shows the stroke while it's drawn.
+5. Check that `/dev/caps` returns 404.
+
+## 6. Before each deployment
+
+From the repository root:
+
+```sh
+npm run check        # typecheck, lint, formatting, unit tests
+npm run test:e2e     # production build + browser tests (in-memory MongoDB; never touches Atlas)
+```
+
+## Troubleshooting
+
+| Symptom                                      | Likely cause                                                                                                                                               |
+| -------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Login shows "Sign-in couldn't be completed"  | The redirect URI isn't in the Google client, `AUTH_SECRET` is missing, or the Google secret is wrong. Look for `[auth]` lines in the Vercel Function logs. |
+| `/api/health` returns 503                    | The Atlas network access list or user, or the `MONGODB_URI` / `MONGODB_DB` values                                                                          |
+| A log line says "Invalid server environment" | A required variable is missing in that environment (the log names it)                                                                                      |
+| Slow API responses                           | The Function region is far from the Atlas cluster                                                                                                          |
+
+## Drawing together on Vercel
+
+- **MongoDB must support change streams.** Atlas clusters do (replica sets, including M0). A standalone `mongod` doesn't: rooms then fall back to refreshing every 3–5 seconds and show a reconnecting icon.
+- **Indexes for rooms** (`rooms`, `canvasupdates`, `roomlive`, `roompresence`) are never created automatically (the models set `autoIndex: false, autoCreate: false`). Review the dry run, then apply them like the others: `MONGODB_DB=<db> npm run db:indexes`, then `-- --apply` (`--allow-db=draw` for production, only after review). Rooms work without them but slower, and room codes are only checked for uniqueness by the unique index.
+- **Function duration.** The room stream (`/api/rooms/[id]/stream`) sets `maxDuration = 300` and closes itself after about 270 s; browsers reconnect at once and catch up. On the Hobby plan, keep Fluid Compute on (the default) so one instance serves many open streams with one change stream.
+- **Atlas M0 limits.** A drawing person sends about 11 small writes a second (live stroke slices). Busy rooms on M0 may hit its operation limits; use M10+ for many simultaneous rooms.

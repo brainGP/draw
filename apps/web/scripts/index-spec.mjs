@@ -5,6 +5,8 @@
  */
 const nameCollation = { locale: "en", strength: 2 };
 const PROJECT_OPEN_TTL_SECONDS = 365 * 24 * 60 * 60;
+const ROOM_LIVE_TTL_SECONDS = 120;
+const ROOM_PRESENCE_TTL_SECONDS = 90;
 
 /** @type {Record<string, Array<{ key: Record<string, 1 | -1>, options?: Record<string, unknown> }>>} */
 export const INDEX_SPEC = {
@@ -29,5 +31,17 @@ export const INDEX_SPEC = {
     { key: { userId: 1, openedAt: -1, projectId: -1 } },
     { key: { projectId: 1 } },
     { key: { openedAt: 1 }, options: { expireAfterSeconds: PROJECT_OPEN_TTL_SECONDS } },
+  ],
+  // Draw-together rooms (models/Room.ts and friends). Never created automatically.
+  rooms: [
+    { key: { code: 1 }, options: { unique: true } },
+    { key: { "participants.userId": 1, updatedAt: -1 } },
+    { key: { expiresAt: 1 }, options: { expireAfterSeconds: 0 } },
+  ],
+  canvasupdates: [{ key: { projectId: 1, _id: 1 } }, { key: { projectId: 1, opIds: 1 } }],
+  roomlive: [{ key: { createdAt: 1 }, options: { expireAfterSeconds: ROOM_LIVE_TTL_SECONDS } }],
+  roompresence: [
+    { key: { roomId: 1 } },
+    { key: { seenAt: 1 }, options: { expireAfterSeconds: ROOM_PRESENCE_TTL_SECONDS } },
   ],
 };

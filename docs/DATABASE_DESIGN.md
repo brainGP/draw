@@ -3,6 +3,7 @@
 Related: [Architecture](SYSTEM_ARCHITECTURE.md) · [Realtime](REALTIME_COLLABORATION_DESIGN.md) · [Security](SECURITY_PLAN.md)
 
 ## 3.1 Overview
+
 - **MongoDB Atlas replica set.** Transactions are required for the project cap and for duplicate.
 - **Mongoose 8** models live in `apps/web/models` and are re-exported for `apps/realtime` from `packages/shared/models` so both use one definition.
 - **Auth.js** uses `@auth/mongodb-adapter` with the native client from `mongoose.connection.getClient()`, so there is a single connection pool.
@@ -27,10 +28,12 @@ erDiagram
 ## 3.2 Collections & Mongoose schemas
 
 ### users / accounts / sessions (Auth.js managed)
+
 `users`: `_id, name, email, image, emailVerified`, plus our fields: `projectCount: number` (denormalized, maintained transactionally), `settings: { pressureCurve, handedness, theme }`, `createdAt`.
 `sessions`: `sessionToken (unique), userId, expires`. The TTL index on `expires` cleans up expired sessions automatically.
 
 ### projects ✅ implemented (Phase 2), `apps/web/models/Project.ts`
+
 ```ts
 {
   ownerId:      ObjectId (User, required),
@@ -55,24 +58,31 @@ erDiagram
 { 'collaborators.userId': 1, deletedAt: 1, updatedAt: -1 }   // "Shared with me" + access checks
 ```
 
-**Timestamps.** `updatedAt` means *last modified*. It changes on rename and on any update, and records `lastEditedBy`. Uploading a thumbnail, deleting and restoring use `{ timestamps: false }`, so they don't count as edits. Opening a project doesn't write to the project at all (see `projectopens` below).
+**Timestamps.** `updatedAt` means _last modified_. It changes on rename and on any update, and records `lastEditedBy`. Uploading a thumbnail, deleting and restoring use `{ timestamps: false }`, so they don't count as edits. Opening a project doesn't write to the project at all (see `projectopens` below).
 
 **Drawing started (`drawingStartedAt`, review finding F8, Phase 3 M1).**
-- *Meaning, exactly:* "at least one authorized device has saved artwork **locally** for this project". It does **not** mean the server has the artwork, that it's backed up, that it's synced, or that another device or collaborator can retrieve it. Phase 3 artwork exists only in the browser's IndexedDB ([Format §7](DRAWING_DOCUMENT_FORMAT.md#7-versioning-snapshots-and-recovery)).
-- *Why:* the drawing document copies the canvas size and background into its own `meta` when it is first created. Changing them later on the project alone would make the two disagree.
-- *Set by* `POST /api/projects/[id]/drawing-started` (owner or editor, not viewers). The client calls it after the first **confirmed** local save of a document containing at least one op. The request has no body; any body is rejected with 413, so artwork can't be sent through it.
-- *Atomic and idempotent:* `updateOne({_id, deletedAt: null, drawingStartedAt: null}, {$set: {drawingStartedAt: now}}, {timestamps: false})`. The first request wins; every later or concurrent request returns the stored timestamp. It doesn't change `updatedAt` or `lastEditedBy`.
-- *Effect:* while set, `PATCH /api/projects/[id]` rejects any change to `canvasWidth`, `canvasHeight`, `backgroundColor` or `backgroundTransparent` with **409 `CANVAS_LOCKED`** ("The canvas size and background can't be changed after drawing has started on this canvas."). The write itself filters on `drawingStartedAt: null`, so a resize can't land after a concurrent first save. Other edits (name, description) are unaffected.
-- *Duplicate* never copies it: no artwork is copied (Phase 6), so the copy starts with no drawing and editable canvas settings.
-- *Older projects* don't have the field; Mongo matches a missing field with `null`, so they behave as "not started". No migration is needed.
-- *Retry:* the client retries transient failures with backoff, and on every open re-sends when the local document has artwork but the project says it hasn't started. A failed notification is caught up later rather than lost.
-- *Phase 6* moves size and background into document operations; the flag then becomes the server-side "document exists" marker.
+
+- _Meaning, exactly:_ "at least one authorized device has saved artwork **locally** for this project". It does **not** mean the server has the artwork, that it's backed up, that it's synced, or that another device or collaborator can retrieve it. Phase 3 artwork exists only in the browser's IndexedDB ([Format §7](DRAWING_DOCUMENT_FORMAT.md#7-versioning-snapshots-and-recovery)).
+- _Why:_ the drawing document copies the canvas size and background into its own `meta` when it is first created. Changing them later on the project alone would make the two disagree.
+- _Set by_ `POST /api/projects/[id]/drawing-started` (owner or editor, not viewers). The client calls it after the first **confirmed** local save of a document containing at least one op. The request has no body; any body is rejected with 413, so artwork can't be sent through it.
+- _Atomic and idempotent:_ `updateOne({_id, deletedAt: null, drawingStartedAt: null}, {$set: {drawingStartedAt: now}}, {timestamps: false})`. The first request wins; every later or concurrent request returns the stored timestamp. It doesn't change `updatedAt` or `lastEditedBy`.
+- _Effect:_ while set, `PATCH /api/projects/[id]` rejects any change to `canvasWidth`, `canvasHeight`, `backgroundColor` or `backgroundTransparent` with **409 `CANVAS_LOCKED`** ("The canvas size and background can't be changed after drawing has started on this canvas."). The write itself filters on `drawingStartedAt: null`, so a resize can't land after a concurrent first save. Other edits (name, description) are unaffected.
+- _Duplicate_ never copies it: no artwork is copied (Phase 6), so the copy starts with no drawing and editable canvas settings.
+- _Older projects_ don't have the field; Mongo matches a missing field with `null`, so they behave as "not started". No migration is needed.
+- _Retry:_ the client retries transient failures with backoff, and on every open re-sends when the local document has artwork but the project says it hasn't started. A failed notification is caught up later rather than lost.
+- _Phase 6_ moves size and background into document operations; the flag then becomes the server-side "document exists" marker.
 
 **The per-user limit (100 canvases)** is a counter on `users.projectCount`, checked with an atomic conditional update inside a transaction:
+
 ```js
-users.updateOne({ _id: me, projectCount: { $lt: 100 } }, { $inc: { projectCount: 1 } }, { session })
+users.updateOne(
+  { _id: me, projectCount: { $lt: 100 } },
+  { $inc: { projectCount: 1 } },
+  { session },
+);
 // matched 0 → 409 PROJECT_LIMIT_REACHED; otherwise insert the project in the same transaction
 ```
+
 - Concurrent creates all write the same user document, so MongoDB serializes them. Losers get a write conflict and are retried by `connection.transaction()`, or see the full counter and are refused.
 - A plain `countDocuments` would **not** be safe here: two transactions could both count 99 and both insert. That's why a counter is used.
 - Soft delete decrements the counter and restore re-reserves a slot, both inside a transaction.
@@ -80,14 +90,16 @@ users.updateOne({ _id: me, projectCount: { $lt: 100 } }, { $inc: { projectCount:
 - Tested: 120 parallel creates on an empty account produce exactly 100 projects and `projectCount = 100`.
 
 **Design change from the original plan: embedded `collaborators` instead of a `memberships` collection.**
-- *Reason:* the brief asks for collaborators and permissions on the project. Collaborators are bounded (≤ 50). Embedding them means:
+
+- _Reason:_ the brief asks for collaborators and permissions on the project. Collaborators are bounded (≤ 50). Embedding them means:
   - One read authorizes and renders a project (no `$lookup`).
   - Role changes are atomic with the project.
   - "Shared with me" uses a multikey index on `collaborators.userId`.
-- *Trade-off:* "my projects" is an `$or` of owner and collaborator. Each branch uses its own index.
-- *When to revisit:* if per-member data grows (for example a per-user last-opened time or notification settings), or collaborator counts approach the document limit. Moving to a `memberships` collection would then be a straightforward migration.
+- _Trade-off:_ "my projects" is an `$or` of owner and collaborator. Each branch uses its own index.
+- _When to revisit:_ if per-member data grows (for example a per-user last-opened time or notification settings), or collaborator counts approach the document limit. Moving to a `memberships` collection would then be a straightforward migration.
 
 ### projectopens ✅ implemented (pre-Phase 3 hardening), `apps/web/models/ProjectOpen.ts`
+
 ```ts
 { userId: ObjectId, projectId: ObjectId, openedAt: Date }
 unique (userId, projectId)                 // upserted on open; one record per user and project
@@ -95,20 +107,24 @@ unique (userId, projectId)                 // upserted on open; one record per u
 (projectId)                                // cleanup on permanent delete
 (openedAt) TTL 365 days                    // old activity expires on its own
 ```
-- *Why:* "Recently opened" is per-user state. It used to be a `lastOpenedAt` field on the shared project, so a collaborator opening a canvas reordered the owner's list, and every open wrote to the project (review finding F2).
+
+- _Why:_ "Recently opened" is per-user state. It used to be a `lastOpenedAt` field on the shared project, so a collaborator opening a canvas reordered the owner's list, and every open wrote to the project (review finding F2).
 - Records are written on create, on duplicate (for the person duplicating) and on `POST /api/projects/[id]/open`, which requires view access.
 - The list joins back to `projects` with the normal access filter. Trashed, unshared and purged projects therefore never appear, and a record never grants access.
 - A permanent delete removes the project's records. Records of projects a user lost access to are skipped when listing and expire through the TTL index.
 
 ### invites### invites
+
 ```ts
 { projectId, tokenHash: string /* sha256(token) */, role: 'editor'|'viewer',
   createdBy, expiresAt: Date, maxUses: number|null, uses: number, revokedAt: Date|null }
 unique index tokenHash; TTL index on expiresAt (+7 days grace)
 ```
+
 The raw token (32 random bytes, base64url) appears only in the link and is never stored.
 
 ### canvasdocs (one per project)
+
 ```ts
 { projectId: { unique },
   state: Buffer | null,          // zstd(Y.encodeStateAsUpdate(doc)), if ≤ 12 MB
@@ -122,20 +138,24 @@ The raw token (32 random bytes, base64url) appears only in the link and is never
 ```
 
 ### snapshots (version history / recovery)
+
 ```ts
 { projectId, createdBy, kind: 'auto'|'manual'|'pre-restore', label?: string,
   stateFileId: ObjectId /* GridFS 'docstates' */, thumbnailFileId, sizeBytes, createdAt }
 index (projectId, createdAt -1)
 ```
+
 Retention: the last 20 `auto` snapshots, all `manual` ones (at most 50 per project), and `pre-restore` ones for 30 days.
 
 ### palettes / brushpresets (per user)
+
 ```ts
 Palette:     { userId, name, colors: [String /* #rrggbbaa */] (≤ 256), order }
 BrushPreset: { userId, name, base: BrushKind, params: BrushParams /* zod-validated */, order }
 ```
 
 ## 3.3 Lobby queries ✅ implemented (`lib/projects/service.ts`)
+
 ```js
 // scope: all | owned | shared | trash;  sort: updated | created | name | opened;  limit ≤ 100 (default 24)
 filter = all    → { $or: [{ ownerId: me }, { 'collaborators.userId': me }], deletedAt: null }
@@ -147,6 +167,7 @@ cursor (signed token, see below) → { $or: [{ field: { $lt: v } }, { field: v, 
 sort opened → walk projectopens(userId, openedAt desc) and join to projects with the filter above
 sort            → { [field]: dir, _id: dir }   (+ collation for name)
 ```
+
 - **Pagination:** keyset cursors, with one extra row fetched to detect `nextCursor`. Results are stable while data changes, with no skip cost.
 - **Page tokens are signed** (`lib/projects/cursor.ts`): `base64url(JSON {s, v, id}).base64url(HMAC-SHA256)`, truncated to 16 bytes.
   - The key is derived with HKDF from `AUTH_SECRET`.
@@ -162,17 +183,19 @@ sort            → { [field]: dir, _id: dir }   (+ collation for name)
 - **Responses** never include another user's email address or the collaborators' identities; only counts and the user's own role.
 
 ## 3.4 GridFS buckets
-| Bucket | Contents | Typical size | Written by |
-|---|---|---|---|
-| `thumbnails` ✅ | ≤ 512 px WebP (PNG fallback) of the canvas | 1–80 KB (≤ 256 KB enforced) | Phase 2: the workspace uploads one on first open (background only until Phase 3); later, debounced after edits |
-| `patches` | Fill/raster patch WebP (lossless) + bbox metadata | 5 KB–8 MB | Client upload before committing a `fill` op |
-| `checkpoints` | Per-layer 256 px tile WebP (lossless) | 1–60 KB each | Compaction job |
-| `docstates` | Large Yjs states and snapshots (zstd) | up to 50 MB | Realtime / snapshots |
-| `exports` | *(Optional)* server-side high-res exports | – | Later; MVP exports client-side |
+
+| Bucket          | Contents                                          | Typical size                | Written by                                                                                                     |
+| --------------- | ------------------------------------------------- | --------------------------- | -------------------------------------------------------------------------------------------------------------- |
+| `thumbnails` ✅ | ≤ 512 px WebP (PNG fallback) of the canvas        | 1–80 KB (≤ 256 KB enforced) | Phase 2: the workspace uploads one on first open (background only until Phase 3); later, debounced after edits |
+| `patches`       | Fill/raster patch WebP (lossless) + bbox metadata | 5 KB–8 MB                   | Client upload before committing a `fill` op                                                                    |
+| `checkpoints`   | Per-layer 256 px tile WebP (lossless)             | 1–60 KB each                | Compaction job                                                                                                 |
+| `docstates`     | Large Yjs states and snapshots (zstd)             | up to 50 MB                 | Realtime / snapshots                                                                                           |
+| `exports`       | _(Optional)_ server-side high-res exports         | –                           | Later; MVP exports client-side                                                                                 |
 
 Every file's `metadata` holds `{ projectId, kind, createdBy, contentType, sha256 }`.
 
 **Phase 2 status:** only `thumbnails` is used, through `PUT`/`GET /api/projects/[id]/thumbnail`. That route:
+
 - accepts PNG or WebP only, checked by magic bytes, up to 256 KB;
 - authorizes `edit` to write and `view` to read, and also checks that `metadata.projectId` matches the project;
 - serves files with `nosniff` and `CSP: sandbox`.
@@ -182,6 +205,7 @@ Uploads are validated by signature but **not yet re-encoded** server-side; that'
 **Duplicating a project does not copy its thumbnail.** Artwork isn't copied until Phase 6, so the source thumbnail could show art the copy lacks. The copy shows its background preview until its first open renders a thumbnail.
 
 **Concurrency and cleanup (finding F1):**
+
 - An upload stores a new immutable file. It then swaps `thumbnailFileId` atomically with `findOneAndUpdate(..., { returnDocument: "before" })` and deletes exactly the file it replaced.
 - If the swap matches nothing (the project was trashed or purged meanwhile) or fails, the upload deletes its own file and returns 404.
 - After every upload, a sweep deletes the project's unreferenced files older than a 10-minute grace period (leftovers from crashes or failed deletes). The grace period protects uploads in flight.
@@ -198,24 +222,29 @@ Indexes: `fs.files` on `metadata.projectId` and on `metadata.kind`. These suppor
 ## 3.5 Binary encoding & compression
 
 **Stroke samples** (packages/shared/encoding):
+
 - Each sample has x, y (canvas px), pressure, tiltX, tiltY, twist and Δt.
 - Quantization: x and y × 8 (⅛-px precision), pressure × 1023, tilt in whole degrees, Δt in ms.
 - Delta-encoded per channel, then zig-zag + varint packed into a `Uint8Array`.
 - A typical 200-sample stroke takes about 0.9 KB, versus about 14 KB as JSON. Decoding is lossless relative to the quantization.
 
 **Yjs state:**
+
 - The binary update format is already compact. On persist it is compressed with **zstd level 6** (`node:zlib` `zstdCompress`; on Node < 22.15 the fallback is brotli q5).
 - Typical compression ratio on stroke-heavy docs is 2–3× on top of the varint packing.
 
 **HTTP:**
+
 - Large JSON responses are compressed by the platform (br/gzip).
 - Client uploads over 64 KB use `CompressionStream('gzip')`.
 
 **Images:**
+
 - Thumbnails are lossy WebP q80.
 - Patches and checkpoints are lossless WebP, encoded in a worker with `OffscreenCanvas.convertToBlob`.
 
 ## 3.6 Persistence lifecycle
+
 1. The realtime server keeps the Y.Doc in memory while a room is active.
 2. `onStoreDocument` is debounced 2 s with a maximum wait of 10 s. It writes `state` (or `stateFileId`) to canvasdocs, with an optimistic check on `version`. It also updates `projects.updatedAt` and `lastEditedBy`.
 3. When the last client leaves, the server does a final persist and unloads the doc after 30 s.
@@ -226,18 +255,20 @@ Indexes: `fs.files` on `metadata.projectId` and on `metadata.kind`. These suppor
 5. Snapshots are taken every 15 minutes of active editing, on Ctrl+S (manual) and before a restore.
 
 ## 3.7 Limits
-| Limit | Value | Enforced in |
-|---|---|---|
-| Projects per user (owned, not deleted) | 100 | ✅ Transaction: `users.projectCount < 100` guard with `$inc` (create, duplicate, restore) |
-| Collaborators per project | 50 | ✅ Mongoose validator |
-| Canvas size | 16–8192 px per side, ≤ 50 MP | ✅ zod (client + server) + Mongoose |
-| Layers | 64 | Realtime `beforeHandleMessage` validation + client |
-| Yjs state per project | 50 MB uncompressed | Realtime (rejects updates over the limit; client shows "project full") |
-| Single update message | 2 MB | Realtime |
-| Patch upload | 8 MB | API |
-| Total storage per user (soft) | 2 GB | Nightly job flags; API refuses new patches over the limit |
+
+| Limit                                  | Value                        | Enforced in                                                                               |
+| -------------------------------------- | ---------------------------- | ----------------------------------------------------------------------------------------- |
+| Projects per user (owned, not deleted) | 100                          | ✅ Transaction: `users.projectCount < 100` guard with `$inc` (create, duplicate, restore) |
+| Collaborators per project              | 50                           | ✅ Mongoose validator                                                                     |
+| Canvas size                            | 16–8192 px per side, ≤ 50 MP | ✅ zod (client + server) + Mongoose                                                       |
+| Layers                                 | 64                           | Realtime `beforeHandleMessage` validation + client                                        |
+| Yjs state per project                  | 50 MB uncompressed           | Realtime (rejects updates over the limit; client shows "project full")                    |
+| Single update message                  | 2 MB                         | Realtime                                                                                  |
+| Patch upload                           | 8 MB                         | API                                                                                       |
+| Total storage per user (soft)          | 2 GB                         | Nightly job flags; API refuses new patches over the limit                                 |
 
 ## 3.8 Backup, recovery & retention
+
 - **Atlas continuous cloud backup** (point-in-time restore, 7-day window) plus daily snapshots kept for 30 days.
 - A weekly `mongodump --gzip` copy is kept off-cluster (S3 Glacier or similar) as a separate failure domain. This is planned for Phase 10.
 - **Project deletion ✅** is a soft delete (`deletedAt`), owner only. The lobby's "Recently deleted" view supports **Restore**, which needs a free slot, and **Delete forever**, which removes the document and its thumbnail file.

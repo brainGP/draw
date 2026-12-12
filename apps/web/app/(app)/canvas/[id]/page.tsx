@@ -1,14 +1,20 @@
 import type { Metadata } from "next";
-import { notFound } from "next/navigation";
+import { notFound, redirect } from "next/navigation";
 import { Suspense } from "react";
+import { RoomCanvasPage } from "@/components/rooms/room-canvas-page";
 import { WorkspaceShell } from "@/components/workspace/workspace-shell";
 import { ApiError } from "@/lib/api/errors";
 import { requireUser } from "@/lib/auth/session";
 import { getProject } from "@/lib/projects/service";
+import { getRoom } from "@/lib/rooms/service";
 
 export const metadata: Metadata = { title: "Canvas" };
 
-/** The drawing workspace. Artwork is drawn and saved on this device (Phase 3). */
+/**
+ * The drawing workspace. Solo canvases are saved on this device; canvases made by a
+ * draw-together room are also synced through the server (and open inside their room while
+ * it's running).
+ */
 export default function CanvasPage({ params }: PageProps<"/canvas/[id]">) {
   return (
     <Suspense fallback={<div className="flex-1 bg-app" aria-busy="true" />}>
@@ -27,6 +33,12 @@ async function Workspace({ params }: Pick<PageProps<"/canvas/[id]">, "params">) 
     // Missing, deleted, or not shared with this user: all look the same (no existence leak).
     if (err instanceof ApiError && err.status === 404) notFound();
     throw err;
+  }
+  if (project.roomId) {
+    const room = await getRoom(user.id, project.roomId).catch(() => null);
+    // A running room: its page shows the right canvas, the timer and the others.
+    if (room && room.status !== "ended") redirect(`/room/${room.code}`);
+    return <RoomCanvasPage project={project} userId={user.id} room={room} />;
   }
   return <WorkspaceShell project={project} userId={user.id} />;
 }

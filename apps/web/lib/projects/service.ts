@@ -4,6 +4,7 @@ import { ApiError } from "@/lib/api/errors";
 import { connectDB } from "@/lib/db/connect";
 import { storage } from "@/lib/storage";
 import { Project, PROJECT_NAME_COLLATION, type ProjectDoc } from "@/models/Project";
+import { CanvasUpdate } from "@/models/CanvasUpdate";
 import { ProjectOpen } from "@/models/ProjectOpen";
 import { User } from "@/models/User";
 import { can, roleFor, type ProjectAction } from "./authz";
@@ -144,6 +145,7 @@ function toDTO(
     lastOpenedAt: opened.get(p._id.toString())?.toISOString() ?? null,
     deletedAt: p.deletedAt ? p.deletedAt.toISOString() : null,
     drawingStartedAt: p.drawingStartedAt ? p.drawingStartedAt.toISOString() : null,
+    roomId: p.roomId ? p.roomId.toString() : null,
   };
 }
 
@@ -199,6 +201,109 @@ const SORTS = {
   created: { field: "createdAt", dir: -1 },
   name: { field: "name", dir: 1 },
 } as const;
+
+/** Runs `fn` in a MongoDB transaction (rooms create their canvases in one). */
+export const inTransaction = withTxn;
+
+export type RoomCanvasSpec = {
+  ownerId: Types.ObjectId;
+  ownerName: string;
+  name: string;
+  roomId: Types.ObjectId;
+  canvasWidth: number;
+  canvasHeight: number;
+  backgroundColor: string;
+  collaborators: { userId: Types.ObjectId; role: "editor" | "viewer" }[];
+  addedBy: Types.ObjectId;
+};
+
+/**
+ * Creates a room's canvases inside the caller's transaction. Each canvas uses one of its
+ * owner's slots; a full owner fails the whole start with a message naming them.
+ */
+export async function createRoomCanvases(
+  specs: RoomCanvasSpec[],
+  session: ClientSession,
+): Promise<Types.ObjectId[]> {
+  const ids: Types.ObjectId[] = [];
+  for (const spec of specs) {
+    try {
+      await reserveSlot(spec.ownerId, session);
+    } catch (err) {
+      if (err instanceof ApiError && err.code === LIMIT_REACHED_CODE) {
+        throw new ApiError(
+          409,
+          LIMIT_REACHED_CODE,
+          `${spec.ownerName || "Someone"} has no free canvas slots (${MAX_PROJECTS_PER_USER} max). They can delete a canvas, then start again.`,
+          { limit: MAX_PROJECTS_PER_USER },
+        );
+      }
+      throw err;
+    }
+    const now = new Date();
+    const [doc] = await Project.create(
+      [
+        {
+          ownerId: spec.ownerId,
+          name: spec.name.slice(0, NAME_MAX),
+          canvasWidth: spec.canvasWidth,
+          canvasHeight: spec.canvasHeight,
+          backgroundColor: spec.backgroundColor,
+          collaborators: spec.collaborators.map((c) => ({
+            userId: c.userId,
+            role: c.role,
+            addedBy: spec.addedBy,
+            addedAt: now,
+          })),
+          lastEditedBy: spec.ownerId,
+          roomId: spec.roomId,
+          // The server writes the canvas's first state, so artwork exists from the start.
+          drawingStartedAt: now,
+        },
+      ],
+      { session },
+    );
+    ids.push(doc._id);
+  }
+  return ids;
+}
+
+/** Room canvases whose collaborators change role together (relay end: editors → viewers). */
+export async function setRoomCollaboratorRole(
+  projectIds: Types.ObjectId[],
+  role: "editor" | "viewer",
+): Promise<void> {
+  if (projectIds.length === 0) return;
+  await Project.updateMany(
+    { _id: trusted({ $in: projectIds }) },
+    { $set: { "collaborators.$[].role": role } },
+    { timestamps: false },
+  );
+}
+
+/** Adds one person to a room canvas (joining a shared room that already started). */
+export async function addRoomCollaborator(
+  projectId: Types.ObjectId,
+  userId: Types.ObjectId,
+  role: "editor" | "viewer",
+  addedBy: Types.ObjectId,
+): Promise<void> {
+  await Project.updateOne(
+    {
+      _id: projectId,
+      "collaborators.userId": trusted({ $ne: userId }),
+      ownerId: trusted({ $ne: userId }),
+    },
+    { $push: { collaborators: { userId, role, addedBy, addedAt: new Date() } } },
+    { timestamps: false },
+  );
+}
+
+/** A project's access facts for the sync endpoints (no DTO work). Non-members get 404. */
+export async function loadProjectAccess(userId: string, projectId: string, action: ProjectAction) {
+  const { project, role } = await loadForAction(userId, projectId, action);
+  return { project, role };
+}
 
 /* ---------------------------------------------------------------- operations */
 
@@ -562,6 +667,8 @@ export async function purgeProject(userId: string, projectId: string): Promise<v
   if (!removed) return; // already purged by a concurrent request
 
   await ProjectOpen.deleteMany({ projectId: removed._id });
+  // A room canvas's server copy goes with it.
+  await CanvasUpdate.deleteMany({ projectId: removed._id });
   // The project no longer exists, so no file of it can be referenced: remove them all,
   // including any left by an upload that lost a race. In-flight uploads fail their
   // reference update and delete their own file.
