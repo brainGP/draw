@@ -1,7 +1,6 @@
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { ImageResponse } from "next/og";
-import { BRAND_MARK_SVG } from "@/components/brand-mark";
 
 export const SHARE_SIZE = { width: 1200, height: 630 };
 
@@ -16,13 +15,17 @@ const C = {
   paper: "#ffffff",
 };
 
-/** The home page hero's brush strokes (components/stroke-motif.tsx), as an image. */
-const STROKES_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 460">
-  <path d="M40 300 C 140 120, 260 120, 330 230 S 520 360, 620 180" fill="none" stroke="${C.sunshine}" stroke-width="64" stroke-linecap="round"/>
-  <path d="M120 400 C 220 300, 360 420, 460 320 S 640 240, 720 330" fill="none" stroke="${C.bubblegum}" stroke-width="52" stroke-linecap="round"/>
-  <path d="M260 90 C 320 170, 420 60, 500 120 S 640 120, 700 60" fill="none" stroke="${C.grass}" stroke-width="40" stroke-linecap="round"/>
-  <path d="M580 420 q 40 -60 90 -20 t 80 -30" fill="none" stroke="${C.tangerine}" stroke-width="34" stroke-linecap="round"/>
-  <circle cx="660" cy="250" r="18" fill="${C.midnight}"/>
+/**
+ * Chunky brush strokes from the corners (the home page hero's strokes and colours), framing
+ * the middle: link previews are often cropped to a centred square, so the text sits there.
+ */
+const STROKES_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 630">
+  <path d="M-40 150 C 60 40, 170 30, 250 90 S 360 40, 400 -40" fill="none" stroke="${C.tangerine}" stroke-width="46" stroke-linecap="round"/>
+  <path d="M820 -40 C 860 60, 960 110, 1040 60 S 1180 30, 1250 110" fill="none" stroke="${C.grass}" stroke-width="54" stroke-linecap="round"/>
+  <path d="M-60 560 C 60 430, 190 420, 270 520 S 400 690, 520 640" fill="none" stroke="${C.sunshine}" stroke-width="70" stroke-linecap="round"/>
+  <path d="M760 690 C 840 560, 960 520, 1040 600 S 1180 560, 1260 470" fill="none" stroke="${C.bubblegum}" stroke-width="62" stroke-linecap="round"/>
+  <circle cx="1110" cy="250" r="20" fill="${C.midnight}"/>
+  <circle cx="110" cy="330" r="13" fill="${C.paper}"/>
 </svg>`;
 
 const dataUri = (svg: string) => `data:image/svg+xml;base64,${Buffer.from(svg).toString("base64")}`;
@@ -43,48 +46,34 @@ export async function shareCard() {
         height: "100%",
         display: "flex",
         position: "relative",
-        background: C.sky,
-        overflow: "hidden",
+        alignItems: "center",
+        justifyContent: "center",
+        background: "linear-gradient(160deg, #6ab6ff 0%, #3d8ef0 100%)",
         fontFamily: "Outfit",
-        color: C.midnight,
       }}
     >
       {/* eslint-disable-next-line @next/next/no-img-element */}
       <img
         src={dataUri(STROKES_SVG)}
-        width={900}
-        height={545}
+        width={1200}
+        height={630}
         alt=""
-        style={{ position: "absolute", right: -150, bottom: -95 }}
+        style={{ position: "absolute", left: 0, top: 0 }}
       />
       <div
         style={{
           display: "flex",
           flexDirection: "column",
-          justifyContent: "space-between",
-          padding: "64px 76px",
-          width: "100%",
-          height: "100%",
+          alignItems: "center",
+          color: C.paper,
+          fontSize: 168,
+          lineHeight: 0.9,
+          letterSpacing: -7,
+          textShadow: "0 6px 0 rgba(16,16,20,0.18)",
         }}
       >
-        <div style={{ display: "flex", alignItems: "center", gap: 20 }}>
-          {/* eslint-disable-next-line @next/next/no-img-element */}
-          <img src={dataUri(BRAND_MARK_SVG)} width={76} height={76} alt="" />
-          <div style={{ fontSize: 44, letterSpacing: -1 }}>DrawTogether</div>
-        </div>
-        <div
-          style={{
-            display: "flex",
-            flexDirection: "column",
-            fontSize: 150,
-            lineHeight: 0.92,
-            letterSpacing: -6,
-            marginBottom: 10,
-          }}
-        >
-          <span>Draw big.</span>
-          <span>Play loud.</span>
-        </div>
+        <span>Draw big.</span>
+        <span>Play loud.</span>
       </div>
     </div>,
     {

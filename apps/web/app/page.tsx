@@ -83,7 +83,7 @@ export default function LandingPage() {
               <p className="relative inline-flex rounded-full bg-paper px-4 py-1.5 text-sm font-semibold">
                 Your drawing studio in the browser
               </p>
-              <h1 className="relative mt-6 max-w-[14ch] text-[clamp(2.75rem,8vw,7.5rem)] leading-[0.95] font-extrabold tracking-[-0.03em]">
+              <h1 className="relative mt-6 max-w-[14ch] text-[clamp(2.75rem,8vw,7.5rem)] leading-[0.95] font-extrabold tracking-[-0.03em] text-white">
                 Draw big. Play loud.
               </h1>
               <p className="relative mt-6 max-w-xl text-lg font-medium sm:text-xl">
