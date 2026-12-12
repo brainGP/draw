@@ -120,3 +120,4 @@ docs/                     Planning documents (architecture, security, roadmap, โ
 - **Collaborators are embedded in the project** instead of living in a separate `memberships` collection. The list is bounded at 50, one read authorizes a project, and role changes are atomic. See DATABASE_DESIGN ยง3.2.
 - **The canvas workspace is a placeholder.** It shows the artboard at the right aspect ratio and background, but has no drawing tools; those come in Phase 3.
 - **New dependencies:** `@tanstack/react-query`, which the plan already called for, and `@playwright/test` (dev only).
+# draw
