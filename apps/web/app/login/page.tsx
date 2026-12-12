@@ -1,10 +1,9 @@
 import type { Metadata } from "next";
 import { redirect } from "next/navigation";
 import { Suspense } from "react";
-import { signInWithGoogle } from "@/app/actions/auth";
 import { Brand } from "@/components/brand";
 import { StrokeMotif } from "@/components/stroke-motif";
-import { GoogleSignInButton } from "@/components/google-sign-in-button";
+import { GoogleSignInForm } from "@/components/google-sign-in-button";
 import { safeCallbackPath } from "@/lib/auth/redirects";
 import { getCurrentUser } from "@/lib/auth/session";
 
@@ -58,10 +57,7 @@ async function LoginForm({ searchParams }: Pick<PageProps<"/login">, "searchPara
           {ERROR_MESSAGES[errorCode] ?? DEFAULT_ERROR}
         </p>
       )}
-      <form action={signInWithGoogle} className="mt-8">
-        <input type="hidden" name="callbackUrl" value={callbackUrl} />
-        <GoogleSignInButton icon={<GoogleMark />} />
-      </form>
+      <GoogleSignInForm callbackUrl={callbackUrl} icon={<GoogleMark />} />
     </>
   );
 }
