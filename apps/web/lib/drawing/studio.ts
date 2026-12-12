@@ -21,7 +21,24 @@ import { comboFromEvent, matchShortcut, shortcutStore, type ShortcutId } from ".
 /** Discards the user asked for themselves: not worth a development warning. */
 const USER_CANCELS = new Set(["undo", "redo", "escape", "pinch"]);
 
-export type ToolId = "brush" | "eraser" | "lasso" | "eyedropper" | "hand";
+export type ToolId = "brush" | "eraser" | "lasso" | "fill" | "eyedropper" | "hand";
+
+/** Bucket fill settings (the colours come from the colour pair). */
+export type FillSettings = {
+  style: Engine.FillStyle;
+  /** 0–255. */
+  tolerance: number;
+  /** px */
+  expand: number;
+  /** px */
+  soften: number;
+};
+export const DEFAULT_FILL_SETTINGS: FillSettings = {
+  style: "solid",
+  tolerance: 40,
+  expand: 1,
+  soften: 0,
+};
 export type StudioStatus = "loading" | "ready" | "unsupported" | "error";
 
 export type StudioState = {
@@ -57,6 +74,11 @@ export type StudioState = {
   sync: "off" | "loading" | "live" | "pending";
   /** The server refused a change (e.g. "It's not your turn on this canvas"), or null. */
   syncProblem: string | null;
+  fill: FillSettings;
+  /** A bucket fill is being worked out. */
+  filling: boolean;
+  /** A short message about the last tool action (e.g. a fill that couldn't be made), or null. */
+  toolNotice: string | null;
 };
 
 const MAX_RECENT = 10;
@@ -147,6 +169,9 @@ export class Studio {
       spacePan: false,
       sync: opts.room ? "loading" : "off",
       syncProblem: null,
+      fill: loadFillSettings(),
+      filling: false,
+      toolNotice: null,
     };
   }
 
@@ -351,6 +376,8 @@ export class Studio {
           this.thumbDirty = true;
         }),
         store.on("metaChanged", refresh),
+        // Undo/Redo buttons: the stacks change after the change events above.
+        store.on("historyChanged", refresh),
       );
       this.cleanups.push(
         persistence.onSaved(() => {
@@ -614,6 +641,7 @@ export class Studio {
     // A stroke in progress is kept as drawn, then the new tool takes over.
     this.router?.finish();
     if (this.lasso) this.endLasso(true);
+    this.cancelFill();
     const preset = tool === "eraser" ? this.state.eraserId : this.state.brushId;
     this.set({
       tool,
@@ -803,6 +831,10 @@ export class Studio {
         this.beginLasso(e);
         return;
       }
+      if (this.state.tool === "fill" && (e.button === 0 || e.pointerType !== "mouse")) {
+        this.beginFill(e);
+        return;
+      }
       if (this.state.tool === "eyedropper" && e.button === 0) {
         const p = this.local(e);
         const c = this.renderer?.pickColor(p.x, p.y);
@@ -820,6 +852,10 @@ export class Studio {
     const move = (e: PointerEvent) => {
       if (e.pointerType === "touch" && this.touches.has(e.pointerId))
         this.touches.set(e.pointerId, this.local(e));
+      if (this.fillDrag && e.pointerId === this.fillDrag.pointerId) {
+        this.moveFill(e);
+        return;
+      }
       if (this.lasso && e.pointerId === this.lasso.pointerId) {
         const list = typeof e.getCoalescedEvents === "function" ? e.getCoalescedEvents() : [];
         for (const ev of list.length ? list : [e]) this.addLassoPoint(ev);
@@ -845,6 +881,10 @@ export class Studio {
       if (this.lasso && e.pointerId === this.lasso.pointerId) {
         if (e.type === "pointerup") this.addLassoPoint(e);
         this.endLasso(e.type === "pointerup");
+      }
+      if (this.fillDrag && e.pointerId === this.fillDrag.pointerId) {
+        if (e.type === "pointerup") this.moveFill(e);
+        this.endFill(e.type === "pointerup");
       }
       if (this.gesture?.kind === "pinch" && this.touches.size < 2) this.gesture = null;
       if (e.pointerId === this.panPointer) {
@@ -917,6 +957,7 @@ export class Studio {
       case "brush":
       case "eraser":
       case "lasso":
+      case "fill":
       case "eyedropper":
       case "hand":
         this.setTool(id);
@@ -963,6 +1004,7 @@ export class Studio {
       if (k === "escape") {
         this.router?.cancel("escape");
         this.cancelLasso();
+        this.cancelFill();
         return;
       }
       // Everything else comes from this device's (customisable) shortcuts.
@@ -1091,6 +1133,226 @@ export class Studio {
     this.refreshDoc();
   }
 
+  /* ---------------------------------------------------------- bucket fill */
+
+  /** Press on the canvas: where the fill starts; dragging sets a gradient's direction. */
+  private fillDrag: {
+    pointerId: number;
+    from: { x: number; y: number };
+    to: { x: number; y: number };
+    downView: { x: number; y: number };
+    dragged: boolean;
+  } | null = null;
+
+  setFill(patch: Partial<FillSettings>) {
+    const fill = { ...this.state.fill, ...patch };
+    fill.tolerance = Math.max(0, Math.min(255, Math.round(fill.tolerance)));
+    fill.expand = Math.max(0, Math.min(8, Math.round(fill.expand)));
+    fill.soften = Math.max(0, Math.min(40, Math.round(fill.soften)));
+    this.set({ fill });
+    saveFillSettings(fill);
+  }
+
+  dismissToolNotice() {
+    this.set({ toolNotice: null });
+  }
+
+  private beginFill(e: PointerEvent) {
+    if (this.state.readOnly || this.state.blocked || this.gesture || this.state.spacePan) return;
+    if (this.state.filling) return;
+    if (e.pointerType === "touch" && (this.penSeen || this.touches.size > 1)) return;
+    const r = this.renderer;
+    if (!r || !this.engine) return;
+    const view = this.local(e);
+    const p = this.engine.viewToCanvas(r.camera, view);
+    this.fillDrag = { pointerId: e.pointerId, from: p, to: p, downView: view, dragged: false };
+    try {
+      this.canvas?.setPointerCapture(e.pointerId);
+    } catch {
+      /* synthetic */
+    }
+    e.preventDefault();
+  }
+
+  private moveFill(e: { clientX: number; clientY: number }) {
+    const d = this.fillDrag;
+    const r = this.renderer;
+    if (!d || !r || !this.engine) return;
+    const view = this.local(e);
+    d.to = this.engine.viewToCanvas(r.camera, view);
+    if (Math.hypot(view.x - d.downView.x, view.y - d.downView.y) > 8) d.dragged = true;
+    if (d.dragged && this.state.fill.style !== "solid") this.drawFillOverlay();
+  }
+
+  /** The gradient's direction while dragging: a line from the start, coloured end to end. */
+  private drawFillOverlay() {
+    if (this.overlayRaf) return;
+    this.overlayRaf = requestAnimationFrame(() => {
+      this.overlayRaf = 0;
+      const c = this.overlay;
+      const r = this.renderer;
+      const d = this.fillDrag;
+      if (!c || !r || !this.engine || !d) return;
+      const dpr = window.devicePixelRatio || 1;
+      const w = Math.round(c.clientWidth * dpr);
+      const h = Math.round(c.clientHeight * dpr);
+      if (c.width !== w || c.height !== h) {
+        c.width = w;
+        c.height = h;
+      }
+      const ctx = c.getContext("2d");
+      if (!ctx) return;
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      ctx.clearRect(0, 0, w, h);
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      const a = this.engine.canvasToView(r.camera, d.from);
+      const b = this.engine.canvasToView(r.camera, d.to);
+      const css = (v: number) => `#${v.toString(16).padStart(6, "0")}`;
+      if (this.state.fill.style === "radial") {
+        ctx.beginPath();
+        ctx.arc(a.x, a.y, Math.hypot(b.x - a.x, b.y - a.y), 0, Math.PI * 2);
+        ctx.setLineDash([6, 4]);
+        ctx.lineWidth = 1.5;
+        ctx.strokeStyle = "#101014";
+        ctx.stroke();
+        ctx.setLineDash([]);
+      }
+      const g = ctx.createLinearGradient(a.x, a.y, b.x, b.y);
+      g.addColorStop(0, css(this.state.color));
+      g.addColorStop(1, css(this.state.secondaryColor));
+      ctx.lineCap = "round";
+      ctx.lineWidth = 7;
+      ctx.strokeStyle = "#ffffff";
+      ctx.beginPath();
+      ctx.moveTo(a.x, a.y);
+      ctx.lineTo(b.x, b.y);
+      ctx.stroke();
+      ctx.lineWidth = 4;
+      ctx.strokeStyle = g;
+      ctx.stroke();
+      for (const [p, col] of [
+        [a, this.state.color],
+        [b, this.state.secondaryColor],
+      ] as const) {
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, 7, 0, Math.PI * 2);
+        ctx.fillStyle = css(col);
+        ctx.fill();
+        ctx.lineWidth = 2.5;
+        ctx.strokeStyle = "#ffffff";
+        ctx.stroke();
+      }
+    });
+  }
+
+  cancelFill() {
+    if (!this.fillDrag) return;
+    this.fillDrag = null;
+    this.clearOverlay();
+  }
+
+  private endFill(commit: boolean) {
+    const d = this.fillDrag;
+    this.fillDrag = null;
+    this.clearOverlay();
+    if (!commit || !d) return;
+    void this.bucketFill(d.from, d.dragged ? d.to : undefined);
+  }
+
+  /**
+   * Fills the area around `at` (judged on everything visible, all layers) with the colour, or
+   * a gradient from the colour to the second colour, on the selected layer: one undo step.
+   */
+  async bucketFill(at: { x: number; y: number }, to?: { x: number; y: number }) {
+    const r = this.renderer;
+    const engine = this.engine;
+    const layerId = this.state.activeLayerId;
+    if (!r || !engine || !this.store || this.state.filling) return false;
+    if (!layerId || this.blockReason(layerId)) return false;
+    const W = this.opts.project.canvasWidth;
+    const H = this.opts.project.canvasHeight;
+    if (at.x < 0 || at.y < 0 || at.x >= W || at.y >= H) return false;
+    this.set({ filling: true, toolNotice: null });
+    try {
+      await r.whenIdle();
+      // What's visible, at full size (or as big as this browser allows).
+      let img: Uint8Array | null = null;
+      let iw = 0;
+      let ih = 0;
+      const info = r.exportTiles(
+        1,
+        (t) => {
+          for (let y = 0; y < t.h; y++)
+            img!.set(t.data.subarray(y * t.w * 4, (y + 1) * t.w * 4), ((t.y + y) * iw + t.x) * 4);
+        },
+        (size) => {
+          iw = size.width;
+          ih = size.height;
+          img = new Uint8Array(iw * ih * 4);
+        },
+      );
+      if (!info || !img) throw new Error("The canvas couldn't be read. Try again.");
+      const k = iw / W;
+      const flood = engine.floodMask(img, iw, ih, at.x * k, at.y * k, this.state.fill.tolerance);
+      if (!flood) return false;
+      let mask = flood.mask;
+      let bounds = flood.bounds;
+      if (iw !== W || ih !== H) {
+        // Very large canvas read at a smaller size: scale the area back up.
+        const full = new Uint8Array(W * H);
+        const x0 = Math.floor(bounds.x / k);
+        const y0 = Math.floor(bounds.y / k);
+        const x1 = Math.min(W, Math.ceil((bounds.x + bounds.w) / k));
+        const y1 = Math.min(H, Math.ceil((bounds.y + bounds.h) / k));
+        for (let y = y0; y < y1; y++) {
+          const sy = Math.min(ih - 1, Math.floor(y * k));
+          for (let x = x0; x < x1; x++)
+            full[y * W + x] = mask[sy * iw + Math.min(iw - 1, Math.floor(x * k))];
+        }
+        mask = full;
+        bounds = { x: x0, y: y0, w: x1 - x0, h: y1 - y0 };
+      }
+      const f = this.state.fill;
+      const { alpha, area } = engine.fillAlpha(mask, W, H, bounds, f.expand, f.soften);
+      const px = engine.fillPixels(alpha, area, {
+        ...f,
+        color: this.state.color,
+        color2: this.state.secondaryColor,
+        opacity: 1,
+        from: f.style === "radial" || to ? at : undefined,
+        to,
+      });
+      const pieces = await engine.fillPieces(px, area, {
+        author: this.opts.userId,
+        color: this.state.color,
+        tolerance: f.tolerance,
+        soft: f.soften > 0,
+      });
+      if (!pieces.length || this.state.activeLayerId !== layerId || this.blockReason(layerId))
+        return false;
+      this.tx((tx) => {
+        for (const p of pieces) tx.putBlobRef(p.hash, p.ref);
+        for (const p of pieces) tx.addOp(layerId, p.op);
+      });
+      this.strokeCounts.committed++;
+      this.rememberColor();
+      this.refreshDoc();
+      return true;
+    } catch (err) {
+      this.set({
+        toolNotice:
+          err instanceof Error && err.name === "FillTooDetailedError"
+            ? err.message
+            : "That area couldn't be filled. Try again.",
+      });
+      if (!(err instanceof Error && err.name === "FillTooDetailedError"))
+        console.error("fill failed", err);
+      return false;
+    } finally {
+      this.set({ filling: false });
+    }
+  }
+
   /* ------------------------------------------------------------ perf HUD */
 
   /** `?perf=1`: collect renderer stats for the HUD. Call before start(). */
@@ -1146,6 +1408,22 @@ export class Studio {
         return engine.diffFrames(live, rebuilt, 0);
       },
       thumbnailNow: () => this.renderer?.snapshot(512) !== null,
+      /** Where canvas pixel (x, y) is on screen (client px). */
+      toClient: (x: number, y: number) => {
+        const r = this.renderer;
+        if (!r || !this.engine || !this.canvas) return null;
+        const v = this.engine.canvasToView(r.camera, { x, y });
+        const b = this.canvas.getBoundingClientRect();
+        return { x: v.x + b.left, y: v.y + b.top };
+      },
+      /** The colour shown at canvas pixel (x, y), as 0xRRGGBB. */
+      colorAt: async (x: number, y: number) => {
+        const r = this.renderer;
+        if (!r || !this.engine) return null;
+        await r.whenIdle();
+        const v = this.engine.canvasToView(r.camera, { x, y });
+        return r.pickColor(v.x, v.y);
+      },
     };
   }
 
@@ -1303,5 +1581,38 @@ function unpremultiply(px: Uint8ClampedArray) {
     px[i] = px[i] * k;
     px[i + 1] = px[i + 1] * k;
     px[i + 2] = px[i + 2] * k;
+  }
+}
+
+const FILL_KEY = "dt-fill-v1";
+
+function loadFillSettings(): FillSettings {
+  try {
+    if (typeof localStorage === "undefined") return { ...DEFAULT_FILL_SETTINGS };
+    const raw = JSON.parse(
+      localStorage.getItem(FILL_KEY) ?? "null",
+    ) as Partial<FillSettings> | null;
+    if (!raw || typeof raw !== "object") return { ...DEFAULT_FILL_SETTINGS };
+    const num = (v: unknown, d: number, max: number) =>
+      typeof v === "number" && Number.isFinite(v) ? Math.max(0, Math.min(max, v)) : d;
+    return {
+      style:
+        raw.style === "linear" || raw.style === "radial" || raw.style === "solid"
+          ? raw.style
+          : DEFAULT_FILL_SETTINGS.style,
+      tolerance: num(raw.tolerance, DEFAULT_FILL_SETTINGS.tolerance, 255),
+      expand: num(raw.expand, DEFAULT_FILL_SETTINGS.expand, 8),
+      soften: num(raw.soften, DEFAULT_FILL_SETTINGS.soften, 40),
+    };
+  } catch {
+    return { ...DEFAULT_FILL_SETTINGS };
+  }
+}
+
+function saveFillSettings(f: FillSettings) {
+  try {
+    localStorage.setItem(FILL_KEY, JSON.stringify(f));
+  } catch {
+    /* private mode */
   }
 }

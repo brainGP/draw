@@ -287,3 +287,57 @@ test("joining: wrong codes are explained, and links open a join screen", async (
     await bo.close();
   }
 });
+
+test("your rooms: right-click or ⋯ to rename, close or leave", async ({
+  browser,
+  makeUser,
+  signIn,
+}) => {
+  const ada = await person(browser, await makeUser("Ada"), signIn);
+  const bob = await person(browser, await makeUser("Bob"), signIn);
+  try {
+    const code = await createRoom(ada.page, "shared");
+    await joinWithCode(bob.page, code);
+
+    // The host: right-click the card for Open, Copy code, Rename and Close room.
+    await ada.page.goto("/canvas");
+    const card = ada.page.getByTestId("room-card");
+    await expect(card).toHaveCount(1);
+    await card.click({ button: "right" });
+    const menu = ada.page.getByRole("menu");
+    await expect(menu.getByRole("menuitem")).toHaveText([
+      "Open",
+      "Copy code",
+      "Rename",
+      "Close room",
+    ]);
+    await menu.getByRole("menuitem", { name: "Rename" }).click();
+    const name = ada.page.getByRole("dialog").getByLabel("Name");
+    await name.fill("Sketch club");
+    await ada.page.getByRole("dialog").getByRole("button", { name: "Save" }).click();
+    await expect(card).toContainText("Sketch club");
+
+    // A guest can only leave (before the start), from the ⋯ button too.
+    await bob.page.goto("/canvas");
+    const bobCard = bob.page.getByTestId("room-card");
+    await expect(bobCard).toContainText("Sketch club");
+    await bob.page.getByRole("button", { name: "Actions for Sketch club" }).click();
+    await expect(bob.page.getByRole("menu").getByRole("menuitem")).toHaveText([
+      "Open",
+      "Copy code",
+      "Leave room",
+    ]);
+    await bob.page.getByRole("menuitem", { name: "Leave room" }).click();
+    await bob.page.getByRole("dialog").getByRole("button", { name: "Leave room" }).click();
+    await expect(bobCard).toHaveCount(0);
+
+    // The host closes it: it leaves "Your rooms".
+    await card.click({ button: "right" });
+    await ada.page.getByRole("menuitem", { name: "Close room" }).click();
+    await ada.page.getByRole("dialog").getByRole("button", { name: "Close room" }).click();
+    await expect(card).toHaveCount(0);
+  } finally {
+    await ada.close();
+    await bob.close();
+  }
+});

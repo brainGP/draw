@@ -13,6 +13,7 @@ export type ShortcutId =
   | "brush"
   | "eraser"
   | "lasso"
+  | "fill"
   | "eyedropper"
   | "hand"
   | "undo"
@@ -40,6 +41,7 @@ export const SHORTCUTS: readonly ShortcutDef[] = [
   { id: "brush", label: "Brush", group: "Tools", defaults: ["b"] },
   { id: "eraser", label: "Eraser", group: "Tools", defaults: ["e"] },
   { id: "lasso", label: "Lasso fill", group: "Tools", defaults: ["l"] },
+  { id: "fill", label: "Paint bucket", group: "Tools", defaults: ["g"] },
   { id: "eyedropper", label: "Eyedropper", group: "Tools", defaults: ["i"] },
   { id: "hand", label: "Move view", group: "Tools", defaults: ["h"] },
   { id: "undo", label: "Undo", group: "Edit", defaults: ["mod+z"] },

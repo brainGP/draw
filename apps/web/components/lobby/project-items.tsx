@@ -102,7 +102,7 @@ export function ProjectPreview({
 
 /* --------------------------------------------------------------------- menu */
 
-type MenuEntry =
+export type MenuEntry =
   | {
       key: string;
       label: string;
@@ -165,23 +165,24 @@ function menuEntries(
 }
 
 const menuItemClass =
-  "flex h-11 cursor-default items-center gap-3 rounded-full px-4 text-sm font-semibold outline-none data-highlighted:bg-paper/15";
+  "flex h-11 cursor-default items-center gap-3 rounded-full px-4 text-sm font-semibold outline-none data-highlighted:bg-paper/15 data-disabled:opacity-40";
 const menuPanelClass =
   "z-50 min-w-52 rounded-[24px] bg-midnight p-2 text-paper data-[state=closed]:animate-[pop-out_90ms_ease-in_both] data-[state=open]:animate-[pop-in_150ms_cubic-bezier(.2,.9,.3,1.15)]";
 
-export function ProjectMenu({
-  project,
-  onAction,
+/** A ⋯ button that opens a list of actions (canvases, rooms). */
+export function ActionsDropdown({
+  label,
+  entries,
   triggerClassName,
 }: {
-  project: ProjectDTO;
-  onAction: (a: ProjectAction, p: ProjectDTO) => void;
+  label: string;
+  entries: MenuEntry[];
   triggerClassName?: string;
 }) {
   return (
     <DropdownMenu.Root>
       <DropdownMenu.Trigger
-        aria-label={`Actions for ${project.name}`}
+        aria-label={label}
         className={cn(
           "flex size-10 items-center justify-center rounded-full text-dim hover:bg-elev hover:text-fg data-[state=open]:bg-midnight data-[state=open]:text-paper",
           triggerClassName,
@@ -195,7 +196,7 @@ export function ProjectMenu({
           sideOffset={6}
           className={cn(menuPanelClass, "origin-(--radix-dropdown-menu-content-transform-origin)")}
         >
-          {menuEntries(project, onAction).map((e) =>
+          {entries.map((e) =>
             "separator" in e ? (
               <DropdownMenu.Separator key={e.key} className="mx-3 my-1 h-px bg-paper/15" />
             ) : e.href ? (
@@ -221,16 +222,18 @@ export function ProjectMenu({
 }
 
 /**
- * Right-click (or long-press on touch) anywhere on a canvas card or row for the same actions
- * as its ⋯ menu, opened where the pointer is.
+ * Right-click (or long-press on touch) anywhere on `children` for a list of actions, opened
+ * where the pointer is, under a small title.
  */
-export function ProjectContextMenu({
-  project,
-  onAction,
+export function ActionsContextMenu({
+  label,
+  title,
+  entries,
   children,
 }: {
-  project: ProjectDTO;
-  onAction: (a: ProjectAction, p: ProjectDTO) => void;
+  label: string;
+  title: string;
+  entries: MenuEntry[];
   children: React.ReactNode;
 }) {
   return (
@@ -238,13 +241,13 @@ export function ProjectContextMenu({
       <ContextMenu.Trigger asChild>{children}</ContextMenu.Trigger>
       <ContextMenu.Portal>
         <ContextMenu.Content
-          aria-label={`Actions for ${project.name}`}
+          aria-label={label}
           className={cn(menuPanelClass, "origin-(--radix-context-menu-content-transform-origin)")}
         >
           <div className="truncate px-4 pt-1.5 pb-1 text-[12px] font-semibold text-paper/60">
-            {project.name}
+            {title}
           </div>
-          {menuEntries(project, onAction).map((e) =>
+          {entries.map((e) =>
             "separator" in e ? (
               <ContextMenu.Separator key={e.key} className="mx-3 my-1 h-px bg-paper/15" />
             ) : e.href ? (
@@ -266,6 +269,45 @@ export function ProjectContextMenu({
         </ContextMenu.Content>
       </ContextMenu.Portal>
     </ContextMenu.Root>
+  );
+}
+
+export function ProjectMenu({
+  project,
+  onAction,
+  triggerClassName,
+}: {
+  project: ProjectDTO;
+  onAction: (a: ProjectAction, p: ProjectDTO) => void;
+  triggerClassName?: string;
+}) {
+  return (
+    <ActionsDropdown
+      label={`Actions for ${project.name}`}
+      entries={menuEntries(project, onAction)}
+      triggerClassName={triggerClassName}
+    />
+  );
+}
+
+/** Right-click on a canvas card or row: the same actions as its ⋯ menu. */
+export function ProjectContextMenu({
+  project,
+  onAction,
+  children,
+}: {
+  project: ProjectDTO;
+  onAction: (a: ProjectAction, p: ProjectDTO) => void;
+  children: React.ReactNode;
+}) {
+  return (
+    <ActionsContextMenu
+      label={`Actions for ${project.name}`}
+      title={project.name}
+      entries={menuEntries(project, onAction)}
+    >
+      {children}
+    </ActionsContextMenu>
   );
 }
 

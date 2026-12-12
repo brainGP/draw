@@ -48,7 +48,13 @@ export const DEFAULT_LAYER_ID = "L1";
 export type DocChange =
   | { type: "opsChanged"; layerId: string; local: boolean }
   | { type: "layersChanged"; local: boolean }
-  | { type: "metaChanged"; local: boolean };
+  | { type: "metaChanged"; local: boolean }
+  /**
+   * The undo/redo stacks changed. Separate from the change events because Yjs runs
+   * observers before the UndoManager records the step: during `opsChanged` for a first
+   * stroke, `canUndo()` is still false.
+   */
+  | { type: "historyChanged"; local: true };
 type DocEventType = DocChange["type"];
 
 export class DocReadOnlyError extends Error {
@@ -139,7 +145,12 @@ export class YDocStore {
     this.undoManager.on("stack-item-added", () => {
       const stack = this.undoManager.undoStack;
       if (stack.length > UNDO_DEPTH) stack.splice(0, stack.length - UNDO_DEPTH);
+      this.emit({ type: "historyChanged", local: true });
     });
+    this.undoManager.on("stack-item-popped", () =>
+      this.emit({ type: "historyChanged", local: true }),
+    );
+    this.undoManager.on("stack-cleared", () => this.emit({ type: "historyChanged", local: true }));
 
     this.metaMap.observe((e) =>
       this.emit({ type: "metaChanged", local: this.isLocal(e.transaction) }),

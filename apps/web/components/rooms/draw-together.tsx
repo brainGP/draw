@@ -32,6 +32,7 @@ import {
   type RoomCanvasSizeId,
 } from "@/lib/rooms/canvas-sizes";
 import { ModeArt, MODE_COPY } from "./mode-art";
+import { RoomContextMenu, RoomMenuButton, useRoomActions } from "./room-card-menu";
 import { Sparkles, type Sparkle } from "@/components/sparkles";
 
 /** A few coloured stars between the heading and the code box. */
@@ -45,7 +46,7 @@ const TOGETHER_STARS: Sparkle[] = [
  * The lobby's "Draw together" section: start a room, join one with a code, and jump back
  * into rooms you're already in.
  */
-export function DrawTogether() {
+export function DrawTogether({ me = null }: { me?: string | null }) {
   const [open, setOpen] = useState<RoomMode | null>(null);
   return (
     <section
@@ -106,7 +107,7 @@ export function DrawTogether() {
         ))}
       </div>
 
-      <MyRooms />
+      <MyRooms me={me} />
       <CreateRoomDialog mode={open} onOpenChange={(o) => !o && setOpen(null)} />
     </section>
   );
@@ -188,7 +189,7 @@ function roomStatus(r: RoomDTO): { label: string; live: boolean; dot: string } {
   return { label: "Live now", live: true, dot: "bg-success" };
 }
 
-function MyRooms() {
+function MyRooms({ me }: { me: string | null }) {
   const rooms = useMyRooms();
   const list = rooms.data ?? [];
   if (list.length === 0) return null;
@@ -203,7 +204,7 @@ function MyRooms() {
       <ul className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
         {list.map((r, i) => (
           <li key={r.id} className="pop-in" style={{ "--i": i } as React.CSSProperties}>
-            <RoomCard room={r} />
+            <RoomCard room={r} me={me} />
           </li>
         ))}
       </ul>
@@ -215,7 +216,8 @@ function MyRooms() {
  * One of your open rooms: a tinted stage with the mode's sticker and its status, then the
  * name, a ticket-style code (tap to copy the invite link), who's in, and Open / Rejoin.
  */
-function RoomCard({ room: r }: { room: RoomDTO }) {
+function RoomCard({ room: r, me }: { room: RoomDTO; me: string | null }) {
+  const actions = useRoomActions(r, me);
   const st = roomStatus(r);
   const host = r.participants.find((p) => p.userId === r.hostId);
   const shown = r.participants.slice(0, 4);
@@ -232,109 +234,117 @@ function RoomCard({ room: r }: { room: RoomDTO }) {
   };
   const href = `/room/${r.code}`;
   return (
-    <div
-      className="lift group flex h-full flex-col rounded-[28px] bg-daylight p-2"
-      data-testid="room-card"
-    >
-      <div
-        className={cn(
-          "relative flex h-40 items-end justify-center overflow-hidden rounded-[22px] pb-3",
-          MODE_COPY[r.mode].bg,
-        )}
-      >
-        <Link href={href} tabIndex={-1} aria-hidden className="absolute inset-0" />
-        <ModeArt
-          mode={r.mode}
-          className="pointer-events-none h-[100px] w-auto transition-transform duration-300 group-hover:scale-105 group-hover:-rotate-2"
-        />
-        <span className="pointer-events-none absolute top-2.5 left-2.5 inline-flex items-center gap-1.5 rounded-full bg-paper px-2.5 py-1 text-[11px] font-bold">
-          <span className="relative flex size-2" aria-hidden>
-            {st.live && (
-              <span
-                className={cn(
-                  "absolute inline-flex size-full animate-ping rounded-full opacity-70",
-                  st.dot,
-                )}
-              />
-            )}
-            <span className={cn("relative inline-flex size-2 rounded-full", st.dot)} />
-          </span>
-          {st.label}
-        </span>
-        <button
-          type="button"
-          onClick={() => void copy()}
-          aria-label={copied ? "Code copied" : `Copy room code ${formatRoomCode(r.code)}`}
-          title={copied ? "Copied!" : "Copy code"}
-          className="absolute top-2.5 right-2.5 flex h-7 items-center gap-1.5 rounded-full border-2 border-dashed border-midnight/25 bg-paper px-2.5 font-mono text-[11.5px] font-bold tracking-wider transition-[transform,border-color] hover:border-midnight/50 active:scale-95"
+    <>
+      <RoomContextMenu room={r} entries={actions.entries}>
+        <div
+          className="lift group flex h-full flex-col rounded-[28px] bg-daylight p-2"
+          data-testid="room-card"
         >
-          {copied ? "Copied!" : formatRoomCode(r.code)}
-          {copied ? <Check size={12} aria-hidden /> : <Link2 size={12} aria-hidden />}
-        </button>
-      </div>
-
-      <div className="flex flex-1 flex-col px-2.5 pt-3 pb-1">
-        <Link
-          href={href}
-          className="block truncate text-[17px] font-extrabold tracking-tight hover:underline"
-        >
-          {r.name}
-        </Link>
-        <p className="truncate text-[12.5px] text-dim">
-          {MODE_COPY[r.mode].title}
-          {host ? ` · hosted by ${host.name.split(/\s+/)[0]}` : ""}
-        </p>
-
-        <div className="mt-auto flex items-center justify-between gap-3 pt-4">
-          <span className="flex items-center gap-2">
-            <span className="flex -space-x-2" aria-label={`${r.participants.length} people`}>
-              {shown.map((p) => (
-                <span
-                  key={p.userId}
-                  title={p.name}
-                  className="flex size-8 items-center justify-center overflow-hidden rounded-full border-[3px] border-daylight text-[11px] font-bold text-white"
-                  style={{ background: p.color }}
-                >
-                  {p.image ? (
-                    // eslint-disable-next-line @next/next/no-img-element
-                    <img
-                      src={p.image}
-                      alt=""
-                      className="size-full object-cover"
-                      referrerPolicy="no-referrer"
-                    />
-                  ) : (
-                    p.name.slice(0, 1).toUpperCase()
-                  )}
-                </span>
-              ))}
-              {extra > 0 && (
-                <span className="flex size-8 items-center justify-center rounded-full border-[3px] border-daylight bg-elev text-[11px] font-bold">
-                  +{extra}
-                </span>
-              )}
-            </span>
-            <span className="text-[12px] font-semibold text-dim" aria-hidden>
-              {r.participants.length} {r.participants.length === 1 ? "artist" : "artists"}
-            </span>
-          </span>
-          <Link
-            href={href}
+          <div
             className={cn(
-              "inline-flex h-10 items-center gap-1.5 rounded-full px-4 text-[13px] font-bold transition-transform active:scale-95",
-              st.live ? "bg-midnight text-paper" : "bg-sunshine text-midnight",
+              "relative flex h-40 items-end justify-center overflow-hidden rounded-[22px] pb-3",
+              MODE_COPY[r.mode].bg,
             )}
           >
-            {r.status === "lobby" ? "Open" : "Rejoin"}
-            <ArrowRight
-              size={15}
-              aria-hidden
-              className="transition-transform group-hover:translate-x-0.5"
+            <Link href={href} tabIndex={-1} aria-hidden className="absolute inset-0" />
+            <ModeArt
+              mode={r.mode}
+              className="pointer-events-none h-[100px] w-auto transition-transform duration-300 group-hover:scale-105 group-hover:-rotate-2"
             />
-          </Link>
+            <span className="pointer-events-none absolute top-2.5 left-2.5 inline-flex items-center gap-1.5 rounded-full bg-paper px-2.5 py-1 text-[11px] font-bold">
+              <span className="relative flex size-2" aria-hidden>
+                {st.live && (
+                  <span
+                    className={cn(
+                      "absolute inline-flex size-full animate-ping rounded-full opacity-70",
+                      st.dot,
+                    )}
+                  />
+                )}
+                <span className={cn("relative inline-flex size-2 rounded-full", st.dot)} />
+              </span>
+              {st.label}
+            </span>
+            <button
+              type="button"
+              onClick={() => void copy()}
+              aria-label={copied ? "Code copied" : `Copy room code ${formatRoomCode(r.code)}`}
+              title={copied ? "Copied!" : "Copy code"}
+              className="absolute top-2.5 right-2.5 flex h-7 items-center gap-1.5 rounded-full border-2 border-dashed border-midnight/25 bg-paper px-2.5 font-mono text-[11.5px] font-bold tracking-wider transition-[transform,border-color] hover:border-midnight/50 active:scale-95"
+            >
+              {copied ? "Copied!" : formatRoomCode(r.code)}
+              {copied ? <Check size={12} aria-hidden /> : <Link2 size={12} aria-hidden />}
+            </button>
+          </div>
+
+          <div className="flex flex-1 flex-col px-2.5 pt-3 pb-1">
+            <Link
+              href={href}
+              className="block truncate text-[17px] font-extrabold tracking-tight hover:underline"
+            >
+              {r.name}
+            </Link>
+            <p className="truncate text-[12.5px] text-dim">
+              {MODE_COPY[r.mode].title}
+              {host ? ` · hosted by ${host.name.split(/\s+/)[0]}` : ""}
+            </p>
+
+            <div className="mt-auto flex items-center justify-between gap-3 pt-4">
+              <span className="flex items-center gap-2">
+                <span className="flex -space-x-2" aria-label={`${r.participants.length} people`}>
+                  {shown.map((p) => (
+                    <span
+                      key={p.userId}
+                      title={p.name}
+                      className="flex size-8 items-center justify-center overflow-hidden rounded-full border-[3px] border-daylight text-[11px] font-bold text-white"
+                      style={{ background: p.color }}
+                    >
+                      {p.image ? (
+                        // eslint-disable-next-line @next/next/no-img-element
+                        <img
+                          src={p.image}
+                          alt=""
+                          className="size-full object-cover"
+                          referrerPolicy="no-referrer"
+                        />
+                      ) : (
+                        p.name.slice(0, 1).toUpperCase()
+                      )}
+                    </span>
+                  ))}
+                  {extra > 0 && (
+                    <span className="flex size-8 items-center justify-center rounded-full border-[3px] border-daylight bg-elev text-[11px] font-bold">
+                      +{extra}
+                    </span>
+                  )}
+                </span>
+                <span className="text-[12px] font-semibold text-dim" aria-hidden>
+                  {r.participants.length} {r.participants.length === 1 ? "artist" : "artists"}
+                </span>
+              </span>
+              <span className="flex items-center gap-1">
+                <RoomMenuButton room={r} entries={actions.entries} />
+                <Link
+                  href={href}
+                  className={cn(
+                    "inline-flex h-10 items-center gap-1.5 rounded-full px-4 text-[13px] font-bold transition-transform active:scale-95",
+                    st.live ? "bg-midnight text-paper" : "bg-sunshine text-midnight",
+                  )}
+                >
+                  {r.status === "lobby" ? "Open" : "Rejoin"}
+                  <ArrowRight
+                    size={15}
+                    aria-hidden
+                    className="transition-transform group-hover:translate-x-0.5"
+                  />
+                </Link>
+              </span>
+            </div>
+          </div>
         </div>
-      </div>
-    </div>
+      </RoomContextMenu>
+      {actions.dialogs}
+    </>
   );
 }
 

@@ -386,7 +386,7 @@ describe("shipped brush presets (M4 goldens)", () => {
         "eraser": "091d66c41b100581",
         "ink": "f87edab89050fc87",
         "marker": "fedcc5bb0b5496bb",
-        "pencil": "00f5ea4033d08c1b",
+        "pencil": "45baa85bc6a6c115",
         "soft-eraser": "7fb5b3810fbb94c9",
       }
     `);

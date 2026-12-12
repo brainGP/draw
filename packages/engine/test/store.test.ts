@@ -393,3 +393,21 @@ describe("reload and events", () => {
     ]);
   });
 });
+
+describe("history events", () => {
+  it("say the first stroke can be undone (Yjs records the step after the change events)", async () => {
+    const s = newStore();
+    const b = await brushP();
+    const atOps: boolean[] = [];
+    const atHistory: boolean[] = [];
+    s.on("opsChanged", () => atOps.push(s.canUndo()));
+    s.on("historyChanged", () => atHistory.push(s.canUndo()));
+    s.transact("local", (tx) => tx.addOp(DEFAULT_LAYER_ID, strokeOp(b, {}, 1), { brush: b }));
+    expect(atOps).toEqual([false]); // why the Undo button used to stay off after a first stroke
+    expect(atHistory.at(-1)).toBe(true);
+    s.undo();
+    expect(atHistory.at(-1)).toBe(false);
+    s.redo();
+    expect(atHistory.at(-1)).toBe(true);
+  });
+});

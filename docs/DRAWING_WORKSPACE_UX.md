@@ -361,3 +361,28 @@ State: the engine owns its document and tool state and exposes `subscribe/getSna
   - Space (hold to pan) and Escape are fixed.
   - Drawing shortcuts don't fire while a dialog has focus.
 
+## Paint bucket, pencil, room menus and the first undo (2026-12-13)
+- **Paint bucket** (G, `lib/drawing/studio.ts` → `bucketFill`; pixels in `packages/engine/src/raster/fill.ts`):
+  - **What it fills:** a tap floods the area under the point. The area is judged on everything visible (all layers), so line art on one layer can be filled on another. The fill lands on the selected layer as one undo step.
+  - **Styles:**
+    - **Solid** uses the current colour.
+    - **Gradient** blends the colour into the second colour. It runs top to bottom, or along a drag.
+    - **Radial** blends from the tap point outward, or out to where the drag ends.
+    - Blending is done in linear light, so the middle of a blend isn't muddy.
+  - **Options:** under the sliders button, saved on the device (`dt-fill-v1`):
+    - Tolerance, default 16%.
+    - Grow under lines, default 1 px.
+    - Soft edge (feather), off by default.
+  - **How it's stored:**
+    - Fills are `fill` ops with lossless PNG patches, kept inline in the document (≤ 16 KiB each, split into pieces when bigger), so collaborators and the server get them with the CRDT.
+    - A full 1920×1080 gradient is about 260 KB.
+    - At most 256 pieces per fill; beyond that a notice asks for a solid fill or a smaller area.
+- **Pencil** now reads as graphite instead of a pale grey line: slightly flat, harder tip, stronger flow, more grain (scatter and opacity jitter).
+- **Undo after the first stroke:**
+  - **Cause:** Yjs runs change observers before the UndoManager records the step, so the Undo button stayed disabled after a first stroke.
+  - **Fix:** the store now emits `historyChanged` when the undo stack changes, and the studio refreshes on it.
+- **Your rooms:** right-click (long-press on touch) or the ⋯ button gives these actions:
+  - Open or Rejoin, Copy code.
+  - The host: Rename (before the start) and Close room.
+  - Guests: Leave room (before the start).
+

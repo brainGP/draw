@@ -35,6 +35,18 @@ export * from "./camera/camera";
 export * from "./camera/viewport";
 export { decodePng, encodePng, PngError, type DecodedImage } from "./raster/png";
 export {
+  DEFAULT_FILL,
+  fillAlpha,
+  fillPieces,
+  fillPixels,
+  FillTooDetailedError,
+  floodMask,
+  MAX_FILL_PIECES,
+  type FillOptions,
+  type FillPiece,
+  type FillStyle,
+} from "./raster/fill";
+export {
   Renderer,
   SUPPORTED_LAYER_BLENDS,
   type RendererOptions,

@@ -13,6 +13,7 @@ import {
   Hand,
   Keyboard,
   Lasso,
+  PaintBucket,
   Layers,
   Loader2,
   Download,
@@ -42,6 +43,7 @@ import { ProjectResponse, type ProjectDTO } from "@/lib/projects/schemas";
 import type { RoomConnection } from "@/lib/rooms/connection";
 import { cn } from "@/lib/utils";
 import { ExportDialog } from "./export-dialog";
+import { FillOptionsBar, FillSettingsFields, FillStylePicker } from "./fill-options";
 import { BrushCursor } from "./brush-cursor";
 import {
   BrushMenu,
@@ -72,6 +74,7 @@ const TOOLS: { id: ToolId & ShortcutId; label: string; icon: typeof Brush }[] = 
   { id: "brush", label: "Brush", icon: Brush },
   { id: "eraser", label: "Eraser", icon: Eraser },
   { id: "lasso", label: "Lasso fill", icon: Lasso },
+  { id: "fill", label: "Paint bucket", icon: PaintBucket },
   { id: "eyedropper", label: "Eyedropper", icon: Pipette },
   { id: "hand", label: "Move view", icon: Hand },
 ];
@@ -330,7 +333,7 @@ export function WorkspaceShell({
           {panelsOpen ? <X size={20} /> : <SlidersHorizontal size={20} />}
         </button>
 
-        <Notices state={state} project={project} />
+        <Notices studio={studio} state={state} project={project} />
         <PerfHud studio={studio} />
 
         {/* Phone: brush strip + bottom dock + sheets */}
@@ -345,6 +348,24 @@ export function WorkspaceShell({
               <button
                 type="button"
                 aria-label="Brush settings"
+                onClick={() => setSheet("brush")}
+                className="flex size-9 shrink-0 items-center justify-center rounded-full hover:bg-daylight"
+              >
+                <SlidersHorizontal size={16} />
+              </button>
+            </div>
+          )}
+          {state.tool === "fill" && !state.readOnly && (
+            <div
+              data-testid="fill-strip"
+              className="flex items-center gap-2 rounded-full bg-paper p-1.5 pr-2"
+            >
+              <FillStylePicker studio={studio} state={state} compact />
+              <span className="flex-1" />
+              {state.filling && <Loader2 size={16} className="shrink-0 animate-spin text-dim" />}
+              <button
+                type="button"
+                aria-label="Fill settings"
                 onClick={() => setSheet("brush")}
                 className="flex size-9 shrink-0 items-center justify-center rounded-full hover:bg-daylight"
               >
@@ -392,7 +413,15 @@ export function WorkspaceShell({
                   <X size={18} />
                 </button>
               </div>
-              {sheet === "brush" && (
+              {sheet === "brush" && state.tool === "fill" && (
+                <PanelSlab title="Paint bucket">
+                  <div className="space-y-4">
+                    <FillStylePicker studio={studio} state={state} />
+                    <FillSettingsFields studio={studio} state={state} />
+                  </div>
+                </PanelSlab>
+              )}
+              {sheet === "brush" && state.tool !== "fill" && (
                 <PanelSlab title="Brush">
                   <div className="space-y-4">
                     <BrushMenu studio={studio} state={state} presets={presets} />
@@ -443,7 +472,7 @@ export function WorkspaceShell({
 }
 
 const sheetTitle = (s: NonNullable<Sheet>) =>
-  s === "brush" ? "Brush" : s === "color" ? "Colour" : "Layers";
+  s === "brush" ? "Tool settings" : s === "color" ? "Colour" : "Layers";
 
 /* --------------------------------------------------------------- tool options */
 
@@ -471,8 +500,12 @@ function ToolOptions({
       data-testid="tool-options"
       className="pointer-events-auto flex h-14 w-full max-w-[560px] min-w-0 items-center gap-3 rounded-full bg-paper p-2 pr-4"
     >
-      {state.tool === "lasso" && <ColorPair state={state} studio={studio} size="sm" />}
-      {brushy ? (
+      {(state.tool === "lasso" || state.tool === "fill") && (
+        <ColorPair state={state} studio={studio} size="sm" />
+      )}
+      {state.tool === "fill" ? (
+        <FillOptionsBar studio={studio} state={state} />
+      ) : brushy ? (
         <>
           <BrushMenu studio={studio} state={state} presets={presets} />
           <SizeSlider studio={studio} state={state} compact />
@@ -769,7 +802,15 @@ function DockButton({
 /** Above this, drawing and opening get noticeably slower on phones and older laptops. */
 const LARGE_CANVAS_PIXELS = 16_777_216; // 4096 × 4096
 
-function Notices({ state, project }: { state: StudioState; project: ProjectDTO }) {
+function Notices({
+  studio,
+  state,
+  project,
+}: {
+  studio: Studio;
+  state: StudioState;
+  project: ProjectDTO;
+}) {
   const [penDismissed, setPenDismissed] = useState(false);
   const [largeDismissed, setLargeDismissed] = useState(false);
   const [problemDismissed, setProblemDismissed] = useState<string | null>(null);
@@ -809,6 +850,13 @@ function Notices({ state, project }: { state: StudioState; project: ProjectDTO }
       key: "sync",
       tone: "info",
       text: "Reconnecting… what you draw is kept here and shared when you're back online.",
+    });
+  if (state.toolNotice)
+    items.push({
+      key: "tool",
+      tone: "warn",
+      text: state.toolNotice,
+      dismiss: () => studio.dismissToolNotice(),
     });
   if (state.syncProblem && problemDismissed !== state.syncProblem)
     items.push({

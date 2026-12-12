@@ -18,7 +18,7 @@ const roomSide = z
   .min(ROOM_CANVAS_MIN, `At least ${ROOM_CANVAS_MIN} px`)
   .max(ROOM_CANVAS_MAX, `At most ${ROOM_CANVAS_MAX} px`);
 
-const roomName = z
+export const roomName = z
   .string()
   .trim()
   .min(1, "Give the room a name")

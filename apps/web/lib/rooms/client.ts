@@ -3,7 +3,12 @@
 import { useQuery } from "@tanstack/react-query";
 import { apiFetch } from "@/lib/api/api-fetch";
 import { ProjectResponse } from "@/lib/projects/schemas";
-import { RoomListResponse, RoomResponse, type CreateRoomInput } from "./schemas";
+import {
+  RoomListResponse,
+  RoomResponse,
+  type CreateRoomInput,
+  type RoomActionInput,
+} from "./schemas";
 
 export const roomKeys = {
   all: ["rooms"] as const,
@@ -18,6 +23,11 @@ export const roomsApi = {
       (r) => r.room,
     ),
   mine: () => apiFetch("/api/rooms", { schema: RoomListResponse }).then((r) => r.rooms),
+  /** Host controls and leave (PATCH /api/rooms/:id). */
+  act: (id: string, body: RoomActionInput) =>
+    apiFetch(`/api/rooms/${id}`, { method: "PATCH", body, schema: RoomResponse }).then(
+      (r) => r.room,
+    ),
   project: (id: string) =>
     apiFetch(`/api/projects/${id}`, { schema: ProjectResponse }).then((r) => r.project),
 };

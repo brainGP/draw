@@ -83,7 +83,13 @@ function useDebounced<T>(value: T, ms: number) {
 
 /* -------------------------------------------------------------- the view */
 
-export function LobbyView({ firstName }: { firstName: string | null }) {
+export function LobbyView({
+  firstName,
+  userId = null,
+}: {
+  firstName: string | null;
+  userId?: string | null;
+}) {
   const router = useRouter();
   const pathname = usePathname();
   const params = useSearchParams();
@@ -236,7 +242,7 @@ export function LobbyView({ firstName }: { firstName: string | null }) {
         />
       )}
 
-      {view === "home" && <DrawTogether />}
+      {view === "home" && <DrawTogether me={userId} />}
 
       {/* Recent */}
       {showRecent && recentItems.length > 0 && items.length > 4 && (
