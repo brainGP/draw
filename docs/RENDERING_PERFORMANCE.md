@@ -2,7 +2,7 @@
 
 Related: [Engine](DRAWING_ENGINE_DESIGN.md) · [Document format](DRAWING_DOCUMENT_FORMAT.md) · [Phase 3 plan](PHASE_3_IMPLEMENTATION_PLAN.md)
 
-> **Status: design and targets (Phase 3 preparation).** Nothing here is measured yet. The numbers below are **targets**, and the Phase 3 perf harness will report measured values against them. A target is considered met only when it holds on the reference devices in §8.2, not on a development machine alone.
+> **Status: design and targets (Phase 3 preparation).** Nothing here is measured yet. The numbers below are **targets**, and the Phase 3 perf harness will report measured values against them. A target is considered met only when it holds on the reference devices in §8.2, not on a development machine alone. M2 recorded development-machine zoom/pan timings in [perf/M2_RESULTS.md](perf/M2_RESULTS.md); they are not a sign-off.
 
 ## 8.1 Targets
 
@@ -78,7 +78,7 @@ flowchart LR
 
 | Object | Size |
 |---|---|
-| One RGBA8 tile (256²) | 256 KiB |
+| One RGBA8 tile (256²) | 256 KiB (≈ 341 KiB with its mip chain; M2 tile budgets count that, so T1 2,303 / T2 1,535 / T3 767 / T4 479 tiles) |
 | One RGBA16F stroke-buffer tile | 512 KiB |
 | Fully painted 4096² layer | 256 tiles = **64 MiB** |
 | Fully painted 8192² layer | 1,024 tiles = **256 MiB** |

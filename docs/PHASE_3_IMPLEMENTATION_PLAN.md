@@ -2,7 +2,7 @@
 
 Related: [Engine](DRAWING_ENGINE_DESIGN.md) · [Document format](DRAWING_DOCUMENT_FORMAT.md) · [Rendering performance](RENDERING_PERFORMANCE.md) · [Workspace UX](DRAWING_WORKSPACE_UX.md) · [Roadmap](IMPLEMENTATION_ROADMAP.md)
 
-> **Status: approved 2026-12-12 (Option A). M0 and M1 are complete; M2–M8 have not started.** The pre-Phase 3 hardening (§2) is a separate `fix:` commit. Results: [perf/M0_SPIKE_RESULTS.md](perf/M0_SPIKE_RESULTS.md), [perf/M1_RESULTS.md](perf/M1_RESULTS.md).
+> **Status: approved 2026-12-12 (Option A). M0, M1 and M2 are complete; M3–M8 have not started.** M2's "60 fps on T2" exit criterion still needs the T2 reference device; only development-machine timings exist. The pre-Phase 3 hardening (§2) is a separate `fix:` commit. Results: [perf/M0_SPIKE_RESULTS.md](perf/M0_SPIKE_RESULTS.md), [perf/M1_RESULTS.md](perf/M1_RESULTS.md), [perf/M2_RESULTS.md](perf/M2_RESULTS.md).
 
 ## 1. Decisions (approved 2026-12-12)
 
@@ -68,11 +68,11 @@ Repository state:
 | F8 | **Server side done in M1; workspace wiring in M5** | Option (a) approved. `projects.drawingStartedAt` + `POST /api/projects/[id]/drawing-started` (owner/editor, no body, atomic, idempotent). `PATCH` returns 409 `CANVAS_LOCKED` for size/background once set; duplicates don't copy it. The client notifier (`lib/drawing/drawing-started.ts`) fires after the first *confirmed* local save of artwork, retries, and catches up on open. It's exercised by `/dev/doc` today; the M5 workspace must call `syncDrawingStarted` when it opens a document. |
 | F9 | M7 | Duplicate no longer copies thumbnails (D5, fixed). The local-copy cleanup on purge/sign-out remains M7 work. |
 | F10 | M7 | The placeholder thumbnail generator stays until the engine thumbnail pipeline replaces it. |
-| F11, F13 | Not Phase 3 | Lobby efficiency and optimistic-update polish; can be done any time. |
-| F12 | Not Phase 3 | Only the “Shared with me” index part remains. |
+| F11, F13 | Not Phase 3 | Lobby efficiency and optimistic-update polish; can be done any time. Re-checked for M2: neither touches the renderer, so both stay open. |
+| F12 | Not Phase 3 | Only the “Shared with me” index part remains. Re-checked for M2: not affected. |
 | F14 | Phase 9 | M0 confirmed same-origin module workers only (no `blob:`). The future CSP needs `worker-src 'self'`. |
 | F15 | Phase 9 | Drift report, repair and rate limits. |
-| F16 | **M5 (workspace E2E)** | The F1–F4 and trash-privacy test gaps are closed. In M1 the Playwright 1.66 Firefox (162.0) and WebKit (27.2) builds were installed (approved), and the engine probe and document specs run on them. The full workspace E2E on all three engines remains M5. |
+| F16 | **M5 (workspace E2E)** | The F1–F4 and trash-privacy test gaps are closed. In M1 the Playwright 1.66 Firefox (162.0) and WebKit (27.2) builds were installed (approved), and the engine probe and document specs run on them. M2 added the renderer spec (reference, context loss, eviction, HiDPI, zoom/pan timing) on all three. The full workspace E2E on all three engines remains M5. |
 | F17 (new, M1) | **Resolved (owner-only)** | [SECURITY_PLAN §7.2](SECURITY_PLAN.md#72-authorization-matrix) said only the owner may change the background, but the Phase 2 `updateProject` let editors do it. Decision: owner-only. Fixed in the service layer: a new `changeBackground` action (owner only), and every field of a PATCH must be allowed, so mixed requests can't bypass it. F8 locking is unchanged and still atomic. Regression tests are in `apps/web/test/drawing-started.test.ts` ("F17"). Remaining note for Phase 4: the drawing document's `meta.background` is only written by `initialize` from the server record, and the engine has no setter for it. The realtime server must still refuse `meta` changes from non-owners, because it can't trust the client. |
 
 **Checked with no issues found:**

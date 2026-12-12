@@ -27,3 +27,29 @@ export { canonicalJSON } from "./core/canonical";
 export * from "./stroke/smp1";
 export { canonicalBrush, hashBrush, validateBrushParams, type BrushParams } from "./brush/params";
 export * from "./doc";
+// M2: renderer core, camera + HiDPI, PNG codec for patch blobs, generated test documents.
+export * from "./camera/camera";
+export * from "./camera/viewport";
+export { decodePng, encodePng, PngError, type DecodedImage } from "./raster/png";
+export {
+  Renderer,
+  type RendererOptions,
+  type RendererStats,
+  type RendererStatus,
+} from "./render/renderer";
+export {
+  CHECKER,
+  checkerCell,
+  diffFrames,
+  referenceFrame,
+  type ReferenceScene,
+} from "./render/reference";
+export { planLayer, PENDING_REASON, type LayerPlan, type PatchSource } from "./render/sources";
+export { TIER_GPU_BUDGET_MIB, tierTileBudget, TILE_SIZE, type Tier } from "./render/tiles";
+export {
+  generateDoc,
+  patternImage,
+  referenceSceneFor,
+  type GeneratedDoc,
+  type GenerateOptions,
+} from "./dev/generate";

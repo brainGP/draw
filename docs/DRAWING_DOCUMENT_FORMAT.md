@@ -2,7 +2,7 @@
 
 Related: [Engine](DRAWING_ENGINE_DESIGN.md) · [Database](DATABASE_DESIGN.md) · [Realtime](REALTIME_COLLABORATION_DESIGN.md) · [Phase 3 plan](PHASE_3_IMPLEMENTATION_PLAN.md)
 
-> **Status: schema version 1 implemented in Phase 3 M1** (`packages/engine/src/doc`, `stroke/smp1.ts`, `brush/params.ts`): Yjs container, all op kinds validated, SMP1 codec, brush interning, blob refs and store, migrations runner, local persistence. Producers of `shape`, `text`, `fill` and `raster` ops come in later phases; their records are already validated. Schema version **1**. This document refines [Realtime §5.2](REALTIME_COLLABORATION_DESIGN.md#52-shared-document-schema-yjs). Where the two differ, this document takes precedence.
+> **Status: schema version 1 implemented in Phase 3 M1** (`packages/engine/src/doc`, `stroke/smp1.ts`, `brush/params.ts`): Yjs container, all op kinds validated, SMP1 codec, brush interning, blob refs and store, migrations runner, local persistence. M2 renders `fill` patches (decoded by the engine's own PNG decoder, premultiplied in the shader per §6); WebP-lossless blobs are validated but not decoded yet. Producers of `shape`, `text`, `fill` and `raster` ops come in later phases; their records are already validated. Schema version **1**. This document refines [Realtime §5.2](REALTIME_COLLABORATION_DESIGN.md#52-shared-document-schema-yjs). Where the two differ, this document takes precedence.
 
 ## 1. Goals and principles
 

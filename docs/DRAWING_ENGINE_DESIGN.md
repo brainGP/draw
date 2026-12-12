@@ -2,7 +2,7 @@
 
 Related: [Document format](DRAWING_DOCUMENT_FORMAT.md) · [Rendering performance](RENDERING_PERFORMANCE.md) · [Workspace UX](DRAWING_WORKSPACE_UX.md) · [Phase 3 plan](PHASE_3_IMPLEMENTATION_PLAN.md) · [Realtime](REALTIME_COLLABORATION_DESIGN.md) · [ADR-002](TECHNICAL_DECISIONS.md#adr-002-rendering-custom-webgl2)
 
-> **Revision 2 (Phase 3 preparation, 2026-12-12).** This revision builds on the original planning design and changes 10 decisions after review. Each change is marked **[R2]**, and §4.0 explains why. **Status: design only. Nothing in this document is implemented yet.**
+> **Revision 2 (Phase 3 preparation, 2026-12-12).** This revision builds on the original planning design and changes 10 decisions after review. Each change is marked **[R2]**, and §4.0 explains why. **Status: partly implemented.** M0: capabilities and shader pipeline. M1: core and document (§4.9). M2: renderer core (§4.6, §4.7, §4.11; see [perf/M2_RESULTS.md](perf/M2_RESULTS.md)). Input, strokes, brushes, tools, history tiers, hosts and export are not implemented yet.
 
 The engine is a custom WebGL2 painting engine in `packages/engine`. It is framework-free TypeScript plus GLSL ES 3.00. Its **only runtime dependencies are `yjs` and `y-indexeddb`** (and their own dependency `lib0`), and they're used only by the `doc/` module. Rendering, input and tools have none. Their only link to the document is the `DocStore` interface (§4.9), which the Yjs implementation provides. React is never on the drawing path.
 
@@ -242,6 +242,13 @@ flowchart TB
 
 **Merge on commit.** When the stroke op is committed, the stroke buffer tiles are merged into the layer tiles. The merge applies `opacity`, erase or normal, alpha lock and the `clip` mask, using the *same shader* replay uses. What you saw is exactly what's stored. Pre-images of the touched layer tiles are captured first, for undo (§4.10).
 
+**Implementation notes (M2):**
+- **What renders.** Tiles are rebuilt from the document's op records. M2 draws `fill` patches; strokes (M3), shapes, text, raster ops and `clip` masks (Phase 5) are counted as pending and drawn as nothing, as unknown records are.
+- **PNG decoding.** Patches are decoded by the engine's own decoder (`raster/png.ts`, via `DecompressionStream`) and premultiplied in the shader, so every client gets identical pixels. `createImageBitmap` isn't used, because its premultiplication differs by engine.
+- **Mips.** Built lazily per tile by 2×2 box averages into a scratch target, then copied into the atlas level. They're sampled with an explicit LOD below 50% effective zoom, with nearest sampling when pixel-aligned or at ≥ 400%.
+- **Eviction.** Evicted tiles are dropped and rebuilt from the document. The CPU-side store for evicted tiles is deferred to M4, where it shares storage with keyframes. A layer whose visible tiles exceed the budget is drawn in streamed batches.
+- **Background.** The checkerboard is view-anchored: 8 CSS px cells scaled by the DPR.
+
 ## 4.7 Camera, zoom and HiDPI
 - The camera is `{scale, rotation, flipX, tx, ty}`, giving a `mat3` view matrix. Its inverse maps input to canvas space.
 - Zoom ranges from 1% to 6400%.
@@ -252,6 +259,7 @@ flowchart TB
   - The backing store is `contentBox × devicePixelRatio`, measured exactly with `ResizeObserver` and `devicePixelContentBoxSize` where supported.
   - The backing store is capped at 4096×4096 device px: the effective DPR is reduced on huge displays, and the UI is told.
   - Changes to `matchMedia('(resolution: …dppx)')` are watched for moving the window between monitors.
+- *(M2)* The device-pixel box is trusted only when it agrees with CSS × DPR within 1.5 px: Chromium's DPR emulation reports it in CSS px.
 - Brush size is in **canvas px**. The brush cursor outline is drawn in screen space at `size × scale`, with a crosshair fallback when it's under 4 screen px.
 - Coordinates: document positions are integers in 1/8 canvas px (doc §4.2). Float coordinates exist only in the renderer.
 
