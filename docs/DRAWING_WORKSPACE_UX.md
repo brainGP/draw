@@ -350,3 +350,14 @@ State: the engine owns its document and tool state and exposes `subscribe/getSna
   - The code chip in the room bar and the code ticket on "Your rooms" cards copy only the code ("K7MQ-2XDP").
   - The waiting room keeps its separate "Copy invite link" and "Copy code" buttons.
 
+## Right-click menus, hints and custom shortcuts (2026-12-13)
+- **Canvas cards and rows:** right-click (or long-press on touch) opens the same actions as the ⋯ button, where the pointer is: Open, Rename, Duplicate, Delete, or Restore and Delete forever in the trash. `menuEntries` in `project-items.tsx` feeds both menus.
+- **Hints:** tool, undo/redo, fit, export and shortcut buttons show a quick dark hint on hover or keyboard focus, with the label and the current keys (⌘/⇧ on Apple devices, Ctrl/Shift elsewhere). Accessible names include the keys, e.g. "Brush (B)".
+- **Shortcuts** (`lib/drawing/shortcuts.ts`):
+  - Every action has default keys. New ones: **N** new layer, **⌘⇧E** export, **?** shortcut list.
+  - The keyboard button in the top bar, or **?**, opens the editor: click a key, press the new combo; Esc cancels, Backspace clears.
+  - Taking a key from another action moves it, with a note saying so.
+  - Changes are saved on the device (`localStorage` "dt-shortcuts-v1"), and there's per-row reset plus "Reset all".
+  - Space (hold to pan) and Escape are fixed.
+  - Drawing shortcuts don't fire while a dialog has focus.
+

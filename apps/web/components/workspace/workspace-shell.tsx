@@ -11,6 +11,7 @@ import {
   Brush,
   Eraser,
   Hand,
+  Keyboard,
   Lasso,
   Layers,
   Loader2,
@@ -26,6 +27,15 @@ import {
 } from "lucide-react";
 import { createDrawingStartedNotifier, syncDrawingStarted } from "@/lib/drawing/drawing-started";
 import { Studio, type StudioState, type ToolId } from "@/lib/drawing/studio";
+import {
+  comboFromEvent,
+  comboText,
+  matchShortcut,
+  shortcutStore,
+  type ShortcutId,
+} from "@/lib/drawing/shortcuts";
+import { Hint, HintProvider, useShortcut } from "@/components/ui/hint";
+import { ShortcutsDialog } from "./shortcuts-dialog";
 import { formatDimensions } from "@/lib/format";
 import { projectKeys, projectsApi } from "@/lib/projects/client";
 import { ProjectResponse, type ProjectDTO } from "@/lib/projects/schemas";
@@ -58,12 +68,12 @@ async function uploadThumbnail(projectId: string, body: Blob) {
   ProjectResponse.parse(await res.json());
 }
 
-const TOOLS: { id: ToolId; label: string; key: string; icon: typeof Brush }[] = [
-  { id: "brush", label: "Brush", key: "B", icon: Brush },
-  { id: "eraser", label: "Eraser", key: "E", icon: Eraser },
-  { id: "lasso", label: "Lasso fill", key: "L", icon: Lasso },
-  { id: "eyedropper", label: "Eyedropper", key: "I", icon: Pipette },
-  { id: "hand", label: "Move view", key: "H", icon: Hand },
+const TOOLS: { id: ToolId & ShortcutId; label: string; icon: typeof Brush }[] = [
+  { id: "brush", label: "Brush", icon: Brush },
+  { id: "eraser", label: "Eraser", icon: Eraser },
+  { id: "lasso", label: "Lasso fill", icon: Lasso },
+  { id: "eyedropper", label: "Eyedropper", icon: Pipette },
+  { id: "hand", label: "Move view", icon: Hand },
 ];
 
 type Sheet = "brush" | "color" | "layers" | null;
@@ -205,228 +215,230 @@ export function WorkspaceShell({
   const toolLabel = useMemo(() => TOOLS.find((t) => t.id === state.tool)?.label, [state.tool]);
 
   return (
-    <div
-      className="fixed inset-0 overflow-hidden bg-[#e9e9f1] text-fg select-none"
-      data-testid="workspace"
-      data-status={state.status}
-      data-tool={state.tool}
-    >
-      <canvas
-        ref={canvasRef}
-        data-testid="artboard"
-        aria-label={`${project.name}: drawing canvas, ${project.canvasWidth} by ${project.canvasHeight} pixels. Current tool: ${toolLabel}.`}
-        role="img"
-        className={cn(
-          "absolute inset-0 h-full w-full touch-none",
-          state.tool === "hand" || state.spacePan
-            ? "cursor-grab active:cursor-grabbing"
-            : state.blocked && brushy
-              ? "cursor-not-allowed"
-              : "cursor-crosshair",
-        )}
-      />
-      {/* Other people's strokes in progress (rooms); never receives input. */}
-      <canvas
-        ref={liveRef}
-        aria-hidden
-        data-testid="live-overlay"
-        className="pointer-events-none absolute inset-0 z-[3] h-full w-full"
-      />
-      {/* Tool previews (lasso outline) drawn above the artwork; never receives input. */}
-      <canvas
-        ref={overlayRef}
-        aria-hidden
-        className="pointer-events-none absolute inset-0 z-[4] h-full w-full"
-      />
-      <BrushCursor studio={studio} canvasRef={canvasRef} />
-
-      {/* Save state for tests and tooling only; problems are shown by the notices. */}
-      <span hidden data-testid="save-status" data-state={state.save} />
-      <TopBar
-        studio={studio}
-        state={state}
-        project={project}
-        backHref={room?.backHref}
-        showRole={!room}
-      />
-      {room?.bar && (
-        <div className="pointer-events-none absolute inset-x-3 top-[74px] z-20 flex justify-center">
-          {room.bar}
-        </div>
-      )}
-      {room?.children}
-
-      {/* Tool rail: tablet and desktop */}
-      <nav
-        aria-label="Tools"
-        className="absolute top-1/2 left-3 z-10 hidden -translate-y-1/2 flex-col items-center gap-1 rounded-full bg-paper p-1.5 md:flex [@media(max-height:560px)]:top-[76px] [@media(max-height:560px)]:translate-y-0 [@media(max-height:560px)]:gap-0"
+    <HintProvider>
+      <div
+        className="fixed inset-0 overflow-hidden bg-[#e9e9f1] text-fg select-none"
+        data-testid="workspace"
+        data-status={state.status}
+        data-tool={state.tool}
       >
-        {TOOLS.map((t) => (
-          <ToolButton key={t.id} studio={studio} state={state} tool={t} />
-        ))}
-        <div className="my-1 h-px w-6 bg-midnight/10" aria-hidden />
-        <Popover.Root>
-          <Popover.Anchor asChild>
-            <div className="p-0.5">
-              <ColorPair
-                state={state}
-                studio={studio}
-                onOpen={() => document.getElementById("color-popover-trigger")?.click()}
-              />
-            </div>
-          </Popover.Anchor>
-          <Popover.Trigger id="color-popover-trigger" className="sr-only" tabIndex={-1}>
-            Pick a colour
-          </Popover.Trigger>
-          <Popover.Portal>
-            <Popover.Content
-              side="right"
-              align="center"
-              sideOffset={12}
-              collisionPadding={12}
-              aria-label="Colour picker"
-              className="z-40 w-[288px] origin-(--radix-popover-content-transform-origin) rounded-[28px] bg-paper p-4 outline-none data-[state=closed]:animate-[pop-out_90ms_ease-in_both] data-[state=open]:animate-[pop-in_150ms_cubic-bezier(.2,.9,.3,1.15)]"
-            >
-              <ColorPanel studio={studio} state={state} bare />
-            </Popover.Content>
-          </Popover.Portal>
-        </Popover.Root>
-      </nav>
+        <canvas
+          ref={canvasRef}
+          data-testid="artboard"
+          aria-label={`${project.name}: drawing canvas, ${project.canvasWidth} by ${project.canvasHeight} pixels. Current tool: ${toolLabel}.`}
+          role="img"
+          className={cn(
+            "absolute inset-0 h-full w-full touch-none",
+            state.tool === "hand" || state.spacePan
+              ? "cursor-grab active:cursor-grabbing"
+              : state.blocked && brushy
+                ? "cursor-not-allowed"
+                : "cursor-crosshair",
+          )}
+        />
+        {/* Other people's strokes in progress (rooms); never receives input. */}
+        <canvas
+          ref={liveRef}
+          aria-hidden
+          data-testid="live-overlay"
+          className="pointer-events-none absolute inset-0 z-[3] h-full w-full"
+        />
+        {/* Tool previews (lasso outline) drawn above the artwork; never receives input. */}
+        <canvas
+          ref={overlayRef}
+          aria-hidden
+          className="pointer-events-none absolute inset-0 z-[4] h-full w-full"
+        />
+        <BrushCursor studio={studio} canvasRef={canvasRef} />
 
-      {/* Options for the current tool: tablet and desktop */}
-      <div className="pointer-events-none absolute inset-x-[84px] bottom-3 z-10 hidden justify-center min-[1600px]:right-[372px] md:flex lg:right-[332px]">
-        <ToolOptions studio={studio} state={state} presets={presets} />
-      </div>
-
-      {/* Panels: right column on large screens (collapsible on tablets) */}
-      <aside
-        aria-label="Panels"
-        className={cn(
-          "absolute top-20 right-3 bottom-3 z-10 hidden w-[300px] flex-col gap-3 overflow-y-auto overscroll-contain pb-1 min-[1600px]:w-[340px] lg:flex",
-          panelsOpen && "md:flex",
-        )}
-      >
-        <ColorPanel studio={studio} state={state} />
-        <LayersPanel studio={studio} state={state} />
-      </aside>
-      <button
-        type="button"
-        onClick={() => setPanelsOpen((v) => !v)}
-        aria-expanded={panelsOpen}
-        aria-label={panelsOpen ? "Hide panels" : "Show panels"}
-        className="absolute right-3 bottom-3 z-20 hidden size-12 items-center justify-center rounded-full bg-midnight text-paper md:flex lg:hidden"
-      >
-        {panelsOpen ? <X size={20} /> : <SlidersHorizontal size={20} />}
-      </button>
-
-      <Notices state={state} project={project} />
-      <PerfHud studio={studio} />
-
-      {/* Phone: brush strip + bottom dock + sheets */}
-      <div className="absolute inset-x-2 bottom-[max(0.5rem,env(safe-area-inset-bottom))] z-20 flex flex-col gap-2 md:hidden">
-        {brushy && !state.readOnly && (
-          <div
-            data-testid="brush-strip"
-            className="flex items-center gap-2 rounded-full bg-paper p-1.5 pr-2"
-          >
-            <BrushMenu studio={studio} state={state} presets={presets} />
-            <SizeSlider studio={studio} state={state} compact />
-            <button
-              type="button"
-              aria-label="Brush settings"
-              onClick={() => setSheet("brush")}
-              className="flex size-9 shrink-0 items-center justify-center rounded-full hover:bg-daylight"
-            >
-              <SlidersHorizontal size={16} />
-            </button>
+        {/* Save state for tests and tooling only; problems are shown by the notices. */}
+        <span hidden data-testid="save-status" data-state={state.save} />
+        <TopBar
+          studio={studio}
+          state={state}
+          project={project}
+          backHref={room?.backHref}
+          showRole={!room}
+        />
+        {room?.bar && (
+          <div className="pointer-events-none absolute inset-x-3 top-[74px] z-20 flex justify-center">
+            {room.bar}
           </div>
         )}
+        {room?.children}
+
+        {/* Tool rail: tablet and desktop */}
         <nav
           aria-label="Tools"
-          className="flex items-center justify-between gap-0.5 rounded-full bg-paper p-1.5"
+          className="absolute top-1/2 left-3 z-10 hidden -translate-y-1/2 flex-col items-center gap-1 rounded-full bg-paper p-1.5 md:flex [@media(max-height:560px)]:top-[76px] [@media(max-height:560px)]:translate-y-0 [@media(max-height:560px)]:gap-0"
         >
           {TOOLS.map((t) => (
-            <ToolButton key={t.id} studio={studio} state={state} tool={t} compact />
+            <ToolButton key={t.id} studio={studio} state={state} tool={t} />
           ))}
-          <div className="h-6 w-px shrink-0 bg-midnight/10" aria-hidden />
-          <ColorPair state={state} studio={studio} size="sm" onOpen={() => setSheet("color")} />
-          <DockButton
-            label="Layers"
-            onClick={() => setSheet("layers")}
-            icon={<Layers size={18} />}
-          />
+          <div className="my-1 h-px w-6 bg-midnight/10" aria-hidden />
+          <Popover.Root>
+            <Popover.Anchor asChild>
+              <div className="p-0.5">
+                <ColorPair
+                  state={state}
+                  studio={studio}
+                  onOpen={() => document.getElementById("color-popover-trigger")?.click()}
+                />
+              </div>
+            </Popover.Anchor>
+            <Popover.Trigger id="color-popover-trigger" className="sr-only" tabIndex={-1}>
+              Pick a colour
+            </Popover.Trigger>
+            <Popover.Portal>
+              <Popover.Content
+                side="right"
+                align="center"
+                sideOffset={12}
+                collisionPadding={12}
+                aria-label="Colour picker"
+                className="z-40 w-[288px] origin-(--radix-popover-content-transform-origin) rounded-[28px] bg-paper p-4 outline-none data-[state=closed]:animate-[pop-out_90ms_ease-in_both] data-[state=open]:animate-[pop-in_150ms_cubic-bezier(.2,.9,.3,1.15)]"
+              >
+                <ColorPanel studio={studio} state={state} bare />
+              </Popover.Content>
+            </Popover.Portal>
+          </Popover.Root>
         </nav>
-      </div>
-      {sheet && (
-        <div
-          className="absolute inset-0 z-30 md:hidden"
-          role="dialog"
-          aria-modal="true"
-          aria-label={sheetTitle(sheet)}
+
+        {/* Options for the current tool: tablet and desktop */}
+        <div className="pointer-events-none absolute inset-x-[84px] bottom-3 z-10 hidden justify-center min-[1600px]:right-[372px] md:flex lg:right-[332px]">
+          <ToolOptions studio={studio} state={state} presets={presets} />
+        </div>
+
+        {/* Panels: right column on large screens (collapsible on tablets) */}
+        <aside
+          aria-label="Panels"
+          className={cn(
+            "absolute top-20 right-3 bottom-3 z-10 hidden w-[300px] flex-col gap-3 overflow-y-auto overscroll-contain pb-1 min-[1600px]:w-[340px] lg:flex",
+            panelsOpen && "md:flex",
+          )}
         >
-          <button
-            type="button"
-            aria-label="Close"
-            className="absolute inset-0 bg-midnight/30"
-            onClick={() => setSheet(null)}
-          />
-          <div className="absolute inset-x-0 bottom-0 max-h-[80dvh] overflow-y-auto rounded-t-[32px] bg-daylight p-2 pb-[max(0.5rem,env(safe-area-inset-bottom))]">
-            <div className="flex justify-end p-1">
+          <ColorPanel studio={studio} state={state} />
+          <LayersPanel studio={studio} state={state} />
+        </aside>
+        <button
+          type="button"
+          onClick={() => setPanelsOpen((v) => !v)}
+          aria-expanded={panelsOpen}
+          aria-label={panelsOpen ? "Hide panels" : "Show panels"}
+          className="absolute right-3 bottom-3 z-20 hidden size-12 items-center justify-center rounded-full bg-midnight text-paper md:flex lg:hidden"
+        >
+          {panelsOpen ? <X size={20} /> : <SlidersHorizontal size={20} />}
+        </button>
+
+        <Notices state={state} project={project} />
+        <PerfHud studio={studio} />
+
+        {/* Phone: brush strip + bottom dock + sheets */}
+        <div className="absolute inset-x-2 bottom-[max(0.5rem,env(safe-area-inset-bottom))] z-20 flex flex-col gap-2 md:hidden">
+          {brushy && !state.readOnly && (
+            <div
+              data-testid="brush-strip"
+              className="flex items-center gap-2 rounded-full bg-paper p-1.5 pr-2"
+            >
+              <BrushMenu studio={studio} state={state} presets={presets} />
+              <SizeSlider studio={studio} state={state} compact />
               <button
                 type="button"
-                aria-label="Close"
-                onClick={() => setSheet(null)}
-                className="flex size-10 items-center justify-center rounded-full bg-paper"
+                aria-label="Brush settings"
+                onClick={() => setSheet("brush")}
+                className="flex size-9 shrink-0 items-center justify-center rounded-full hover:bg-daylight"
               >
-                <X size={18} />
+                <SlidersHorizontal size={16} />
               </button>
             </div>
-            {sheet === "brush" && (
-              <PanelSlab title="Brush">
-                <div className="space-y-4">
-                  <BrushMenu studio={studio} state={state} presets={presets} />
-                  <SizeSlider studio={studio} state={state} />
-                  <OpacitySlider studio={studio} state={state} />
-                </div>
-              </PanelSlab>
-            )}
-            {sheet === "color" && <ColorPanel studio={studio} state={state} />}
-            {sheet === "layers" && <LayersPanel studio={studio} state={state} />}
-          </div>
+          )}
+          <nav
+            aria-label="Tools"
+            className="flex items-center justify-between gap-0.5 rounded-full bg-paper p-1.5"
+          >
+            {TOOLS.map((t) => (
+              <ToolButton key={t.id} studio={studio} state={state} tool={t} compact />
+            ))}
+            <div className="h-6 w-px shrink-0 bg-midnight/10" aria-hidden />
+            <ColorPair state={state} studio={studio} size="sm" onOpen={() => setSheet("color")} />
+            <DockButton
+              label="Layers"
+              onClick={() => setSheet("layers")}
+              icon={<Layers size={18} />}
+            />
+          </nav>
         </div>
-      )}
+        {sheet && (
+          <div
+            className="absolute inset-0 z-30 md:hidden"
+            role="dialog"
+            aria-modal="true"
+            aria-label={sheetTitle(sheet)}
+          >
+            <button
+              type="button"
+              aria-label="Close"
+              className="absolute inset-0 bg-midnight/30"
+              onClick={() => setSheet(null)}
+            />
+            <div className="absolute inset-x-0 bottom-0 max-h-[80dvh] overflow-y-auto rounded-t-[32px] bg-daylight p-2 pb-[max(0.5rem,env(safe-area-inset-bottom))]">
+              <div className="flex justify-end p-1">
+                <button
+                  type="button"
+                  aria-label="Close"
+                  onClick={() => setSheet(null)}
+                  className="flex size-10 items-center justify-center rounded-full bg-paper"
+                >
+                  <X size={18} />
+                </button>
+              </div>
+              {sheet === "brush" && (
+                <PanelSlab title="Brush">
+                  <div className="space-y-4">
+                    <BrushMenu studio={studio} state={state} presets={presets} />
+                    <SizeSlider studio={studio} state={state} />
+                    <OpacitySlider studio={studio} state={state} />
+                  </div>
+                </PanelSlab>
+              )}
+              {sheet === "color" && <ColorPanel studio={studio} state={state} />}
+              {sheet === "layers" && <LayersPanel studio={studio} state={state} />}
+            </div>
+          </div>
+        )}
 
-      {state.status === "loading" && (
-        <div className="absolute inset-0 z-40 flex items-center justify-center bg-[#e9e9f1]">
-          <p className="flex items-center gap-3 rounded-full bg-paper px-5 py-3 text-sm font-semibold">
-            <Loader2 size={18} className="animate-spin" aria-hidden /> Opening your canvas…
-          </p>
-        </div>
-      )}
-      {(state.status === "unsupported" || state.status === "error") && (
-        <div className="absolute inset-0 z-40 flex items-center justify-center bg-[#e9e9f1] p-4">
-          <div role="alert" className="max-w-md rounded-[32px] bg-paper p-8 text-center">
-            <AlertTriangle size={28} className="mx-auto text-tangerine" aria-hidden />
-            <h2 className="mt-4 text-2xl font-bold">
-              {state.status === "unsupported"
-                ? "This browser can't draw here"
-                : "Something went wrong opening this canvas"}
-            </h2>
-            <p className="mt-2 text-[15px] text-dim">
-              {state.status === "unsupported"
-                ? "DrawTogether needs WebGL 2. Try an up-to-date Chrome, Edge, Firefox or Safari, or turn on hardware acceleration."
-                : "Your artwork on this device hasn't been changed. Reload the page to try again."}
+        {state.status === "loading" && (
+          <div className="absolute inset-0 z-40 flex items-center justify-center bg-[#e9e9f1]">
+            <p className="flex items-center gap-3 rounded-full bg-paper px-5 py-3 text-sm font-semibold">
+              <Loader2 size={18} className="animate-spin" aria-hidden /> Opening your canvas…
             </p>
-            <Link
-              href="/canvas"
-              className="mt-6 inline-flex h-11 items-center rounded-full bg-midnight px-5 text-sm font-semibold text-paper"
-            >
-              Back to your canvases
-            </Link>
           </div>
-        </div>
-      )}
-    </div>
+        )}
+        {(state.status === "unsupported" || state.status === "error") && (
+          <div className="absolute inset-0 z-40 flex items-center justify-center bg-[#e9e9f1] p-4">
+            <div role="alert" className="max-w-md rounded-[32px] bg-paper p-8 text-center">
+              <AlertTriangle size={28} className="mx-auto text-tangerine" aria-hidden />
+              <h2 className="mt-4 text-2xl font-bold">
+                {state.status === "unsupported"
+                  ? "This browser can't draw here"
+                  : "Something went wrong opening this canvas"}
+              </h2>
+              <p className="mt-2 text-[15px] text-dim">
+                {state.status === "unsupported"
+                  ? "DrawTogether needs WebGL 2. Try an up-to-date Chrome, Edge, Firefox or Safari, or turn on hardware acceleration."
+                  : "Your artwork on this device hasn't been changed. Reload the page to try again."}
+              </p>
+              <Link
+                href="/canvas"
+                className="mt-6 inline-flex h-11 items-center rounded-full bg-midnight px-5 text-sm font-semibold text-paper"
+              >
+                Back to your canvases
+              </Link>
+            </div>
+          </div>
+        )}
+      </div>
+    </HintProvider>
   );
 }
 
@@ -490,6 +502,31 @@ function TopBar({
   showRole?: boolean;
 }) {
   const [exportOpen, setExportOpen] = useState(false);
+  const [keysOpen, setKeysOpen] = useState(false);
+  const ready = state.status === "ready";
+  // Page-level shortcuts (the studio handles the drawing ones).
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const t = e.target;
+      if (
+        t instanceof HTMLElement &&
+        (t.isContentEditable ||
+          ["INPUT", "TEXTAREA", "SELECT"].includes(t.tagName) ||
+          t.closest('[role="dialog"]'))
+      )
+        return;
+      const id = matchShortcut(comboFromEvent(e), shortcutStore.get());
+      if (id === "export" && ready) {
+        e.preventDefault();
+        setExportOpen(true);
+      } else if (id === "shortcuts") {
+        e.preventDefault();
+        setKeysOpen(true);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [ready]);
   return (
     <header className="pointer-events-none absolute inset-x-3 top-3 z-20 flex items-start justify-between gap-2">
       <div className="flex min-w-0 flex-1 items-center gap-2">
@@ -523,13 +560,15 @@ function TopBar({
 
       <div className="pointer-events-auto flex shrink-0 items-center gap-0.5 rounded-full bg-paper p-1.5">
         <BarButton
-          label="Undo (⌘Z)"
+          label="Undo"
+          shortcut="undo"
           onClick={() => studio.undo()}
           disabled={!state.canUndo}
           icon={<Undo2 size={18} />}
         />
         <BarButton
-          label="Redo (⇧⌘Z)"
+          label="Redo"
+          shortcut="redo"
           onClick={() => studio.redo()}
           disabled={!state.canRedo}
           icon={<Redo2 size={18} />}
@@ -537,7 +576,8 @@ function TopBar({
         <div className="mx-0.5 h-6 w-px bg-midnight/10" aria-hidden />
         <ZoomMenu studio={studio} state={state} />
         <BarButton
-          label="Fit to screen (⌘0)"
+          label="Fit to screen"
+          shortcut="fit"
           onClick={() => studio.fit()}
           icon={<Maximize size={18} />}
           className="max-[400px]:hidden"
@@ -545,11 +585,21 @@ function TopBar({
         <div className="mx-0.5 h-6 w-px bg-midnight/10" aria-hidden />
         <BarButton
           label="Export image"
+          shortcut="export"
           onClick={() => setExportOpen(true)}
           disabled={state.status !== "ready"}
           icon={<Download size={18} />}
         />
+        <BarButton
+          label="Keyboard shortcuts"
+          shortcut="shortcuts"
+          testId="shortcuts-button"
+          onClick={() => setKeysOpen(true)}
+          icon={<Keyboard size={18} />}
+          className="max-md:hidden"
+        />
       </div>
+      {keysOpen && <ShortcutsDialog open={keysOpen} onOpenChange={setKeysOpen} />}
       {exportOpen && (
         <ExportDialog
           open={exportOpen}
@@ -569,7 +619,7 @@ function ZoomMenu({ studio, state }: { studio: Studio; state: StudioState }) {
   return (
     <DropdownMenu.Root>
       <DropdownMenu.Trigger
-        title="Zoom"
+        aria-label="Zoom"
         data-testid="zoom-level"
         className="h-10 min-w-14 rounded-full px-2.5 text-[13px] font-semibold tabular-nums hover:bg-daylight"
       >
@@ -624,27 +674,35 @@ function BarButton({
   icon,
   disabled,
   className,
+  shortcut,
+  testId,
 }: {
   label: string;
   onClick: () => void;
   icon: React.ReactNode;
   disabled?: boolean;
   className?: string;
+  /** Shows the action's keys in the hint and the accessible name. */
+  shortcut?: ShortcutId;
+  testId?: string;
 }) {
+  const combo = useShortcut(shortcut);
   return (
-    <button
-      type="button"
-      aria-label={label}
-      title={label}
-      onClick={onClick}
-      disabled={disabled}
-      className={cn(
-        "flex size-10 items-center justify-center rounded-full hover:bg-daylight disabled:opacity-30",
-        className,
-      )}
-    >
-      {icon}
-    </button>
+    <Hint label={label} shortcut={shortcut}>
+      <button
+        type="button"
+        aria-label={combo ? `${label} (${comboText(combo)})` : label}
+        onClick={onClick}
+        disabled={disabled}
+        data-testid={testId}
+        className={cn(
+          "flex size-10 items-center justify-center rounded-full transition-[background-color,transform] hover:bg-daylight active:scale-90 disabled:opacity-30",
+          className,
+        )}
+      >
+        {icon}
+      </button>
+    </Hint>
   );
 }
 
@@ -664,22 +722,24 @@ function ToolButton({
   const active = state.tool === tool.id;
   const Icon = tool.icon;
   const disabled = state.readOnly && tool.id !== "hand";
+  const combo = useShortcut(tool.id);
   return (
-    <button
-      type="button"
-      aria-label={`${tool.label} (${tool.key})`}
-      title={`${tool.label} (${tool.key})`}
-      aria-pressed={active}
-      disabled={disabled}
-      onClick={() => studio.setTool(tool.id)}
-      className={cn(
-        "flex shrink-0 items-center justify-center rounded-full transition-colors disabled:opacity-30",
-        compact ? "size-10 max-[359px]:size-9" : "size-11 [@media(max-height:560px)]:size-9",
-        active ? "bg-midnight text-sunshine" : "hover:bg-daylight",
-      )}
-    >
-      <Icon size={20} />
-    </button>
+    <Hint label={tool.label} shortcut={tool.id} side={compact ? "top" : "right"}>
+      <button
+        type="button"
+        aria-label={combo ? `${tool.label} (${comboText(combo)})` : tool.label}
+        aria-pressed={active}
+        disabled={disabled}
+        onClick={() => studio.setTool(tool.id)}
+        className={cn(
+          "flex shrink-0 items-center justify-center rounded-full transition-colors disabled:opacity-30",
+          compact ? "size-10 max-[359px]:size-9" : "size-11 [@media(max-height:560px)]:size-9",
+          active ? "bg-midnight text-sunshine" : "hover:bg-daylight",
+        )}
+      >
+        <Icon size={20} />
+      </button>
+    </Hint>
   );
 }
 

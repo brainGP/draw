@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { Copy, ExternalLink, MoreHorizontal, Pencil, RotateCcw, Trash2, Users } from "lucide-react";
-import { DropdownMenu } from "radix-ui";
+import { ContextMenu, DropdownMenu } from "radix-ui";
 import { UserAvatar } from "@/components/ui/avatar";
 import { formatDate, formatDimensions, timeAgo } from "@/lib/format";
 import type { ProjectDTO } from "@/lib/projects/schemas";
@@ -102,6 +102,73 @@ export function ProjectPreview({
 
 /* --------------------------------------------------------------------- menu */
 
+type MenuEntry =
+  | {
+      key: string;
+      label: string;
+      icon: typeof Pencil;
+      href?: string;
+      danger?: boolean;
+      onSelect?: () => void;
+    }
+  | { key: string; separator: true };
+
+/** The actions for a canvas, shared by its ⋯ menu and its right-click menu. */
+function menuEntries(
+  project: ProjectDTO,
+  onAction: (a: ProjectAction, p: ProjectDTO) => void,
+): MenuEntry[] {
+  if (project.deletedAt)
+    return [
+      {
+        key: "restore",
+        label: "Restore",
+        icon: RotateCcw,
+        onSelect: () => onAction("restore", project),
+      },
+      {
+        key: "purge",
+        label: "Delete forever",
+        icon: Trash2,
+        danger: true,
+        onSelect: () => onAction("purge", project),
+      },
+    ];
+  const out: MenuEntry[] = [
+    { key: "open", label: "Open", icon: ExternalLink, href: `/canvas/${project.id}` },
+  ];
+  if (project.role !== "viewer")
+    out.push({
+      key: "rename",
+      label: "Rename",
+      icon: Pencil,
+      onSelect: () => onAction("rename", project),
+    });
+  out.push({
+    key: "duplicate",
+    label: "Duplicate",
+    icon: Copy,
+    onSelect: () => onAction("duplicate", project),
+  });
+  if (project.role === "owner")
+    out.push(
+      { key: "sep", separator: true },
+      {
+        key: "delete",
+        label: "Delete",
+        icon: Trash2,
+        danger: true,
+        onSelect: () => onAction("delete", project),
+      },
+    );
+  return out;
+}
+
+const menuItemClass =
+  "flex h-11 cursor-default items-center gap-3 rounded-full px-4 text-sm font-semibold outline-none data-highlighted:bg-paper/15";
+const menuPanelClass =
+  "z-50 min-w-52 rounded-[24px] bg-midnight p-2 text-paper data-[state=closed]:animate-[pop-out_90ms_ease-in_both] data-[state=open]:animate-[pop-in_150ms_cubic-bezier(.2,.9,.3,1.15)]";
+
 export function ProjectMenu({
   project,
   onAction,
@@ -111,10 +178,6 @@ export function ProjectMenu({
   onAction: (a: ProjectAction, p: ProjectDTO) => void;
   triggerClassName?: string;
 }) {
-  const item =
-    "flex h-11 cursor-default items-center gap-3 rounded-full px-4 text-sm font-semibold outline-none data-highlighted:bg-paper/15";
-  const trashed = Boolean(project.deletedAt);
-  const isOwner = project.role === "owner";
   return (
     <DropdownMenu.Root>
       <DropdownMenu.Trigger
@@ -130,51 +193,79 @@ export function ProjectMenu({
         <DropdownMenu.Content
           align="end"
           sideOffset={6}
-          className="z-50 min-w-52 origin-(--radix-dropdown-menu-content-transform-origin) rounded-[24px] bg-midnight p-2 text-paper data-[state=closed]:animate-[pop-out_90ms_ease-in_both] data-[state=open]:animate-[pop-in_150ms_cubic-bezier(.2,.9,.3,1.15)]"
+          className={cn(menuPanelClass, "origin-(--radix-dropdown-menu-content-transform-origin)")}
         >
-          {trashed ? (
-            <>
-              <DropdownMenu.Item className={item} onSelect={() => onAction("restore", project)}>
-                <RotateCcw size={15} aria-hidden /> Restore
-              </DropdownMenu.Item>
-              <DropdownMenu.Item
-                className={cn(item, "text-tangerine")}
-                onSelect={() => onAction("purge", project)}
-              >
-                <Trash2 size={15} aria-hidden /> Delete forever
-              </DropdownMenu.Item>
-            </>
-          ) : (
-            <>
-              <DropdownMenu.Item asChild className={item}>
-                <Link href={`/canvas/${project.id}`}>
-                  <ExternalLink size={15} aria-hidden /> Open
+          {menuEntries(project, onAction).map((e) =>
+            "separator" in e ? (
+              <DropdownMenu.Separator key={e.key} className="mx-3 my-1 h-px bg-paper/15" />
+            ) : e.href ? (
+              <DropdownMenu.Item key={e.key} asChild className={menuItemClass}>
+                <Link href={e.href}>
+                  <e.icon size={15} aria-hidden /> {e.label}
                 </Link>
               </DropdownMenu.Item>
-              {project.role !== "viewer" && (
-                <DropdownMenu.Item className={item} onSelect={() => onAction("rename", project)}>
-                  <Pencil size={15} aria-hidden /> Rename
-                </DropdownMenu.Item>
-              )}
-              <DropdownMenu.Item className={item} onSelect={() => onAction("duplicate", project)}>
-                <Copy size={15} aria-hidden /> Duplicate
+            ) : (
+              <DropdownMenu.Item
+                key={e.key}
+                className={cn(menuItemClass, e.danger && "text-tangerine")}
+                onSelect={e.onSelect}
+              >
+                <e.icon size={15} aria-hidden /> {e.label}
               </DropdownMenu.Item>
-              {isOwner && (
-                <>
-                  <DropdownMenu.Separator className="mx-3 my-1 h-px bg-paper/15" />
-                  <DropdownMenu.Item
-                    className={cn(item, "text-tangerine")}
-                    onSelect={() => onAction("delete", project)}
-                  >
-                    <Trash2 size={15} aria-hidden /> Delete
-                  </DropdownMenu.Item>
-                </>
-              )}
-            </>
+            ),
           )}
         </DropdownMenu.Content>
       </DropdownMenu.Portal>
     </DropdownMenu.Root>
+  );
+}
+
+/**
+ * Right-click (or long-press on touch) anywhere on a canvas card or row for the same actions
+ * as its ⋯ menu, opened where the pointer is.
+ */
+export function ProjectContextMenu({
+  project,
+  onAction,
+  children,
+}: {
+  project: ProjectDTO;
+  onAction: (a: ProjectAction, p: ProjectDTO) => void;
+  children: React.ReactNode;
+}) {
+  return (
+    <ContextMenu.Root>
+      <ContextMenu.Trigger asChild>{children}</ContextMenu.Trigger>
+      <ContextMenu.Portal>
+        <ContextMenu.Content
+          aria-label={`Actions for ${project.name}`}
+          className={cn(menuPanelClass, "origin-(--radix-context-menu-content-transform-origin)")}
+        >
+          <div className="truncate px-4 pt-1.5 pb-1 text-[12px] font-semibold text-paper/60">
+            {project.name}
+          </div>
+          {menuEntries(project, onAction).map((e) =>
+            "separator" in e ? (
+              <ContextMenu.Separator key={e.key} className="mx-3 my-1 h-px bg-paper/15" />
+            ) : e.href ? (
+              <ContextMenu.Item key={e.key} asChild className={menuItemClass}>
+                <Link href={e.href}>
+                  <e.icon size={15} aria-hidden /> {e.label}
+                </Link>
+              </ContextMenu.Item>
+            ) : (
+              <ContextMenu.Item
+                key={e.key}
+                className={cn(menuItemClass, e.danger && "text-tangerine")}
+                onSelect={e.onSelect}
+              >
+                <e.icon size={15} aria-hidden /> {e.label}
+              </ContextMenu.Item>
+            ),
+          )}
+        </ContextMenu.Content>
+      </ContextMenu.Portal>
+    </ContextMenu.Root>
   );
 }
 
@@ -225,54 +316,59 @@ export function ProjectCard({
     />
   );
   return (
-    <article
-      data-testid="project-card"
-      aria-label={project.name}
-      className="pop-in lift group relative overflow-hidden rounded-[32px] bg-paper p-2 focus-within:ring-[3px] focus-within:ring-midnight"
-      style={order}
-    >
-      {trashed ? (
-        <div className="opacity-60 grayscale-[40%]">{preview}</div>
-      ) : (
-        <Link
-          href={`/canvas/${project.id}`}
-          className="block outline-none"
-          aria-label={`Open ${project.name}`}
-        >
-          {preview}
-        </Link>
-      )}
-      {/* Actions float over the preview: always visible on touch, on hover/focus with a mouse. */}
-      <div className="absolute top-4 right-4 transition-opacity [@media(hover:hover)]:opacity-0 [@media(hover:hover)]:group-focus-within:opacity-100 [@media(hover:hover)]:group-hover:opacity-100 [@media(hover:hover)]:has-[[data-state=open]]:opacity-100">
-        <ProjectMenu
-          project={project}
-          onAction={onAction}
-          triggerClassName="bg-paper text-midnight hover:bg-paper hover:text-midnight"
-        />
-      </div>
-      <div className="px-3 pt-3 pb-2">
-        <h3 className="truncate text-lg font-bold" title={project.name}>
-          {project.name}
-        </h3>
-        <p className="mt-0.5 truncate text-[13px] text-dim">{editedLine(project)}</p>
-        <div className="mt-3 flex items-center gap-1.5">
-          <span className="truncate rounded-full bg-daylight px-2.5 py-0.5 text-[12px] font-semibold tabular-nums">
-            {formatDimensions(project.canvasWidth, project.canvasHeight)}
-          </span>
-          <SharedBadge project={project} />
-          {project.role !== "owner" && (
-            <span className="ml-auto shrink-0" title={`Owner: ${project.owner.name ?? "unknown"}`}>
-              <UserAvatar
-                name={project.owner.name}
-                email={project.owner.name ?? "?"}
-                image={project.owner.image}
-                size={20}
-              />
-            </span>
-          )}
+    <ProjectContextMenu project={project} onAction={onAction}>
+      <article
+        data-testid="project-card"
+        aria-label={project.name}
+        className="pop-in lift group relative overflow-hidden rounded-[32px] bg-paper p-2 focus-within:ring-[3px] focus-within:ring-midnight"
+        style={order}
+      >
+        {trashed ? (
+          <div className="opacity-60 grayscale-[40%]">{preview}</div>
+        ) : (
+          <Link
+            href={`/canvas/${project.id}`}
+            className="block outline-none"
+            aria-label={`Open ${project.name}`}
+          >
+            {preview}
+          </Link>
+        )}
+        {/* Actions float over the preview: always visible on touch, on hover/focus with a mouse. */}
+        <div className="absolute top-4 right-4 transition-opacity [@media(hover:hover)]:opacity-0 [@media(hover:hover)]:group-focus-within:opacity-100 [@media(hover:hover)]:group-hover:opacity-100 [@media(hover:hover)]:has-[[data-state=open]]:opacity-100">
+          <ProjectMenu
+            project={project}
+            onAction={onAction}
+            triggerClassName="bg-paper text-midnight hover:bg-paper hover:text-midnight"
+          />
         </div>
-      </div>
-    </article>
+        <div className="px-3 pt-3 pb-2">
+          <h3 className="truncate text-lg font-bold" title={project.name}>
+            {project.name}
+          </h3>
+          <p className="mt-0.5 truncate text-[13px] text-dim">{editedLine(project)}</p>
+          <div className="mt-3 flex items-center gap-1.5">
+            <span className="truncate rounded-full bg-daylight px-2.5 py-0.5 text-[12px] font-semibold tabular-nums">
+              {formatDimensions(project.canvasWidth, project.canvasHeight)}
+            </span>
+            <SharedBadge project={project} />
+            {project.role !== "owner" && (
+              <span
+                className="ml-auto shrink-0"
+                title={`Owner: ${project.owner.name ?? "unknown"}`}
+              >
+                <UserAvatar
+                  name={project.owner.name}
+                  email={project.owner.name ?? "?"}
+                  image={project.owner.image}
+                  size={20}
+                />
+              </span>
+            )}
+          </div>
+        </div>
+      </article>
+    </ProjectContextMenu>
   );
 }
 
@@ -291,44 +387,46 @@ export function ProjectRow({
   const trashed = Boolean(project.deletedAt);
   const order = { "--i": index } as React.CSSProperties;
   return (
-    <li
-      data-testid="project-row"
-      aria-label={project.name}
-      className="pop-in group flex items-center gap-3 rounded-[24px] px-2 py-2 hover:bg-daylight sm:gap-4 sm:px-3"
-      style={order}
-    >
-      <div className="w-16 shrink-0 sm:w-20">
-        <ProjectPreview project={project} bare />
-      </div>
-      <div className="min-w-0 flex-1">
-        {trashed ? (
-          <span className="block truncate text-sm font-medium">{project.name}</span>
-        ) : (
-          <Link
-            href={`/canvas/${project.id}`}
-            className="block truncate text-sm font-medium hover:text-accent-strong"
-          >
-            {project.name}
-          </Link>
-        )}
-        <p className="truncate text-[12px] text-dim sm:hidden">{editedLine(project)}</p>
-      </div>
-      <span className="hidden w-36 truncate text-[13px] text-dim md:block">
-        {project.role === "owner" ? "You" : (project.owner.name ?? "Someone")}
-      </span>
-      <span
-        className="hidden w-40 truncate text-[13px] text-dim sm:block"
-        title={project.updatedAt}
+    <ProjectContextMenu project={project} onAction={onAction}>
+      <li
+        data-testid="project-row"
+        aria-label={project.name}
+        className="pop-in group flex items-center gap-3 rounded-[24px] px-2 py-2 hover:bg-daylight sm:gap-4 sm:px-3"
+        style={order}
       >
-        {editedLine(project).replace(/^Edited /, "")}
-      </span>
-      <span className="hidden w-28 text-[13px] text-dim lg:block">
-        {formatDate(project.createdAt)}
-      </span>
-      <span className="hidden w-24 text-[13px] text-dim tabular-nums xl:block">
-        {formatDimensions(project.canvasWidth, project.canvasHeight)}
-      </span>
-      <ProjectMenu project={project} onAction={onAction} />
-    </li>
+        <div className="w-16 shrink-0 sm:w-20">
+          <ProjectPreview project={project} bare />
+        </div>
+        <div className="min-w-0 flex-1">
+          {trashed ? (
+            <span className="block truncate text-sm font-medium">{project.name}</span>
+          ) : (
+            <Link
+              href={`/canvas/${project.id}`}
+              className="block truncate text-sm font-medium hover:text-accent-strong"
+            >
+              {project.name}
+            </Link>
+          )}
+          <p className="truncate text-[12px] text-dim sm:hidden">{editedLine(project)}</p>
+        </div>
+        <span className="hidden w-36 truncate text-[13px] text-dim md:block">
+          {project.role === "owner" ? "You" : (project.owner.name ?? "Someone")}
+        </span>
+        <span
+          className="hidden w-40 truncate text-[13px] text-dim sm:block"
+          title={project.updatedAt}
+        >
+          {editedLine(project).replace(/^Edited /, "")}
+        </span>
+        <span className="hidden w-28 text-[13px] text-dim lg:block">
+          {formatDate(project.createdAt)}
+        </span>
+        <span className="hidden w-24 text-[13px] text-dim tabular-nums xl:block">
+          {formatDimensions(project.canvasWidth, project.canvasHeight)}
+        </span>
+        <ProjectMenu project={project} onAction={onAction} />
+      </li>
+    </ProjectContextMenu>
   );
 }

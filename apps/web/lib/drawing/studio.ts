@@ -3,6 +3,7 @@ import type { ProjectDTO } from "@/lib/projects/schemas";
 import type { RoomConnection } from "@/lib/rooms/connection";
 import { CanvasSync } from "./canvas-sync";
 import { LiveSender, RemoteLiveLayer } from "./live-strokes";
+import { comboFromEvent, matchShortcut, shortcutStore, type ShortcutId } from "./shortcuts";
 
 /**
  * Studio: the drawing workspace's controller (client only). It owns the engine objects
@@ -892,6 +893,52 @@ export class Studio {
     };
   }
 
+  /** Runs a shortcut's action; false for ones the page handles (export, shortcut list). */
+  private runShortcut(id: ShortcutId): boolean {
+    switch (id) {
+      case "undo":
+        this.undo();
+        return true;
+      case "redo":
+        this.redo();
+        return true;
+      case "zoomIn":
+        this.zoomBy(1);
+        return true;
+      case "zoomOut":
+        this.zoomBy(-1);
+        return true;
+      case "fit":
+        this.fit();
+        return true;
+      case "actualSize":
+        this.actualSize();
+        return true;
+      case "brush":
+      case "eraser":
+      case "lasso":
+      case "eyedropper":
+      case "hand":
+        this.setTool(id);
+        return true;
+      case "swapColors":
+        this.swapColors();
+        return true;
+      case "sizeDown":
+        this.setSize(this.state.size / 1.15);
+        return true;
+      case "sizeUp":
+        this.setSize(this.state.size * 1.15);
+        return true;
+      case "newLayer":
+        if (this.state.readOnly) return false;
+        this.addLayer();
+        return true;
+      default:
+        return false;
+    }
+  }
+
   private bindKeys() {
     // Shortcuts stay live on sliders, buttons and checkboxes; only text entry blocks them.
     const TEXT = new Set(["text", "search", "email", "number", "url", "password", "tel"]);
@@ -903,44 +950,25 @@ export class Studio {
         (t instanceof HTMLInputElement && TEXT.has(t.type)));
     const keydown = (e: KeyboardEvent) => {
       if (typing(e.target)) return;
-      const mod = e.metaKey || e.ctrlKey;
+      // Dialogs (shortcut editor, export…) keep their keys to themselves. Menus don't block:
+      // a menu that's closing still holds focus for a moment after its item is chosen.
+      if (e.target instanceof Element && e.target.closest('[role="dialog"]')) return;
       const k = e.key.toLowerCase();
-      if (mod && k === "z") {
-        e.preventDefault();
-        if (e.shiftKey) this.redo();
-        else this.undo();
-      } else if (mod && k === "y") {
-        e.preventDefault();
-        this.redo();
-      } else if (mod && (k === "=" || k === "+")) {
-        e.preventDefault();
-        this.zoomBy(1);
-      } else if (mod && k === "-") {
-        e.preventDefault();
-        this.zoomBy(-1);
-      } else if (mod && k === "0") {
-        e.preventDefault();
-        this.fit();
-      } else if (mod && k === "1") {
-        e.preventDefault();
-        this.actualSize();
-      } else if (mod || e.altKey) {
-        return;
-      } else if (k === " ") {
+      // Fixed keys: hold Space to pan, Escape cancels.
+      if (k === " " && !e.metaKey && !e.ctrlKey && !e.altKey) {
         if (!e.repeat) this.set({ spacePan: true });
         e.preventDefault();
-      } else if (k === "b") this.setTool("brush");
-      else if (k === "e") this.setTool("eraser");
-      else if (k === "i") this.setTool("eyedropper");
-      else if (k === "l") this.setTool("lasso");
-      else if (k === "h") this.setTool("hand");
-      else if (k === "x") this.swapColors();
-      else if (k === "[") this.setSize(this.state.size / 1.15);
-      else if (k === "]") this.setSize(this.state.size * 1.15);
-      else if (k === "escape") {
+        return;
+      }
+      if (k === "escape") {
         this.router?.cancel("escape");
         this.cancelLasso();
+        return;
       }
+      // Everything else comes from this device's (customisable) shortcuts.
+      const id = matchShortcut(comboFromEvent(e), shortcutStore.get());
+      if (!id || !this.runShortcut(id)) return;
+      e.preventDefault();
     };
     const keyup = (e: KeyboardEvent) => {
       if (e.key === " ") this.set({ spacePan: false });

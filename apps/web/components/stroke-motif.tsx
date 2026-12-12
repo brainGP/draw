@@ -109,6 +109,10 @@ const MOTIFS: Record<MotifVariant, { strokes: Stroke[]; dots: Dot[] }> = {
   },
 };
 
+/** When the ridden stroke starts painting, and how long it takes (seconds). */
+const BRUSH_BEGIN = 0.15;
+const BRUSH_DUR = 1.1;
+
 export function StrokeMotif({
   className,
   animate = true,
@@ -123,27 +127,54 @@ export function StrokeMotif({
   const { strokes, dots } = MOTIFS[variant];
   return (
     <svg viewBox="0 0 760 460" className={cn("h-auto", className)} aria-hidden="true">
-      {strokes.map((s, i) => (
-        <path
-          key={i}
-          d={s.d}
-          pathLength={1}
-          fill="none"
-          stroke={s.color}
-          strokeWidth={s.w}
-          strokeLinecap="round"
-          strokeLinejoin="round"
-          // One dash the length of the path and a longer gap, so no second dash ever shows.
-          strokeDasharray={animate ? "1 2" : undefined}
-          style={
-            animate
-              ? { animation: `draw-in 1.1s ${0.15 + i * 0.18}s cubic-bezier(.6,0,.2,1) both` }
-              : undefined
-          }
-        />
-      ))}
+      {strokes.map((s, i) => {
+        // The stroke the paintbrush rides is drawn by SMIL, on the same clock as the brush's
+        // animateMotion, so paint and brush move exactly together. (A CSS animation runs on
+        // the page's clock, which starts at a different moment and drifts from SMIL's.)
+        const ridden = animate && brush && i === 0;
+        return (
+          <path
+            key={i}
+            d={s.d}
+            pathLength={1}
+            fill="none"
+            stroke={s.color}
+            strokeWidth={s.w}
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            // One dash the length of the path and a longer gap, so no second dash ever shows.
+            strokeDasharray={animate ? "1 2" : undefined}
+            strokeDashoffset={ridden ? 1 : undefined}
+            // Reduced motion: a stylesheet value beats SMIL's animated attribute: fully drawn.
+            className={ridden ? "motion-reduce:[stroke-dashoffset:0]" : undefined}
+            style={
+              animate && !ridden
+                ? { animation: `draw-in 1.1s ${0.15 + i * 0.18}s cubic-bezier(.6,0,.2,1) both` }
+                : undefined
+            }
+          >
+            {ridden && (
+              <animate
+                attributeName="stroke-dashoffset"
+                values="1;0"
+                keyTimes="0;1"
+                calcMode="spline"
+                keySplines=".6 0 .2 1"
+                begin={`${BRUSH_BEGIN}s`}
+                dur={`${BRUSH_DUR}s`}
+                fill="freeze"
+              />
+            )}
+          </path>
+        );
+      })}
       {animate && brush && (
-        <PaintBrush path={strokes[0].d} paint={strokes[0].color} begin={0.15} dur={1.1} />
+        <PaintBrush
+          path={strokes[0].d}
+          paint={strokes[0].color}
+          begin={BRUSH_BEGIN}
+          dur={BRUSH_DUR}
+        />
       )}
       {dots.map((d, i) => (
         <circle key={i} cx={d.cx} cy={d.cy} r={d.r} fill={d.color} />
