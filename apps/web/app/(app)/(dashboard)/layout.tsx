@@ -12,7 +12,7 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
       <aside className="sticky top-0 hidden h-dvh w-72 shrink-0 p-3 lg:flex">
         <div className="flex min-w-0 flex-1 flex-col overflow-hidden rounded-[32px] bg-paper">
           <div className="flex h-20 items-center px-6">
-            <Brand href="/lobby" />
+            <Brand href="/canvas" />
           </div>
           <Suspense fallback={<div className="flex-1" />}>
             <SidebarNav />
@@ -32,7 +32,7 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
             <Suspense fallback={<div className="size-10" />}>
               <MobileNav />
             </Suspense>
-            <Brand href="/lobby" />
+            <Brand href="/canvas" />
           </div>
           <Suspense fallback={<div className="size-8 rounded-full bg-elev" aria-hidden />}>
             <HeaderUser />
@@ -51,13 +51,5 @@ async function HeaderUser() {
 
 async function SidebarUser() {
   const user = await requireUser();
-  return (
-    <div className="flex items-center gap-3">
-      <UserMenu name={user.name} email={user.email} image={user.image} />
-      <div className="min-w-0 text-[13px]">
-        <p className="truncate font-semibold">{user.name ?? "Unnamed artist"}</p>
-        <p className="truncate text-dim">{user.email}</p>
-      </div>
-    </div>
-  );
+  return <UserMenu name={user.name} email={user.email} image={user.image} variant="row" />;
 }

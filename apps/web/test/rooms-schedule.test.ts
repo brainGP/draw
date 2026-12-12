@@ -1,5 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { formatRoomCode, generateRoomCode, normalizeRoomCode } from "@/lib/rooms/codes";
+import {
+  codeInputComplete,
+  formatCodeInput,
+  formatRoomCode,
+  generateRoomCode,
+  normalizeRoomCode,
+} from "@/lib/rooms/codes";
 import { CODE_ALPHABET, ROUND_GRACE_MS } from "@/lib/rooms/constants";
 import {
   advance,
@@ -85,5 +91,23 @@ describe("relay schedule", () => {
     expect(mayDrawOnRelayCanvas(room, "b", "A", started)).toBe(false);
     expect(mayDrawOnRelayCanvas({ ...room, status: "paused" }, "c", "A", started)).toBe(false);
     expect(mayDrawOnRelayCanvas(room, "c", "nope", started)).toBe(false);
+  });
+});
+
+describe("the code box while typing", () => {
+  it("upper-cases, keeps letters and digits, adds the dash after 4, stops at 8", () => {
+    expect(formatCodeInput("k7m")).toBe("K7M");
+    expect(formatCodeInput("k7mq")).toBe("K7MQ");
+    expect(formatCodeInput("k7mq2")).toBe("K7MQ-2");
+    expect(formatCodeInput("K7MQ-2XDP")).toBe("K7MQ-2XDP");
+    expect(formatCodeInput("k7 mq_2x.dp")).toBe("K7MQ-2XDP");
+    expect(formatCodeInput("K7MQ2XDPZZZ")).toBe("K7MQ-2XDP");
+    expect(formatCodeInput("K7MQ-")).toBe("K7MQ"); // backspacing over the dash
+    expect(formatCodeInput("https://draw.example/room/K7MQ2XDP")).toBe("K7MQ-2XDP");
+  });
+  it("turns Join on only at 8 characters", () => {
+    expect(codeInputComplete("K7MQ-2XD")).toBe(false);
+    expect(codeInputComplete("K7MQ-2XDP")).toBe(true);
+    expect(codeInputComplete("")).toBe(false);
   });
 });

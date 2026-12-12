@@ -67,7 +67,7 @@ export function JoinRoomScreen({ preview }: { preview: RoomPreviewDTO }) {
             </p>
           )}
           <Link
-            href="/lobby"
+            href="/canvas"
             className="mt-6 inline-flex items-center gap-1.5 text-[14px] font-semibold text-dim hover:text-fg"
           >
             <ArrowLeft size={16} aria-hidden /> Back to your canvases

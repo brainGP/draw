@@ -10,7 +10,7 @@ export default function CanvasNotFound() {
       <p className="mt-4 max-w-md text-lg text-dim">
         It may have been deleted, or it hasn&apos;t been shared with you.
       </p>
-      <Link href="/lobby" className={buttonClasses({ className: "mt-6" })}>
+      <Link href="/canvas" className={buttonClasses({ className: "mt-6" })}>
         Back to lobby
       </Link>
     </main>

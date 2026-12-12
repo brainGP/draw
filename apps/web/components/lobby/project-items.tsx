@@ -209,11 +209,15 @@ function SharedBadge({ project }: { project: ProjectDTO }) {
 export function ProjectCard({
   project,
   onAction,
+  index = 0,
 }: {
   project: ProjectDTO;
   onAction: (a: ProjectAction, p: ProjectDTO) => void;
+  /** Position in the list: cards pop in one after another. */
+  index?: number;
 }) {
   const trashed = Boolean(project.deletedAt);
+  const order = { "--i": index } as React.CSSProperties;
   const preview = (
     <ProjectPreview
       project={project}
@@ -224,7 +228,8 @@ export function ProjectCard({
     <article
       data-testid="project-card"
       aria-label={project.name}
-      className="lift group relative overflow-hidden rounded-[32px] bg-paper p-2 focus-within:ring-[3px] focus-within:ring-midnight"
+      className="pop-in lift group relative overflow-hidden rounded-[32px] bg-paper p-2 focus-within:ring-[3px] focus-within:ring-midnight"
+      style={order}
     >
       {trashed ? (
         <div className="opacity-60 grayscale-[40%]">{preview}</div>
@@ -276,16 +281,21 @@ export function ProjectCard({
 export function ProjectRow({
   project,
   onAction,
+  index = 0,
 }: {
   project: ProjectDTO;
   onAction: (a: ProjectAction, p: ProjectDTO) => void;
+  /** Position in the list: cards pop in one after another. */
+  index?: number;
 }) {
   const trashed = Boolean(project.deletedAt);
+  const order = { "--i": index } as React.CSSProperties;
   return (
     <li
       data-testid="project-row"
       aria-label={project.name}
-      className="group flex items-center gap-3 rounded-[24px] px-2 py-2 hover:bg-daylight sm:gap-4 sm:px-3"
+      className="pop-in group flex items-center gap-3 rounded-[24px] px-2 py-2 hover:bg-daylight sm:gap-4 sm:px-3"
+      style={order}
     >
       <div className="w-16 shrink-0 sm:w-20">
         <ProjectPreview project={project} bare />

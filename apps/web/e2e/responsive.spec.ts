@@ -32,7 +32,7 @@ for (const vp of VIEWPORTS) {
         });
       }
       await signIn(page, ada);
-      await page.goto("/lobby");
+      await page.goto("/canvas");
       await expect(page.getByTestId("project-card").first()).toBeVisible();
 
       const noHorizontalOverflow = () =>
@@ -53,7 +53,7 @@ for (const vp of VIEWPORTS) {
         await expect(nav.getByRole("link", { name: "Shared with me" })).toBeVisible();
         await nav.getByRole("link", { name: "Recently deleted" }).click();
         await expect(page.getByRole("heading", { name: "Recently deleted" })).toBeVisible();
-        await page.goto("/lobby");
+        await page.goto("/canvas");
         await expect(page.getByTestId("project-card").first()).toBeVisible();
       }
 
@@ -61,7 +61,16 @@ for (const vp of VIEWPORTS) {
       const fab = page.getByRole("button", { name: "New canvas", exact: true }).last();
       if (vp.width < 640) await expect(fab).toBeVisible();
 
-      // Cards never overflow their column and show at least 2 per row.
+      // Cards never overflow their column and show at least 2 per row. Measured once the
+      // cards' pop-in animation has settled (it moves them for a moment).
+      await page.evaluate(() =>
+        Promise.all(
+          document
+            .getAnimations()
+            .filter((a) => a.effect?.getTiming().iterations !== Infinity)
+            .map((a) => a.finished.catch(() => {})),
+        ),
+      );
       const boxes = await page
         .getByTestId("project-card")
         .evaluateAll((els) => els.slice(0, 3).map((e) => e.getBoundingClientRect().toJSON()));
@@ -80,7 +89,7 @@ for (const vp of VIEWPORTS) {
       });
 
       // The New canvas dialog fits within the viewport (bottom sheet on mobile).
-      await page.goto("/lobby?new=1");
+      await page.goto("/canvas?new=1");
       const dialog = page.getByRole("dialog", { name: "New canvas" });
       await expect(dialog).toBeVisible();
       const d = await dialog.evaluate((el) => el.getBoundingClientRect().toJSON());

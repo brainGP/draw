@@ -79,18 +79,30 @@ export default function LandingPage() {
         <main className="flex-1">
           <section className="px-3 sm:px-6">
             <div className="relative mx-auto max-w-[1440px] overflow-hidden rounded-[32px] bg-sky px-6 pt-14 pb-16 sm:px-14 sm:pt-20 sm:pb-24 lg:px-20">
-              <StrokeMotif className="pointer-events-none absolute -right-24 -bottom-10 w-[min(70vw,760px)] opacity-95 max-sm:-right-32 max-sm:opacity-60" />
-              <p className="relative inline-flex rounded-full bg-paper px-4 py-1.5 text-sm font-semibold">
+              <StrokeMotif
+                brush
+                className="pointer-events-none absolute -right-24 -bottom-10 w-[min(70vw,760px)] opacity-95 max-sm:-right-32 max-sm:opacity-60"
+              />
+              <p className="rise relative inline-flex rounded-full bg-paper px-4 py-1.5 text-sm font-semibold">
                 Your drawing studio in the browser
               </p>
-              <h1 className="relative mt-6 max-w-[14ch] text-[clamp(2.75rem,8vw,7.5rem)] leading-[0.95] font-extrabold tracking-[-0.03em] text-white">
+              <h1
+                className="rise relative mt-6 max-w-[14ch] text-[clamp(2.75rem,8vw,7.5rem)] leading-[0.95] font-extrabold tracking-[-0.03em] text-white"
+                style={{ "--d": "120ms" } as React.CSSProperties}
+              >
                 Draw big. Play loud.
               </h1>
-              <p className="relative mt-6 max-w-xl text-lg font-medium sm:text-xl">
+              <p
+                className="rise relative mt-6 max-w-xl text-lg font-medium sm:text-xl"
+                style={{ "--d": "240ms" } as React.CSSProperties}
+              >
                 Pressure-sensitive brushes, layers and up to 100 canvases of your own, and live
                 drawing with friends. On desktop, tablet or phone.
               </p>
-              <div className="relative mt-10 flex flex-wrap gap-3">
+              <div
+                className="rise relative mt-10 flex flex-wrap gap-3"
+                style={{ "--d": "360ms" } as React.CSSProperties}
+              >
                 <Suspense
                   fallback={<span className={buttonClasses({ size: "lg" })}>Start drawing</span>}
                 >
@@ -103,7 +115,7 @@ export default function LandingPage() {
           <section className="mx-auto max-w-[1440px] px-3 py-6 sm:px-6">
             <ul className="grid gap-3 sm:grid-cols-2 sm:gap-4 lg:grid-cols-4">
               {features.map(({ icon: Icon, title, text, color }) => (
-                <li key={title} className={`lift rounded-[32px] ${color} p-7 sm:p-8`}>
+                <li key={title} className={`reveal lift rounded-[32px] ${color} p-7 sm:p-8`}>
                   <span className="flex size-12 items-center justify-center rounded-full bg-paper">
                     <Icon size={22} aria-hidden />
                   </span>
@@ -118,7 +130,7 @@ export default function LandingPage() {
             className="mx-auto max-w-[1440px] px-3 pb-6 sm:px-6"
             aria-labelledby="together-h"
           >
-            <div className="rounded-[32px] bg-midnight px-6 py-12 text-paper sm:px-14">
+            <div className="reveal rounded-[32px] bg-midnight px-6 py-12 text-paper sm:px-14">
               <div className="flex flex-col gap-6 sm:flex-row sm:items-end sm:justify-between">
                 <div className="flex items-start gap-4">
                   <span className="flex size-12 shrink-0 items-center justify-center rounded-full bg-sunshine text-midnight">
@@ -146,8 +158,8 @@ export default function LandingPage() {
               </div>
               <ul className="mt-10 grid gap-3 sm:grid-cols-3">
                 {ROOM_MODES.map((m) => (
-                  <li key={m} className="rounded-[24px] bg-paper/[0.06] p-3">
-                    <div className="rounded-[18px] bg-paper px-4 py-3">
+                  <li key={m} className="group reveal rounded-[24px] bg-paper/[0.06] p-3">
+                    <div className="rounded-[18px] bg-paper px-4 py-3 transition-transform duration-300 group-hover:scale-[1.03] group-hover:-rotate-1">
                       <ModeArt mode={m} className="mx-auto max-w-[200px]" />
                     </div>
                     <h3 className="mt-4 px-2 text-lg font-bold">{MODE_COPY[m].title}</h3>
@@ -170,8 +182,8 @@ export default function LandingPage() {
 async function HeaderAction() {
   const user = await getCurrentUser();
   return user ? (
-    <Link href="/lobby" className={buttonClasses({ variant: "secondary" })}>
-      Open lobby
+    <Link href="/canvas" className={buttonClasses({ variant: "secondary" })}>
+      Your canvases
     </Link>
   ) : (
     <Link href="/login" className={buttonClasses({ variant: "primary" })}>
@@ -183,7 +195,7 @@ async function HeaderAction() {
 async function PrimaryCta({ variant }: { variant?: "primary" | "sunshine" }) {
   const user = await getCurrentUser();
   return (
-    <Link href={user ? "/lobby" : "/login"} className={buttonClasses({ size: "lg", variant })}>
+    <Link href={user ? "/canvas" : "/login"} className={buttonClasses({ size: "lg", variant })}>
       {user ? "Go to your canvases" : "Start drawing"}
     </Link>
   );

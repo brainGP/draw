@@ -38,7 +38,7 @@ Attacker profiles: an anonymous internet user, an authenticated user without acc
 - Auth.js v5 with the Google provider (OIDC). It uses `state` + PKCE + nonce, and verifies the id_token audience and issuer. Only verified Google emails are accepted.
 - **Database sessions:**
   - Cookie `__Secure-authjs.session-token`: httpOnly, Secure, SameSite=Lax, Path=/, 30-day rolling expiry, updated every 24 h.
-  - Sessions are revocable server-side: "Sign out everywhere" in settings deletes all of the user's sessions.
+  - Sessions are database rows, so they can be revoked server-side (deleting the rows ends them on every device). The "Sign out everywhere" button was removed from Profile on 2026-12-13 at the product owner's request; "Sign out" ends the current session.
 - `AUTH_SECRET` is ≥ 32 random bytes. `AUTH_TRUST_HOST` is configured for the deployment platform.
 - **Route protection** is layered:
   - `proxy.ts` gives a fast redirect when there's no session cookie, but it is **not trusted**.

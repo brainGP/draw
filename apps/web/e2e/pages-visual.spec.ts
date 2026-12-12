@@ -62,7 +62,7 @@ for (const { width, height } of VIEWPORTS) {
         });
       }
       await signIn(page, ada);
-      await page.goto("/lobby");
+      await page.goto("/canvas");
       await expect(page.getByRole("heading", { name: "Welcome back, Ada" })).toBeVisible();
       await expect(page.getByTestId("project-card").first()).toBeVisible();
       await noOverflow("lobby");
@@ -84,7 +84,7 @@ for (const { width, height } of VIEWPORTS) {
       const tools = page.getByRole("navigation", { name: "Tools" }).filter({ visible: true });
       await expect(tools).toHaveCount(1);
       await expect(tools).toBeInViewport({ ratio: 1 });
-      await expect(page.getByRole("link", { name: "Back to lobby" })).toBeInViewport();
+      await expect(page.getByRole("link", { name: "Back to your canvases" })).toBeInViewport();
       await expect(page.getByRole("button", { name: /^Undo/ })).toBeInViewport();
       const label = `${width}×${height}`;
       const apart = (a: Box, c: Box) =>
@@ -95,7 +95,7 @@ for (const { width, height } of VIEWPORTS) {
       const ub = (await page.getByRole("button", { name: /^Undo/ }).boundingBox())!;
       // The title pill and the undo/redo pill don't overlap either.
       const title = (await page
-        .getByRole("link", { name: "Back to lobby" })
+        .getByRole("link", { name: "Back to your canvases" })
         .locator("xpath=..")
         .boundingBox())!;
       expect(apart(title, ub), `${label}: title overlaps undo`).toBe(true);

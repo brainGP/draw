@@ -12,9 +12,9 @@ import { useQuota } from "@/lib/projects/client";
 import { cn } from "@/lib/utils";
 
 const ITEMS = [
-  { href: "/lobby", view: null, label: "Home", icon: Home },
-  { href: "/lobby?view=shared", view: "shared", label: "Shared with me", icon: Users },
-  { href: "/lobby?view=trash", view: "trash", label: "Recently deleted", icon: Trash2 },
+  { href: "/canvas", view: null, label: "Home", icon: Home },
+  { href: "/canvas?view=shared", view: "shared", label: "Shared with me", icon: Users },
+  { href: "/canvas?view=trash", view: "trash", label: "Recently deleted", icon: Trash2 },
   { href: "/settings", view: null, label: "Profile", icon: UserRound },
 ] as const;
 
@@ -24,7 +24,7 @@ function useIsActive() {
   return (item: (typeof ITEMS)[number]) => {
     const path = item.href.split("?")[0];
     if (path !== pathname) return false;
-    return path === "/lobby" ? (view ?? null) === item.view : true;
+    return path === "/canvas" ? (view ?? null) === item.view : true;
   };
 }
 
@@ -71,7 +71,7 @@ function NewCanvasLink({ onNavigate }: { onNavigate?: () => void }) {
   }
   return (
     <Link
-      href="/lobby?new=1"
+      href="/canvas?new=1"
       scroll={false}
       onClick={onNavigate}
       className={buttonClasses({ variant: "sunshine", size: "lg", className: "lift w-full" })}
@@ -108,7 +108,7 @@ export function MobileNav() {
           <D.Title className="sr-only">Navigation</D.Title>
           <D.Description className="sr-only">Main navigation and quota</D.Description>
           <div className="flex h-20 items-center justify-between px-5">
-            <Brand href="/lobby" />
+            <Brand href="/canvas" />
             <D.Close
               aria-label="Close navigation"
               className="flex size-11 items-center justify-center rounded-full bg-elev text-fg hover:bg-[#dcdcf0]"

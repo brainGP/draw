@@ -5,14 +5,14 @@ import { proxy } from "@/proxy";
 
 describe("safeCallbackPath", () => {
   it.each([
-    ["/lobby", "/lobby"],
+    ["/canvas", "/canvas"],
     ["/canvas/abc?x=1", "/canvas/abc?x=1"],
-    ["//evil.com", "/lobby"],
-    ["/\\evil.com", "/lobby"],
-    ["https://evil.com", "/lobby"],
-    ["javascript:alert(1)", "/lobby"],
-    ["/ok\r\nSet-Cookie:x", "/lobby"],
-    [undefined, "/lobby"],
+    ["//evil.com", "/canvas"],
+    ["/\\evil.com", "/canvas"],
+    ["https://evil.com", "/canvas"],
+    ["javascript:alert(1)", "/canvas"],
+    ["/ok\r\nSet-Cookie:x", "/canvas"],
+    [undefined, "/canvas"],
   ])("%s → %s", (input, expected) => expect(safeCallbackPath(input)).toBe(expected));
 });
 
@@ -39,7 +39,7 @@ describe("proxy route guard", () => {
   });
 
   it("lets requests with a session cookie through (the page re-validates it)", () => {
-    const req = new NextRequest("http://localhost:3000/lobby", {
+    const req = new NextRequest("http://localhost:3000/canvas", {
       headers: { cookie: "authjs.session-token=abc" },
     });
     expect(proxy(req).headers.get("location")).toBeNull();

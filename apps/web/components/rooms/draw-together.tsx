@@ -9,7 +9,12 @@ import { Dialog, DialogContent } from "@/components/ui/dialog";
 import { FieldError, Input, Label } from "@/components/ui/field";
 import { ApiError } from "@/lib/api/errors";
 import { BACKGROUND_SWATCHES } from "@/lib/projects/constants";
-import { formatRoomCode, normalizeRoomCode } from "@/lib/rooms/codes";
+import {
+  codeInputComplete,
+  formatCodeInput,
+  formatRoomCode,
+  normalizeRoomCode,
+} from "@/lib/rooms/codes";
 import {
   ROOM_MODES,
   ROUND_MINUTES_DEFAULT,
@@ -27,6 +32,14 @@ import {
   type RoomCanvasSizeId,
 } from "@/lib/rooms/canvas-sizes";
 import { ModeArt, MODE_COPY } from "./mode-art";
+import { Sparkles, type Sparkle } from "@/components/sparkles";
+
+/** A few coloured stars between the heading and the code box. */
+const TOGETHER_STARS: Sparkle[] = [
+  { x: 47, y: 7, size: 18, color: "var(--sunshine)", delay: 0.4 },
+  { x: 55, y: 16, size: 11, color: "var(--bubblegum)", delay: 1.5 },
+  { x: 62, y: 5, size: 14, color: "var(--sky)", delay: 2.2 },
+];
 
 /**
  * The lobby's "Draw together" section: start a room, join one with a code, and jump back
@@ -37,10 +50,11 @@ export function DrawTogether() {
   return (
     <section
       aria-labelledby="together-h"
-      className="mt-3 overflow-hidden rounded-[32px] bg-paper p-5 sm:p-7"
+      className="reveal relative mt-3 overflow-hidden rounded-[32px] bg-paper p-5 sm:p-7"
       data-testid="draw-together"
     >
-      <div className="flex flex-wrap items-start justify-between gap-4">
+      <Sparkles stars={TOGETHER_STARS} className="max-md:hidden" />
+      <div className="relative flex flex-wrap items-start justify-between gap-4">
         <div className="max-w-xl">
           <p className="inline-flex items-center gap-1.5 rounded-full bg-sunshine px-3 py-1 text-[13px] font-semibold">
             <Users size={14} aria-hidden /> With friends
@@ -131,19 +145,19 @@ function JoinByCode() {
           id={id}
           value={code}
           onChange={(e) => {
-            setCode(e.target.value.toUpperCase());
+            setCode(formatCodeInput(e.target.value));
             setError(null);
           }}
           placeholder="K7MQ-2XDP"
           autoComplete="off"
           autoCapitalize="characters"
           spellCheck={false}
-          maxLength={60}
+          inputMode="text"
           aria-invalid={error ? true : undefined}
           aria-describedby={error ? `${id}-err` : undefined}
           className="h-11 w-full min-w-0 rounded-full bg-daylight px-5 font-mono text-[15px] tracking-[0.12em] uppercase placeholder:tracking-normal placeholder:text-dim focus:outline-2 focus:outline-midnight sm:w-44"
         />
-        <Button type="submit" disabled={busy || code.trim() === ""}>
+        <Button type="submit" disabled={busy || !codeInputComplete(code)}>
           {busy ? <Loader2 size={16} className="animate-spin" aria-hidden /> : null}
           Join
         </Button>
@@ -161,17 +175,17 @@ function JoinByCode() {
   );
 }
 
-function roomStatus(r: RoomDTO): { label: string; live: boolean; tone: string } {
+function roomStatus(r: RoomDTO): { label: string; live: boolean; dot: string } {
   if (r.status === "lobby")
-    return { label: "Waiting for friends", live: false, tone: "bg-sunshine/60" };
-  if (r.status === "paused") return { label: "Paused", live: false, tone: "bg-elev" };
+    return { label: "Waiting for friends", live: false, dot: "bg-sunshine" };
+  if (r.status === "paused") return { label: "Paused", live: false, dot: "bg-dim" };
   if (r.mode === "relay")
     return {
       label: `Live · round ${r.round + 1} of ${r.totalRounds}`,
       live: true,
-      tone: "bg-grass/35",
+      dot: "bg-success",
     };
-  return { label: "Live now", live: true, tone: "bg-grass/35" };
+  return { label: "Live now", live: true, dot: "bg-success" };
 }
 
 function MyRooms() {
@@ -179,16 +193,16 @@ function MyRooms() {
   const list = rooms.data ?? [];
   if (list.length === 0) return null;
   return (
-    <div className="mt-6" data-testid="my-rooms">
-      <div className="mb-2 flex items-baseline justify-between px-1">
-        <h3 className="text-[15px] font-bold">Your rooms</h3>
-        <span className="text-[13px] text-dim">
+    <div className="mt-7" data-testid="my-rooms">
+      <div className="mb-3 flex items-baseline justify-between px-1">
+        <h3 className="text-lg font-extrabold tracking-tight">Your rooms</h3>
+        <span className="rounded-full bg-daylight px-2.5 py-0.5 text-[12px] font-semibold text-dim">
           {list.length} open {list.length === 1 ? "room" : "rooms"}
         </span>
       </div>
       <ul className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
-        {list.map((r) => (
-          <li key={r.id}>
+        {list.map((r, i) => (
+          <li key={r.id} className="pop-in" style={{ "--i": i } as React.CSSProperties}>
             <RoomCard room={r} />
           </li>
         ))}
@@ -197,115 +211,127 @@ function MyRooms() {
   );
 }
 
+/**
+ * One of your open rooms: a tinted stage with the mode's sticker and its status, then the
+ * name, a ticket-style code (tap to copy the invite link), who's in, and Open / Rejoin.
+ */
 function RoomCard({ room: r }: { room: RoomDTO }) {
   const st = roomStatus(r);
   const host = r.participants.find((p) => p.userId === r.hostId);
-  const shown = r.participants.slice(0, 5);
+  const shown = r.participants.slice(0, 4);
   const extra = r.participants.length - shown.length;
   const [copied, setCopied] = useState(false);
   const copy = async () => {
     try {
-      await navigator.clipboard.writeText(`${window.location.origin}/room/${r.code}`);
+      await navigator.clipboard.writeText(formatRoomCode(r.code));
       setCopied(true);
       setTimeout(() => setCopied(false), 1600);
     } catch {
-      /* clipboard blocked: the code is on the card */
+      /* clipboard blocked: the code stays readable on the card */
     }
   };
+  const href = `/room/${r.code}`;
   return (
     <div
-      className="flex h-full gap-3 rounded-[24px] bg-daylight p-2.5 transition-colors hover:bg-elev"
+      className="lift group flex h-full flex-col rounded-[28px] bg-daylight p-2"
       data-testid="room-card"
     >
-      <Link
-        href={`/room/${r.code}`}
+      <div
         className={cn(
-          "flex w-24 shrink-0 items-center justify-center rounded-[18px] p-1.5",
+          "relative flex h-40 items-end justify-center overflow-hidden rounded-[22px] pb-3",
           MODE_COPY[r.mode].bg,
         )}
-        tabIndex={-1}
-        aria-hidden
       >
-        <ModeArt mode={r.mode} />
-      </Link>
-      <div className="flex min-w-0 flex-1 flex-col py-0.5 pr-1">
-        <div className="flex items-center gap-2">
-          <span
-            className={cn(
-              "inline-flex items-center gap-1.5 rounded-full px-2 py-0.5 text-[11px] font-bold",
-              st.tone,
-            )}
-          >
+        <Link href={href} tabIndex={-1} aria-hidden className="absolute inset-0" />
+        <ModeArt
+          mode={r.mode}
+          className="pointer-events-none h-[100px] w-auto transition-transform duration-300 group-hover:scale-105 group-hover:-rotate-2"
+        />
+        <span className="pointer-events-none absolute top-2.5 left-2.5 inline-flex items-center gap-1.5 rounded-full bg-paper px-2.5 py-1 text-[11px] font-bold">
+          <span className="relative flex size-2" aria-hidden>
             {st.live && (
-              <span className="relative flex size-1.5" aria-hidden>
-                <span className="absolute inline-flex size-full animate-ping rounded-full bg-success opacity-70" />
-                <span className="relative inline-flex size-1.5 rounded-full bg-success" />
-              </span>
+              <span
+                className={cn(
+                  "absolute inline-flex size-full animate-ping rounded-full opacity-70",
+                  st.dot,
+                )}
+              />
             )}
-            {st.label}
+            <span className={cn("relative inline-flex size-2 rounded-full", st.dot)} />
           </span>
-        </div>
+          {st.label}
+        </span>
+        <button
+          type="button"
+          onClick={() => void copy()}
+          aria-label={copied ? "Code copied" : `Copy room code ${formatRoomCode(r.code)}`}
+          title={copied ? "Copied!" : "Copy code"}
+          className="absolute top-2.5 right-2.5 flex h-7 items-center gap-1.5 rounded-full border-2 border-dashed border-midnight/25 bg-paper px-2.5 font-mono text-[11.5px] font-bold tracking-wider transition-[transform,border-color] hover:border-midnight/50 active:scale-95"
+        >
+          {copied ? "Copied!" : formatRoomCode(r.code)}
+          {copied ? <Check size={12} aria-hidden /> : <Link2 size={12} aria-hidden />}
+        </button>
+      </div>
+
+      <div className="flex flex-1 flex-col px-2.5 pt-3 pb-1">
         <Link
-          href={`/room/${r.code}`}
-          className="mt-1 truncate text-[15px] font-bold hover:underline"
+          href={href}
+          className="block truncate text-[17px] font-extrabold tracking-tight hover:underline"
         >
           {r.name}
         </Link>
-        <span className="truncate text-[12px] text-dim">
+        <p className="truncate text-[12.5px] text-dim">
           {MODE_COPY[r.mode].title}
           {host ? ` · hosted by ${host.name.split(/\s+/)[0]}` : ""}
-        </span>
-        <span className="font-mono text-[12px] font-semibold tracking-wider text-dim">
-          {formatRoomCode(r.code)}
-        </span>
-        <div className="mt-auto flex items-center justify-between gap-2 pt-2">
-          <span className="flex -space-x-1.5" aria-label={`${r.participants.length} people`}>
-            {shown.map((p) => (
-              <span
-                key={p.userId}
-                title={p.name}
-                className="flex size-6 items-center justify-center overflow-hidden rounded-full border-2 border-daylight text-[10px] font-bold text-white"
-                style={{ background: p.color }}
-              >
-                {p.image ? (
-                  // eslint-disable-next-line @next/next/no-img-element
-                  <img
-                    src={p.image}
-                    alt=""
-                    className="size-full object-cover"
-                    referrerPolicy="no-referrer"
-                  />
-                ) : (
-                  p.name.slice(0, 1).toUpperCase()
-                )}
-              </span>
-            ))}
-            {extra > 0 && (
-              <span className="flex size-6 items-center justify-center rounded-full border-2 border-daylight bg-elev text-[10px] font-bold">
-                +{extra}
-              </span>
-            )}
+        </p>
+
+        <div className="mt-auto flex items-center justify-between gap-3 pt-4">
+          <span className="flex items-center gap-2">
+            <span className="flex -space-x-2" aria-label={`${r.participants.length} people`}>
+              {shown.map((p) => (
+                <span
+                  key={p.userId}
+                  title={p.name}
+                  className="flex size-8 items-center justify-center overflow-hidden rounded-full border-[3px] border-daylight text-[11px] font-bold text-white"
+                  style={{ background: p.color }}
+                >
+                  {p.image ? (
+                    // eslint-disable-next-line @next/next/no-img-element
+                    <img
+                      src={p.image}
+                      alt=""
+                      className="size-full object-cover"
+                      referrerPolicy="no-referrer"
+                    />
+                  ) : (
+                    p.name.slice(0, 1).toUpperCase()
+                  )}
+                </span>
+              ))}
+              {extra > 0 && (
+                <span className="flex size-8 items-center justify-center rounded-full border-[3px] border-daylight bg-elev text-[11px] font-bold">
+                  +{extra}
+                </span>
+              )}
+            </span>
+            <span className="text-[12px] font-semibold text-dim" aria-hidden>
+              {r.participants.length} {r.participants.length === 1 ? "artist" : "artists"}
+            </span>
           </span>
-          <span className="flex items-center gap-1">
-            {r.status === "lobby" && (
-              <button
-                type="button"
-                onClick={() => void copy()}
-                aria-label={copied ? "Invite link copied" : "Copy invite link"}
-                title={copied ? "Copied!" : "Copy invite link"}
-                className="flex size-8 items-center justify-center rounded-full text-dim hover:bg-paper hover:text-fg"
-              >
-                {copied ? <Check size={15} aria-hidden /> : <Link2 size={15} aria-hidden />}
-              </button>
+          <Link
+            href={href}
+            className={cn(
+              "inline-flex h-10 items-center gap-1.5 rounded-full px-4 text-[13px] font-bold transition-transform active:scale-95",
+              st.live ? "bg-midnight text-paper" : "bg-sunshine text-midnight",
             )}
-            <Link
-              href={`/room/${r.code}`}
-              className="inline-flex h-8 items-center gap-1 rounded-full bg-midnight px-3.5 text-[12px] font-semibold text-paper hover:bg-[#2a2a33]"
-            >
-              {r.status === "lobby" ? "Open" : "Rejoin"}
-              <ArrowRight size={13} aria-hidden />
-            </Link>
-          </span>
+          >
+            {r.status === "lobby" ? "Open" : "Rejoin"}
+            <ArrowRight
+              size={15}
+              aria-hidden
+              className="transition-transform group-hover:translate-x-0.5"
+            />
+          </Link>
         </div>
       </div>
     </div>

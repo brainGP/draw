@@ -89,7 +89,7 @@ export function WaitingRoom({
       <div className="mx-auto max-w-5xl">
         <div className="flex items-center justify-between gap-2">
           <Link
-            href="/lobby"
+            href="/canvas"
             className="inline-flex items-center gap-1.5 rounded-full bg-paper px-4 py-2 text-[14px] font-semibold"
           >
             <ArrowLeft size={16} aria-hidden /> Your canvases
@@ -99,7 +99,7 @@ export function WaitingRoom({
             size="sm"
             disabled={busy !== null}
             onClick={async () => {
-              if (await act({ action: "leave" })) router.push("/lobby");
+              if (await act({ action: "leave" })) router.push("/canvas");
             }}
           >
             {isHost ? "Close room" : "Leave"}
@@ -148,7 +148,8 @@ export function WaitingRoom({
               )}
             </div>
             <p className="mt-4 text-[13px] font-medium">
-              Friends sign in with Google, then enter the code in their lobby or open the link.
+              Friends sign in with Google, then enter the code on their Canvases page or open the
+              link.
             </p>
           </section>
 

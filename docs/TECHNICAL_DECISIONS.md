@@ -63,7 +63,7 @@ Each record follows the same format: context → options → decision → conseq
 **Decision:** Auth.js v5, Google provider, **database** session strategy (httpOnly cookie).
 **JWT vs database sessions:**
 
-- Database sessions can be revoked instantly ("sign out everywhere", account removal).
+- Database sessions can be revoked instantly (by deleting the rows, e.g. on account removal).
 - They cost one indexed lookup per request, which is acceptable.
 - The cross-service WS problem is solved by short-lived tickets instead of sharing the session.
 

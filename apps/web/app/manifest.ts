@@ -6,7 +6,7 @@ export default function manifest(): MetadataRoute.Manifest {
     name: SITE_NAME,
     short_name: SITE_NAME,
     description: SITE_DESCRIPTION,
-    start_url: "/lobby",
+    start_url: "/canvas",
     display: "standalone",
     background_color: "#f2f2ff",
     theme_color: "#f2f2ff",

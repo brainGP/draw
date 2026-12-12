@@ -359,7 +359,7 @@ test.describe("local data (M7)", () => {
         timeout: 15_000,
       });
     }
-    await page.goto("/lobby");
+    await page.goto("/canvas");
     expect((await localDocs(page)).sort()).toEqual([`dt-doc:${keep}`, `dt-doc:${gone}`].sort());
 
     await page.getByRole("button", { name: "Actions for Old draft" }).click();
@@ -370,7 +370,7 @@ test.describe("local data (M7)", () => {
       .click();
     // Moving to Recently deleted keeps the artwork (it can be restored).
     expect(await localDocs(page)).toContain(`dt-doc:${gone}`);
-    await page.goto("/lobby?view=trash");
+    await page.goto("/canvas?view=trash");
     await page.getByRole("button", { name: "Actions for Old draft" }).click();
     await page.getByRole("menuitem", { name: "Delete forever" }).click();
     await page
@@ -414,7 +414,7 @@ test.describe("local data (M7)", () => {
     await expect(page).toHaveURL(/\/$/);
     expect(await localDocs(page)).toEqual([]);
     // The session is gone too.
-    await page.goto("/lobby");
+    await page.goto("/canvas");
     await expect(page).toHaveURL(/\/login/);
   });
 

@@ -121,7 +121,7 @@ test.describe("site", () => {
     expect((await request.get("/apple-icon")).headers()["content-type"]).toBe("image/png");
     expect((await request.get("/manifest.webmanifest")).status()).toBe(200);
     const robots = await (await request.get("/robots.txt")).text();
-    expect(robots).toContain("Disallow: /lobby");
+    expect(robots).toContain("Disallow: /canvas");
     expect(robots).toContain("Disallow: /room/");
     expect(robots).toContain("Sitemap:");
     expect(await (await request.get("/sitemap.xml")).text()).toContain("<urlset");
@@ -151,7 +151,7 @@ test.describe("site", () => {
 
   test("room canvas size follows the mode's recommendation", async ({ page, makeUser, signIn }) => {
     await signIn(page, await makeUser("Ada"));
-    await page.goto("/lobby");
+    await page.goto("/canvas");
     await page.getByTestId("start-relay").click();
     const dialog = page.getByRole("dialog");
     await expect(dialog.getByRole("button", { name: /Quick sketch/ })).toHaveAttribute(

@@ -299,3 +299,54 @@ State: the engine owns its document and tool state and exposes `subscribe/getSna
 - **Room bar on phones:** it sits 10 px below the top bar (it used to touch it). The side-by-side friend panel moved down to match.
 - **Stroke feel without a stylus:** Pencil, Ink pen and Marker taper in at the start and thin out with speed (velocity dynamics; see DRAWING_ENGINE_DESIGN §4.2). A stylus with real pressure works as before.
 
+## Profile, sidebar, code box and motion (2026-12-13)
+- **Profile:** a single card with the avatar, name, email, "Signed in with" and "Member since", plus **Sign out**. The active-session count, the Google-name note and "Sign out everywhere" were removed at the product owner's request.
+- **Sidebar:** the whole profile block at the bottom left (avatar, name, email) opens the account menu upward: Lobby, Profile & settings, Sign out.
+- **"Have a code?" box:**
+  - It keeps at most 8 letters and digits, upper-cases them, and adds the dash after the 4th ("K7MQ-2X").
+  - A pasted invite link becomes its code.
+  - **Join** turns on only at 8 characters (`formatCodeInput` and `codeInputComplete` in `lib/rooms/codes.ts`).
+- **Motion** (all off under reduced motion):
+  - **Landing:** the hero strokes paint themselves while a paintbrush rides along the yellow one (SVG `animateMotion`). The hero text rises in line by line, and the feature cards and the "Draw together" section rise in as they scroll into view (scroll-driven, where supported).
+  - **Lobby:** canvas cards and rows pop in one after another.
+
+## /canvas replaces /lobby (2026-12-13)
+- **New address:** the canvases home (formerly "the lobby") is at **`/canvas`**; a canvas stays at `/canvas/[id]`.
+  - `next.config.ts` permanently redirects `/lobby` (with its query) to `/canvas`, so old links and bookmarks work.
+  - The default sign-in return address, the app manifest's `start_url` and the robots rules use `/canvas`.
+  - The user menu says "Your canvases", and the workspace back arrow is "Back to your canvases".
+- **Feels live:**
+  - The welcome banner's strokes paint themselves with the riding paintbrush, then float gently.
+  - Shiny four-point stars twinkle across the banner and the "Draw together" section (`components/sparkles.tsx`).
+  - A small pulsing dot sits on "Your studio", and the text rises in.
+  - Reduced motion: every animation runs once, instantly, with no loops.
+
+## Banners on every page and the new room card (2026-12-13)
+- **`components/page-banner.tsx`:** one animated banner for Canvases (green, "Ready, set, draw!"), Shared with me (sky, "Made with friends"), Recently deleted (bubblegum, "Second chances") and Profile (tangerine, "That's you!").
+  - It has the self-painting strokes with the riding brush, gentle float, twinkling stars and rising text.
+  - Profile moved from sunshine to tangerine so the yellow stroke and stars stay visible.
+  - The motif sits so the yellow stroke's round end is inside the banner's rounded corner; it used to be clipped into a ragged edge.
+- **Room card ("Your rooms"):**
+  - A tinted stage with the mode sticker, a status chip (pulsing when live) and a dashed ticket-style code chip that copies the invite link.
+  - Below: the full room name, mode and host, the people's avatars with an "N artists" count, and a big **Open** (sunshine) or **Rejoin** (midnight, when live) button.
+  - The cards lift on hover and pop in one after another.
+
+## Per-page brush art and room copy (2026-12-13)
+- **`StrokeMotif` variants:** each page has its own design, coloured against its background.
+
+  | Variant | Page | Design |
+  |---|---|---|
+  | `classic` | Landing | The original sweep |
+  | `ribbon` | Canvases | A long ribbon with a small wave |
+  | `loop` | Shared with me | A loop-de-loop |
+  | `zigzag` | Recently deleted | A bouncy zigzag |
+  | `swirl` | Profile | A signature swirl |
+
+  - The paintbrush rides each design's main stroke, with bristles in that stroke's colour.
+  - Every stroke either ends well inside the art (its round cap shows) or runs off a straight edge, never through a rounded corner.
+  - The dash pattern is `1 2`, so no stray dash can show before the stroke draws in.
+- **Rooms:**
+  - The top-left card shows only the name and size; the role is hidden, since everyone there draws.
+  - The code chip in the room bar and the code ticket on "Your rooms" cards copy only the code ("K7MQ-2XDP").
+  - The waiting room keeps its separate "Copy invite link" and "Copy code" buttons.
+

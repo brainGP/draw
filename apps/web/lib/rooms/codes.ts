@@ -35,3 +35,20 @@ export function normalizeRoomCode(input: string): string | null {
 export function formatRoomCode(code: string): string {
   return code.length === CODE_LENGTH ? `${code.slice(0, 4)}-${code.slice(4)}` : code;
 }
+
+/**
+ * What the "Have a code?" box shows while typing: upper case, letters and digits only, at
+ * most 8 of them, with the dash added after the 4th ("k7mq2x" → "K7MQ-2X"). A pasted invite
+ * link is reduced to its code.
+ */
+export function formatCodeInput(raw: string): string {
+  const fromLink = /\/room\/([A-Za-z0-9-]+)/.exec(raw);
+  const chars = (fromLink ? fromLink[1] : raw)
+    .toUpperCase()
+    .replace(/[^A-Z0-9]/g, "")
+    .slice(0, CODE_LENGTH);
+  return chars.length > 4 ? `${chars.slice(0, 4)}-${chars.slice(4)}` : chars;
+}
+
+/** True when the box holds a full 8-character code (Join turns on). */
+export const codeInputComplete = (value: string) => value.replace(/-/g, "").length === CODE_LENGTH;

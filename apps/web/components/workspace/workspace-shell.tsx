@@ -242,7 +242,13 @@ export function WorkspaceShell({
 
       {/* Save state for tests and tooling only; problems are shown by the notices. */}
       <span hidden data-testid="save-status" data-state={state.save} />
-      <TopBar studio={studio} state={state} project={project} backHref={room?.backHref} />
+      <TopBar
+        studio={studio}
+        state={state}
+        project={project}
+        backHref={room?.backHref}
+        showRole={!room}
+      />
       {room?.bar && (
         <div className="pointer-events-none absolute inset-x-3 top-[74px] z-20 flex justify-center">
           {room.bar}
@@ -412,7 +418,7 @@ export function WorkspaceShell({
                 : "Your artwork on this device hasn't been changed. Reload the page to try again."}
             </p>
             <Link
-              href="/lobby"
+              href="/canvas"
               className="mt-6 inline-flex h-11 items-center rounded-full bg-midnight px-5 text-sm font-semibold text-paper"
             >
               Back to your canvases
@@ -473,12 +479,15 @@ function TopBar({
   studio,
   state,
   project,
-  backHref = "/lobby",
+  backHref = "/canvas",
+  showRole = true,
 }: {
   studio: Studio;
   state: StudioState;
   project: ProjectDTO;
   backHref?: string;
+  /** Rooms show just the name and size (everyone there draws). */
+  showRole?: boolean;
 }) {
   const [exportOpen, setExportOpen] = useState(false);
   return (
@@ -487,7 +496,7 @@ function TopBar({
         <div className="pointer-events-auto flex max-w-full min-w-0 items-center gap-1 rounded-full bg-paper p-1.5 pr-4">
           <Link
             href={backHref}
-            aria-label="Back to lobby"
+            aria-label="Back to your canvases"
             className="flex size-10 shrink-0 items-center justify-center rounded-full bg-daylight hover:bg-elev"
           >
             <ArrowLeft size={18} />
@@ -500,8 +509,13 @@ function TopBar({
               {project.name}
             </h1>
             <p className="truncate text-[12px] text-dim tabular-nums max-sm:hidden">
-              {formatDimensions(project.canvasWidth, project.canvasHeight)} px ·{" "}
-              <span>{ROLE_LABEL[project.role]}</span>
+              {formatDimensions(project.canvasWidth, project.canvasHeight)} px
+              {showRole && (
+                <>
+                  {" · "}
+                  <span>{ROLE_LABEL[project.role]}</span>
+                </>
+              )}
             </p>
           </div>
         </div>

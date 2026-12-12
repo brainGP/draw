@@ -75,7 +75,7 @@ export function RoomNotFound() {
         <p className="mt-2 text-[15px] text-dim">
           Check the code with your friend. Codes stop working when the room ends or after a week.
         </p>
-        <Link href="/lobby" className={buttonClasses({ className: "mt-6" })}>
+        <Link href="/canvas" className={buttonClasses({ className: "mt-6" })}>
           Back to your canvases
         </Link>
       </div>
@@ -108,7 +108,7 @@ export function RoomView({ initial, me }: { initial: RoomDTO; me: Me }) {
       <main className="flex min-h-dvh items-center justify-center bg-daylight p-4">
         <div className="max-w-md rounded-[32px] bg-paper p-8 text-center">
           <h1 className="text-2xl font-extrabold">You&apos;re no longer in this room</h1>
-          <Link href="/lobby" className={buttonClasses({ className: "mt-6" })}>
+          <Link href="/canvas" className={buttonClasses({ className: "mt-6" })}>
             Back to your canvases
           </Link>
         </div>
@@ -330,10 +330,10 @@ function RoomBar({
   const toast = useToast();
   const isHost = room.hostId === me.id;
   const [copied, setCopied] = useState(false);
-  const copyLink = async () => {
-    const url = `${window.location.origin}/room/${room.code}`;
+  // Copies just the code ("K7MQ-2XDP"): friends type it into "Have a code?".
+  const copyCode = async () => {
     try {
-      await navigator.clipboard.writeText(url);
+      await navigator.clipboard.writeText(formatRoomCode(room.code));
       setCopied(true);
       setTimeout(() => setCopied(false), 1500);
     } catch {
@@ -356,9 +356,9 @@ function RoomBar({
     >
       <button
         type="button"
-        onClick={copyLink}
+        onClick={copyCode}
         className="flex h-8 shrink-0 items-center gap-1.5 rounded-full bg-daylight px-3 font-mono text-[13px] font-bold tracking-wider hover:bg-elev"
-        aria-label={`Room code ${formatRoomCode(room.code)}. Copy invite link`}
+        aria-label={`Room code ${formatRoomCode(room.code)}. Copy code`}
         data-testid="room-code"
       >
         {formatRoomCode(room.code)}
@@ -691,7 +691,7 @@ function RoomGallery({
     <main className="min-h-dvh bg-daylight px-3 py-6 sm:px-6" data-testid="room-gallery">
       <div className="mx-auto max-w-5xl">
         <Link
-          href="/lobby"
+          href="/canvas"
           className="inline-flex items-center gap-1.5 rounded-full bg-paper px-4 py-2 text-[14px] font-semibold"
         >
           <ArrowLeft size={16} aria-hidden /> Your canvases
@@ -704,7 +704,7 @@ function RoomGallery({
           <p className="mt-3 max-w-xl text-[15px] font-medium">
             {room.mode === "relay"
               ? "Every canvas went around the room. Each one stays with the person who started it; everyone else can still look."
-              : "Your canvases are saved in your lobby."}
+              : "Your canvases are saved on your Canvases page."}
           </p>
         </div>
         <ul className="mt-6 grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">

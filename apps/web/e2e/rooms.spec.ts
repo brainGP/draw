@@ -24,7 +24,7 @@ async function person(
 
 /** Ada makes a room of `mode` in the lobby; returns its code. */
 async function createRoom(page: Page, mode: "shared" | "side-by-side" | "relay") {
-  await page.goto("/lobby");
+  await page.goto("/canvas");
   await page.getByTestId(`start-${mode}`).click();
   await page.getByRole("button", { name: "Create room" }).click();
   await page.waitForURL(/\/room\/[A-Z0-9]{8}$/);
@@ -33,7 +33,7 @@ async function createRoom(page: Page, mode: "shared" | "side-by-side" | "relay")
 }
 
 async function joinWithCode(page: Page, code: string) {
-  await page.goto("/lobby");
+  await page.goto("/canvas");
   // Typed the way people type it: lower case, with the dash (retried until hydrated).
   const typed = `${code.slice(0, 4)}-${code.slice(4)}`.toLowerCase();
   const field = page.getByLabel("Have a code?");
@@ -260,12 +260,17 @@ test("joining: wrong codes are explained, and links open a join screen", async (
   const ada = await person(browser, await makeUser("Ada"), signIn);
   const bo = await person(browser, await makeUser("Bo"), signIn);
   try {
-    await bo.page.goto("/lobby");
+    await bo.page.goto("/canvas");
+    const join = bo.page.getByRole("button", { name: "Join", exact: true });
+    // The box keeps 8 letters/digits at most and adds the dash itself; Join waits for all 8.
     await expect(async () => {
       await bo.page.getByLabel("Have a code?").fill("hello");
-      await expect(bo.page.getByLabel("Have a code?")).toHaveValue("HELLO", { timeout: 500 });
+      await expect(bo.page.getByLabel("Have a code?")).toHaveValue("HELL-O", { timeout: 500 });
     }).toPass();
-    await bo.page.getByRole("button", { name: "Join", exact: true }).click();
+    await expect(join).toBeDisabled();
+    await bo.page.getByLabel("Have a code?").fill("hello1234xyz");
+    await expect(bo.page.getByLabel("Have a code?")).toHaveValue("HELL-O123");
+    await join.click();
     await expect(bo.page.getByText(/Codes are 8 letters and numbers/)).toBeVisible();
     await bo.page.getByLabel("Have a code?").fill("AAAA-AAAA");
     await bo.page.getByRole("button", { name: "Join", exact: true }).click();

@@ -21,4 +21,4 @@ export const SITE_DESCRIPTION =
   "Draw with friends in your browser, live. Share a code and paint on one canvas, side by side, or in a timed relay game, with pressure-sensitive brushes and layers.";
 
 /** Paths search engines must not crawl: everything behind sign-in, the API, developer pages. */
-export const PRIVATE_PATHS = ["/api/", "/lobby", "/canvas/", "/room/", "/settings", "/dev/"];
+export const PRIVATE_PATHS = ["/api/", "/canvas", "/lobby", "/room/", "/settings", "/dev/"];

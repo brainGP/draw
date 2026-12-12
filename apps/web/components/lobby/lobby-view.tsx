@@ -31,7 +31,8 @@ import { type ProjectScope, type SortKey } from "@/lib/projects/constants";
 import type { ProjectDTO } from "@/lib/projects/schemas";
 import { DrawTogether } from "@/components/rooms/draw-together";
 import { cn } from "@/lib/utils";
-import { StrokeMotif } from "@/components/stroke-motif";
+import { PageBanner } from "@/components/page-banner";
+
 import { NewCanvasDialog } from "./new-canvas-dialog";
 import { SortMenu } from "./sort-menu";
 import { ConfirmDialog, RenameDialog } from "./project-dialogs";
@@ -202,48 +203,37 @@ export function LobbyView({ firstName }: { firstName: string | null }) {
     <div className="mx-auto w-full max-w-[1440px] px-3 pt-3 pb-28 sm:px-6 lg:px-3 lg:pt-3 lg:pb-12">
       {/* Header */}
       {view === "home" ? (
-        <div className="relative flex flex-wrap items-end justify-between gap-4 overflow-hidden rounded-[32px] bg-grass px-6 py-8 sm:px-10 sm:py-10">
-          <StrokeMotif
-            animate={false}
-            className="pointer-events-none absolute -right-20 -bottom-28 w-[460px] max-sm:hidden"
-          />
-          <div className="relative">
-            <p className="inline-flex rounded-full bg-paper px-3 py-1 text-[13px] font-semibold">
-              Your studio
-            </p>
-            <h1 className="mt-4 text-[clamp(2.25rem,5vw,4rem)] leading-[1] font-extrabold tracking-tight text-white">
-              {firstName ? `Welcome back, ${firstName}` : "Welcome back"}
-            </h1>
-            <p className="mt-3 text-[15px] font-semibold" data-testid="quota-summary">
-              {quota.data ? `${quota.data.used} of ${quota.data.limit} canvases used` : " "}
-            </p>
-          </div>
-          <Button
-            size="lg"
-            onClick={() => setNewOpen(true)}
-            disabled={atLimit}
-            title={atLimit ? "You've reached the 100-canvas limit" : undefined}
-            className="relative hidden sm:inline-flex lg:hidden"
-          >
-            <Plus size={18} aria-hidden /> New canvas
-          </Button>
-        </div>
+        <PageBanner
+          color="bg-grass"
+          motif="ribbon"
+          badge="Ready, set, draw!"
+          title={firstName ? `Welcome back, ${firstName}` : "Welcome back"}
+          subtitle={quota.data ? `${quota.data.used} of ${quota.data.limit} canvases used` : " "}
+          subtitleTestId="quota-summary"
+          action={
+            <Button
+              size="lg"
+              onClick={() => setNewOpen(true)}
+              disabled={atLimit}
+              title={atLimit ? "You've reached the 100-canvas limit" : undefined}
+              className="relative hidden sm:inline-flex lg:hidden"
+            >
+              <Plus size={18} aria-hidden /> New canvas
+            </Button>
+          }
+        />
       ) : (
-        <div
-          className={cn(
-            "rounded-[32px] px-6 py-8 sm:px-10 sm:py-10",
-            view === "shared" ? "bg-sky" : "bg-bubblegum",
-          )}
-        >
-          <h1 className="text-[clamp(2rem,4.5vw,3.5rem)] leading-[1] font-extrabold tracking-tight">
-            {VIEW_META[view].title}
-          </h1>
-          <p className="mt-3 text-[15px] font-medium">
-            {view === "shared"
+        <PageBanner
+          color={view === "shared" ? "bg-sky" : "bg-bubblegum"}
+          motif={view === "shared" ? "loop" : "zigzag"}
+          badge={view === "shared" ? "Made with friends" : "Second chances"}
+          title={VIEW_META[view].title}
+          subtitle={
+            view === "shared"
               ? "Canvases other people have shared with you."
-              : "Deleted canvases stay here until you restore them or delete them forever."}
-          </p>
-        </div>
+              : "Deleted canvases stay here until you restore them or delete them forever."
+          }
+        />
       )}
 
       {view === "home" && <DrawTogether />}
@@ -255,8 +245,8 @@ export function LobbyView({ firstName }: { firstName: string | null }) {
             Recently opened
           </h2>
           <div className="grid grid-cols-2 gap-3 md:grid-cols-4 lg:gap-4">
-            {recentItems.map((p) => (
-              <ProjectCard key={p.id} project={p} onAction={onAction} />
+            {recentItems.map((p, i) => (
+              <ProjectCard key={p.id} project={p} onAction={onAction} index={i} />
             ))}
           </div>
         </section>
@@ -345,8 +335,8 @@ export function LobbyView({ firstName }: { firstName: string | null }) {
             data-testid="project-grid"
             className="grid grid-cols-2 gap-3 sm:grid-cols-[repeat(auto-fill,minmax(210px,1fr))] lg:gap-4"
           >
-            {items.map((p) => (
-              <ProjectCard key={p.id} project={p} onAction={onAction} />
+            {items.map((p, i) => (
+              <ProjectCard key={p.id} project={p} onAction={onAction} index={i} />
             ))}
           </div>
         ) : (
@@ -361,8 +351,8 @@ export function LobbyView({ firstName }: { firstName: string | null }) {
               <span className="w-8" />
             </div>
             <ul data-testid="project-list">
-              {items.map((p) => (
-                <ProjectRow key={p.id} project={p} onAction={onAction} />
+              {items.map((p, i) => (
+                <ProjectRow key={p.id} project={p} onAction={onAction} index={i} />
               ))}
             </ul>
           </div>

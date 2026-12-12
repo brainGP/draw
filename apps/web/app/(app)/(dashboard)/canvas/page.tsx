@@ -19,7 +19,7 @@ export default function LobbyPage() {
 }
 
 async function Lobby() {
-  const user = await requireUser("/lobby");
+  const user = await requireUser("/canvas");
   const firstName = user.name?.trim().split(/\s+/)[0] ?? null;
   return <LobbyView firstName={firstName} />;
 }

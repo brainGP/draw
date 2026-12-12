@@ -3,7 +3,8 @@
  * here: signed out, it shows an invite card (so link previews work) and checks the session
  * itself before showing anything about the room.
  */
-export const PROTECTED_PREFIXES = ["/lobby", "/settings", "/canvas"] as const;
+// "/lobby" is the old address of /canvas (next.config redirects it); kept protected.
+export const PROTECTED_PREFIXES = ["/canvas", "/settings", "/lobby"] as const;
 
 /** Cookie names Auth.js uses for the session token (HTTPS and plain-HTTP dev). */
 export const SESSION_COOKIES = ["__Secure-authjs.session-token", "authjs.session-token"] as const;
@@ -16,7 +17,7 @@ export function isProtectedPath(pathname: string): boolean {
  * Only same-origin relative paths are allowed as post-login destinations,
  * which prevents open redirects (`//evil.com`, `https://…`, `/\evil.com`).
  */
-export function safeCallbackPath(value: string | null | undefined, fallback = "/lobby"): string {
+export function safeCallbackPath(value: string | null | undefined, fallback = "/canvas"): string {
   if (!value || typeof value !== "string") return fallback;
   if (!value.startsWith("/") || value.startsWith("//") || value.startsWith("/\\")) return fallback;
   if (/[\u0000-\u001f]/.test(value)) return fallback;

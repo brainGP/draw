@@ -24,6 +24,10 @@ const nextConfig: NextConfig = {
       },
     },
   },
+  // The canvases home moved from /lobby to /canvas: old links and bookmarks keep working.
+  async redirects() {
+    return [{ source: "/lobby", destination: "/canvas", permanent: true }];
+  },
   async headers() {
     return [{ source: "/:path*", headers: securityHeaders }];
   },

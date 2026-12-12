@@ -32,7 +32,7 @@ export default function NotFound() {
               drew.
             </p>
             <div className="mt-7 flex flex-wrap justify-center gap-2">
-              <Link href="/lobby" className={buttonClasses({ size: "lg" })}>
+              <Link href="/canvas" className={buttonClasses({ size: "lg" })}>
                 Your canvases
               </Link>
               <Link href="/" className={buttonClasses({ size: "lg", variant: "secondary" })}>

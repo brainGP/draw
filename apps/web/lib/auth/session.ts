@@ -27,7 +27,7 @@ export const getCurrentUser = cache(async (): Promise<CurrentUser | null> => {
 });
 
 /** For protected Server Components: returns the user or redirects to /login. */
-export async function requireUser(returnTo: string = "/lobby"): Promise<CurrentUser> {
+export async function requireUser(returnTo: string = "/canvas"): Promise<CurrentUser> {
   const user = await getCurrentUser();
   if (!user) {
     redirect(`/login?callbackUrl=${encodeURIComponent(safeCallbackPath(returnTo))}`);

@@ -2,8 +2,8 @@ import { expect, test } from "./fixtures";
 
 test.describe("lobby workflows", () => {
   test("signed-out visitors are sent to sign-in", async ({ page }) => {
-    await page.goto("/lobby");
-    await expect(page).toHaveURL(/\/login\?callbackUrl=%2Flobby/);
+    await page.goto("/canvas");
+    await expect(page).toHaveURL(/\/login\?callbackUrl=%2Fcanvas/);
     await expect(page.getByRole("button", { name: "Continue with Google" })).toBeVisible();
   });
 
@@ -14,7 +14,7 @@ test.describe("lobby workflows", () => {
   }) => {
     const ada = await makeUser("Ada Lovelace");
     await signIn(page, ada);
-    await page.goto("/lobby");
+    await page.goto("/canvas");
 
     await expect(page.getByRole("heading", { name: "Welcome back, Ada" })).toBeVisible();
     await expect(page.getByText("Start your first canvas")).toBeVisible();
@@ -53,7 +53,7 @@ test.describe("lobby workflows", () => {
       page.getByRole("button", { name: "Current colour #f4efe6" }).first(),
     ).toBeVisible();
 
-    await page.getByRole("link", { name: "Back to lobby" }).click();
+    await page.getByRole("link", { name: "Back to your canvases" }).click();
     const card = page.getByTestId("project-card").filter({ hasText: "Moonlit harbor" });
     await expect(card).toBeVisible();
     await expect(card.getByText("1080 × 1920")).toBeVisible();
@@ -79,7 +79,7 @@ test.describe("lobby workflows", () => {
     await seedProject(ada, { name: "apple sketch" });
     await seedProject(ada, { name: "Cherry blossom" });
     await signIn(page, ada);
-    await page.goto("/lobby");
+    await page.goto("/canvas");
 
     const cards = page.getByTestId("project-card");
     await expect(cards).toHaveCount(3);
@@ -138,7 +138,7 @@ test.describe("lobby workflows", () => {
     const id = await seedProject(ada, { name: "Old draft" });
     await seedProject(ada, { name: "Keeper" });
     await signIn(page, ada);
-    await page.goto("/lobby");
+    await page.goto("/canvas");
     const cards = page.getByTestId("project-card");
 
     // Cancel does nothing.
@@ -169,12 +169,12 @@ test.describe("lobby workflows", () => {
       .getByRole("button", { name: "Delete" })
       .click();
     await expect(cards).toHaveCount(1);
-    await page.goto("/lobby?view=trash");
+    await page.goto("/canvas?view=trash");
     await expect(page.getByRole("heading", { name: "Recently deleted" })).toBeVisible();
     await page.getByRole("button", { name: "Actions for Old draft" }).click();
     await page.getByRole("menuitem", { name: "Restore" }).click();
     await expect(page.getByText("Nothing here")).toBeVisible();
-    await page.goto("/lobby");
+    await page.goto("/canvas");
     await expect(cards).toHaveCount(2);
 
     // Delete forever.
@@ -184,7 +184,7 @@ test.describe("lobby workflows", () => {
       .getByRole("dialog", { name: "Delete canvas?" })
       .getByRole("button", { name: "Delete" })
       .click();
-    await page.goto("/lobby?view=trash");
+    await page.goto("/canvas?view=trash");
     await page.getByRole("button", { name: "Actions for Old draft" }).click();
     await page.getByRole("menuitem", { name: "Delete forever" }).click();
     await page
@@ -204,12 +204,12 @@ test.describe("lobby workflows", () => {
     const ada = await makeUser("Ada", { projectCount: 99 });
     await seedProject(ada, { name: "Number 100" });
     await signIn(page, ada);
-    await page.goto("/lobby");
+    await page.goto("/canvas");
     await expect(page.getByTestId("quota-summary")).toHaveText("100 of 100 canvases used");
     await expect(page.getByRole("button", { name: "New canvas" }).first()).toBeDisabled();
 
     // Even if the UI is bypassed (deep link), the dialog and the API refuse.
-    await page.goto("/lobby?new=1");
+    await page.goto("/canvas?new=1");
     const dialog = page.getByRole("dialog", { name: "New canvas" });
     await expect(dialog.getByText(/reached the limit of 100 canvases/)).toBeVisible();
     await expect(dialog.getByRole("button", { name: "Create canvas" })).toBeDisabled();
@@ -234,7 +234,7 @@ test.describe("lobby workflows", () => {
 
     await page.goto(`/canvas/${secret}`);
     await expect(page.getByRole("heading", { name: "Canvas not found" })).toBeVisible();
-    await page.goto("/lobby");
+    await page.goto("/canvas");
     await expect(page.getByText("Bob's secret")).toHaveCount(0);
     const res = await page.request.get(`/api/projects/${secret}`);
     expect(res.status()).toBe(404);
@@ -253,7 +253,7 @@ test.describe("lobby workflows", () => {
       collaborators: [{ userId: ada.id, role: "viewer", addedBy: bob.id, addedAt: new Date() }],
     });
     await signIn(page, ada);
-    await page.goto("/lobby?view=shared");
+    await page.goto("/canvas?view=shared");
     const card = page.getByTestId("project-card").filter({ hasText: "Happy trees" });
     await expect(card.getByText("View only")).toBeVisible();
     await card.getByRole("button", { name: "Actions for Happy trees" }).click();
