@@ -142,7 +142,7 @@ export default function LandingPage() {
                     </h2>
                     <p className="mt-2 max-w-2xl text-paper/80">
                       Start a room, share its code, and see your friends&apos; strokes appear as
-                      they draw. Up to 8 people, right in the browser.
+                      they draw. Up to 16 people, right in the browser.
                     </p>
                   </div>
                 </div>

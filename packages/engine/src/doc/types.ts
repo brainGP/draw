@@ -51,6 +51,8 @@ export type StrokeOp = OpBase & {
   k: "stroke";
   brush: string;
   color: number;
+  /** Blend brushes: the colour the stroke blends towards (see BrushParams.dynamics.blend). */
+  color2?: number;
   seed: number;
   samples: Uint8Array;
   cont?: string;

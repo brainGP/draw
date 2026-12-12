@@ -18,6 +18,8 @@ export type FillStyle = "solid" | "linear" | "radial";
 export type FillOptions = {
   /** 0–255: how different (largest channel difference) a pixel may be and still be filled. */
   tolerance: number;
+  /** Close openings in outlines up to about 2 × gap px wide (0: off). */
+  gap?: number;
   /** Grow the area by this many px, under the antialiased edge of line art. */
   expand: number;
   /** Feather (blur) radius in px: 0 = crisp edge. */
@@ -52,6 +54,11 @@ export type Rect = { x: number; y: number; w: number; h: number };
  * Pixels connected (4-way) to (x, y) whose colour is within `tolerance` of the seed's.
  * `rgba` is the w × h composite. Returns a 0/1 mask and the area's bounds, or null when the
  * point is outside the image.
+ *
+ * `gap` (px) closes openings in outlines up to about 2 × gap wide, so tapping inside a
+ * circle that wasn't quite closed fills the circle, not everything around it: the fill
+ * first spreads only where it is more than `gap` px from any line (so it can't squeeze
+ * through a small opening), then grows back up to `gap` px into the corners it skipped.
  */
 export function floodMask(
   rgba: Uint8Array | Uint8ClampedArray,
@@ -60,6 +67,7 @@ export function floodMask(
   x: number,
   y: number,
   tolerance: number,
+  gap = 0,
 ): { mask: Uint8Array; bounds: Rect; count: number } | null {
   x = Math.floor(x);
   y = Math.floor(y);
@@ -70,32 +78,50 @@ export function floodMask(
   const b0 = rgba[s + 2];
   const a0 = rgba[s + 3];
   const tol = Math.max(0, Math.min(255, tolerance));
-  const mask = new Uint8Array(w * h);
-  const near = (i: number) => {
-    const p = i * 4;
-    return (
+  const n = w * h;
+  // Which pixels may be filled at all: close enough to the colour under the tap.
+  const open = new Uint8Array(n);
+  for (let i = 0, p = 0; i < n; i++, p += 4)
+    open[i] =
       Math.abs(rgba[p] - r0) <= tol &&
       Math.abs(rgba[p + 1] - g0) <= tol &&
       Math.abs(rgba[p + 2] - b0) <= tol &&
       Math.abs(rgba[p + 3] - a0) <= tol
-    );
-  };
-  let x0 = x;
-  let x1 = x;
-  let y0 = y;
-  let y1 = y;
+        ? 1
+        : 0;
+  const seed = y * w + x;
+  const g = Math.max(0, Math.min(64, Math.round(gap)));
+  if (g > 0) {
+    const dist = lineDistance(open, w, h, g + 1);
+    if (dist[seed] > g) {
+      const core = new Uint8Array(n);
+      for (let i = 0; i < n; i++) core[i] = dist[i] > g ? 1 : 0;
+      const inner = scanFill(core, w, h, seed);
+      return regrow(inner.mask, open, w, h, g + 1);
+    }
+    // Tapped in a spot narrower than the gap (a small pocket): fill it plainly.
+  }
+  return scanFill(open, w, h, seed);
+}
+
+/** Scanline flood over `pass` (1 = may fill) from `seed`. */
+function scanFill(pass: Uint8Array, w: number, h: number, seed: number) {
+  const mask = new Uint8Array(w * h);
+  let x0 = w;
+  let x1 = -1;
+  let y0 = h;
+  let y1 = -1;
   let count = 0;
-  // Scanline fill: each stack entry is a seed pixel; fill its whole run, queue the rows around.
-  const stack: number[] = [y * w + x];
+  const stack: number[] = [seed];
   while (stack.length) {
     const i = stack.pop()!;
-    if (mask[i]) continue;
+    if (mask[i] || !pass[i]) continue;
     const py = (i / w) | 0;
-    let l = i - py * w;
-    let r = l;
     const row = py * w;
-    while (l > 0 && !mask[row + l - 1] && near(row + l - 1)) l--;
-    while (r < w - 1 && !mask[row + r + 1] && near(row + r + 1)) r++;
+    let l = i - row;
+    let r = l;
+    while (l > 0 && !mask[row + l - 1] && pass[row + l - 1]) l--;
+    while (r < w - 1 && !mask[row + r + 1] && pass[row + r + 1]) r++;
     for (let px = l; px <= r; px++) mask[row + px] = 1;
     count += r - l + 1;
     if (l < x0) x0 = l;
@@ -108,12 +134,90 @@ export function floodMask(
       let inRun = false;
       for (let px = l; px <= r; px++) {
         const j = nrow + px;
-        const ok = !mask[j] && near(j);
+        const ok = !mask[j] && pass[j] === 1;
         if (ok && !inRun) stack.push(j);
         inRun = ok;
       }
     }
   }
+  if (x1 < 0) return { mask, bounds: { x: 0, y: 0, w: 0, h: 0 }, count: 0 };
+  return { mask, bounds: { x: x0, y: y0, w: x1 - x0 + 1, h: y1 - y0 + 1 }, count };
+}
+
+/**
+ * Chessboard distance (px) from each open pixel to the nearest closed one, capped at `cap`
+ * (closed pixels are 0). The image edge doesn't count as a line.
+ */
+function lineDistance(open: Uint8Array, w: number, h: number, cap: number): Uint8Array {
+  const d = new Uint8Array(w * h);
+  for (let i = 0; i < d.length; i++) d[i] = open[i] ? cap : 0;
+  for (let y = 0; y < h; y++)
+    for (let x = 0; x < w; x++) {
+      const i = y * w + x;
+      if (!d[i]) continue;
+      let m = d[i];
+      if (x > 0) m = Math.min(m, d[i - 1] + 1);
+      if (y > 0) {
+        m = Math.min(m, d[i - w] + 1);
+        if (x > 0) m = Math.min(m, d[i - w - 1] + 1);
+        if (x < w - 1) m = Math.min(m, d[i - w + 1] + 1);
+      }
+      d[i] = m;
+    }
+  for (let y = h - 1; y >= 0; y--)
+    for (let x = w - 1; x >= 0; x--) {
+      const i = y * w + x;
+      if (!d[i]) continue;
+      let m = d[i];
+      if (x < w - 1) m = Math.min(m, d[i + 1] + 1);
+      if (y < h - 1) {
+        m = Math.min(m, d[i + w] + 1);
+        if (x < w - 1) m = Math.min(m, d[i + w + 1] + 1);
+        if (x > 0) m = Math.min(m, d[i + w - 1] + 1);
+      }
+      d[i] = m;
+    }
+  return d;
+}
+
+/** Grows `mask` by up to `steps` px (8-way) over open pixels: back into corners and edges. */
+function regrow(mask: Uint8Array, open: Uint8Array, w: number, h: number, steps: number) {
+  let frontier: number[] = [];
+  for (let i = 0; i < mask.length; i++) if (mask[i]) frontier.push(i);
+  for (let s = 0; s < steps && frontier.length; s++) {
+    const next: number[] = [];
+    for (const i of frontier) {
+      const x = i % w;
+      const y = (i / w) | 0;
+      for (let dy = -1; dy <= 1; dy++) {
+        const ny = y + dy;
+        if (ny < 0 || ny >= h) continue;
+        for (let dx = -1; dx <= 1; dx++) {
+          const nx = x + dx;
+          if (nx < 0 || nx >= w) continue;
+          const j = ny * w + nx;
+          if (mask[j] || !open[j]) continue;
+          mask[j] = 1;
+          next.push(j);
+        }
+      }
+    }
+    frontier = next;
+  }
+  let x0 = w;
+  let x1 = -1;
+  let y0 = h;
+  let y1 = -1;
+  let count = 0;
+  for (let y = 0; y < h; y++)
+    for (let x = 0; x < w; x++)
+      if (mask[y * w + x]) {
+        count++;
+        if (x < x0) x0 = x;
+        if (x > x1) x1 = x;
+        if (y < y0) y0 = y;
+        if (y > y1) y1 = y;
+      }
   return { mask, bounds: { x: x0, y: y0, w: x1 - x0 + 1, h: y1 - y0 + 1 }, count };
 }
 
@@ -321,7 +425,14 @@ export class FillTooDetailedError extends Error {
 export async function fillPieces(
   rgba: Uint8Array,
   area: Rect,
-  meta: { author: string; color: number; tolerance: number; soft: boolean; now?: number },
+  meta: {
+    author: string;
+    color: number;
+    tolerance: number;
+    soft: boolean;
+    gap?: number;
+    now?: number;
+  },
 ): Promise<FillPiece[]> {
   const pieces: FillPiece[] = [];
   const now = meta.now ?? Date.now();
@@ -382,7 +493,7 @@ export async function fillPieces(
           tolerance: Math.max(0, Math.min(255, meta.tolerance)),
           contiguous: true,
           sampleAll: true,
-          gap: 0,
+          gap: Math.max(0, Math.min(64, Math.round(meta.gap ?? 0))),
           aa: meta.soft,
           color: meta.color,
         },

@@ -142,6 +142,7 @@ type LiveStroke = {
   layerId: string;
   brush: BrushParams;
   color: number;
+  color2: number;
   dabs: DabList;
   /** Dabs already drawn into stroke tiles. */
   drawn: number;
@@ -490,12 +491,18 @@ export class Renderer {
    * caller and only grows; call `liveDabsAdded` after appending. Dabs are drawn into stroke
    * tiles at frame time (frame-aligned), never in the input handler.
    */
-  beginLiveStroke(layerId: string, brush: BrushParams, color: number, dabs: DabList) {
+  beginLiveStroke(
+    layerId: string,
+    brush: BrushParams,
+    color: number,
+    dabs: DabList,
+    color2: number = color,
+  ) {
     const sup = brushSupported(brush);
     if (!sup.ok) throw new Error(`brush not supported yet: ${sup.reason}`);
     this.cancelLiveStroke();
     this.setActiveLayer(layerId);
-    this.live = { layerId, brush, color, dabs, drawn: 0, tiles: new Map() };
+    this.live = { layerId, brush, color, color2, dabs, drawn: 0, tiles: new Map() };
   }
 
   liveDabsAdded() {
@@ -786,7 +793,7 @@ export class Renderer {
       ]),
       patch: program(S.patchVert, S.patchFrag, ["uDst", "uTile", "uPatch"]),
       down: program(S.fullscreenVert, S.downsampleFrag, ["uSrc", "uLevel", "uSlice"]),
-      dab: program(S.dabVert, S.dabFrag, ["uOrigin", "uTile", "uColor", "uDither"]),
+      dab: program(S.dabVert, S.dabFrag, ["uOrigin", "uTile", "uColor", "uColor2", "uDither"]),
       merge: program(S.fullscreenVert, S.mergeFrag, ["uStroke", "uSlice", "uOpacity"]),
     };
     const emptyVao = gl.createVertexArray()!;
@@ -1495,6 +1502,7 @@ export class Renderer {
     ty: number,
     brush: BrushParams,
     color: number,
+    color2: number = color,
   ) {
     const gl = this.gl;
     const r = this.res!;
@@ -1505,6 +1513,7 @@ export class Renderer {
     gl.uniform2f(p.u.uOrigin, tx * TILE_SIZE, ty * TILE_SIZE);
     gl.uniform1f(p.u.uTile, TILE_SIZE);
     gl.uniform3f(p.u.uColor, ...rgb(color));
+    gl.uniform3f(p.u.uColor2, ...rgb(color2));
     gl.uniform1i(p.u.uDither, r.strokeFormat === "rgba8" ? 1 : 0);
     gl.bindBuffer(gl.ARRAY_BUFFER, r.dabBuf);
     const out = this.dabScratch;
@@ -1559,7 +1568,7 @@ export class Renderer {
     this.state.clearColor(0, 0, 0, 0);
     this.gl.clear(this.gl.COLOR_BUFFER_BIT);
     const dabs = this.dabsOf(src);
-    if (dabs) this.drawDabs(dabs, 0, dabs.n, tx, ty, src.brush, src.color);
+    if (dabs) this.drawDabs(dabs, 0, dabs.n, tx, ty, src.brush, src.color, src.color2);
   }
 
   /** Draws the live stroke's new dabs into its stroke tiles, allocating tiles as needed. */
@@ -1598,7 +1607,7 @@ export class Renderer {
         this.gl.clear(this.gl.COLOR_BUFFER_BIT);
       }
       const [tx, ty] = tk.split(":").map(Number);
-      this.drawDabs(live.dabs, from, to, tx, ty, live.brush, live.color);
+      this.drawDabs(live.dabs, from, to, tx, ty, live.brush, live.color, live.color2);
     }
     live.drawn = to;
   }

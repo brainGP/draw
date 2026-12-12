@@ -32,6 +32,8 @@ export type StrokeSource = {
   brush: BrushParams;
   brushHash: string;
   color: number;
+  /** Blend brushes: the second colour (absent: same as color). */
+  color2?: number;
   seed: number;
   /** Union of the ops' bboxes (canvas px). */
   x: number;
@@ -109,6 +111,7 @@ export function planLayer(
         prev.opIds[prev.opIds.length - 1] === op.cont &&
         prev.brushHash === op.brush &&
         prev.color === op.color &&
+        prev.color2 === op.color2 &&
         prev.seed === op.seed
       ) {
         prev.opIds.push(op.id);
@@ -129,6 +132,7 @@ export function planLayer(
         brush,
         brushHash: op.brush,
         color: op.color,
+        ...(op.color2 !== undefined ? { color2: op.color2 } : {}),
         seed: op.seed,
         x: op.bbox[0],
         y: op.bbox[1],

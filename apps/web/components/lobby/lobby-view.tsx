@@ -31,6 +31,7 @@ import { type ProjectScope, type SortKey } from "@/lib/projects/constants";
 import type { ProjectDTO } from "@/lib/projects/schemas";
 import { DrawTogether } from "@/components/rooms/draw-together";
 import { cn } from "@/lib/utils";
+import { useHydrated } from "@/lib/use-hydrated";
 import { PageBanner } from "@/components/page-banner";
 
 import { NewCanvasDialog } from "./new-canvas-dialog";
@@ -112,6 +113,7 @@ export function LobbyView({
   const list = useProjectList(listParams);
   const items = list.data?.pages.flatMap((p) => p.items) ?? [];
   const quota = useQuota();
+  const hydrated = useHydrated();
   const atLimit = Boolean(quota.data && quota.data.used >= quota.data.limit);
 
   const showRecent = view === "home" && !q;
@@ -214,7 +216,9 @@ export function LobbyView({
           motif="ribbon"
           badge="Ready, set, draw!"
           title={firstName ? `Welcome back, ${firstName}` : "Welcome back"}
-          subtitle={quota.data ? `${quota.data.used} of ${quota.data.limit} canvases used` : " "}
+          subtitle={
+            hydrated && quota.data ? `${quota.data.used} of ${quota.data.limit} canvases used` : " "
+          }
           subtitleTestId="quota-summary"
           action={
             <Button

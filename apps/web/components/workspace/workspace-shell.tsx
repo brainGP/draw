@@ -28,6 +28,7 @@ import {
 } from "lucide-react";
 import { createDrawingStartedNotifier, syncDrawingStarted } from "@/lib/drawing/drawing-started";
 import { Studio, type StudioState, type ToolId } from "@/lib/drawing/studio";
+import { CanvasHome } from "./canvas-home";
 import {
   comboFromEvent,
   comboText,
@@ -91,8 +92,8 @@ export type WorkspaceRoom = {
   lock: string | null;
   /** The room bar, shown under the top bar. */
   bar?: ReactNode;
-  /** Anything floating above the canvas (the side-by-side viewer). */
-  children?: ReactNode;
+  /** Anything floating above the canvas (the side-by-side viewer); a function gets the studio. */
+  children?: ReactNode | ((studio: Studio) => ReactNode);
   /** Width (px) kept free on the right on tablets and desktops, e.g. for the viewer. */
   reserveRight?: number;
   /** Where the back arrow goes (default: the lobby). */
@@ -253,6 +254,7 @@ export function WorkspaceShell({
           className="pointer-events-none absolute inset-0 z-[4] h-full w-full"
         />
         <BrushCursor studio={studio} canvasRef={canvasRef} />
+        <CanvasHome studio={studio} />
 
         {/* Save state for tests and tooling only; problems are shown by the notices. */}
         <span hidden data-testid="save-status" data-state={state.save} />
@@ -268,7 +270,7 @@ export function WorkspaceShell({
             {room.bar}
           </div>
         )}
-        {room?.children}
+        {typeof room?.children === "function" ? room.children(studio) : room?.children}
 
         {/* Tool rail: tablet and desktop */}
         <nav
@@ -623,13 +625,16 @@ function TopBar({
           disabled={state.status !== "ready"}
           icon={<Download size={18} />}
         />
+      </div>
+      {/* Bottom-left corner, out of the way of drawing (keyboards only: hidden on phones). */}
+      <div className="pointer-events-auto fixed bottom-3 left-3 z-20 rounded-full bg-paper p-1 max-md:hidden">
         <BarButton
           label="Keyboard shortcuts"
           shortcut="shortcuts"
           testId="shortcuts-button"
+          side="right"
           onClick={() => setKeysOpen(true)}
           icon={<Keyboard size={18} />}
-          className="max-md:hidden"
         />
       </div>
       {keysOpen && <ShortcutsDialog open={keysOpen} onOpenChange={setKeysOpen} />}
@@ -709,6 +714,7 @@ function BarButton({
   className,
   shortcut,
   testId,
+  side,
 }: {
   label: string;
   onClick: () => void;
@@ -718,10 +724,11 @@ function BarButton({
   /** Shows the action's keys in the hint and the accessible name. */
   shortcut?: ShortcutId;
   testId?: string;
+  side?: "top" | "right" | "bottom" | "left";
 }) {
   const combo = useShortcut(shortcut);
   return (
-    <Hint label={label} shortcut={shortcut}>
+    <Hint label={label} shortcut={shortcut} side={side}>
       <button
         type="button"
         aria-label={combo ? `${label} (${comboText(combo)})` : label}

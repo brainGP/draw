@@ -178,11 +178,30 @@ export function BrushGlyph({ id, light }: { id: Engine.BrushPresetId; light?: bo
     pencil: 1.5,
     ink: 2.5,
     marker: 5,
+    blend: 5,
     airbrush: 6,
     "soft-eraser": 6,
     eraser: 4,
   };
   const erase = id === "eraser" || id === "soft-eraser";
+  if (id === "blend")
+    return (
+      <svg width="26" height="14" viewBox="0 0 22 14" aria-hidden className="shrink-0">
+        <defs>
+          <linearGradient id="dt-blend-glyph" x1="0" x2="1" y1="0" y2="0">
+            <stop offset="0" stopColor="#ffcf3f" />
+            <stop offset="1" stopColor="#ff5fa2" />
+          </linearGradient>
+        </defs>
+        <path
+          d="M2 10 C 6 2, 10 2, 12 7 S 18 12, 20 4"
+          fill="none"
+          stroke="url(#dt-blend-glyph)"
+          strokeWidth={w[id]}
+          strokeLinecap="round"
+        />
+      </svg>
+    );
   return (
     <svg width="26" height="14" viewBox="0 0 22 14" aria-hidden className="shrink-0">
       <path

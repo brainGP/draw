@@ -32,12 +32,15 @@ export type FillSettings = {
   expand: number;
   /** px */
   soften: number;
+  /** Close openings in lines up to about 2 × this many px (0: off). */
+  gap: number;
 };
 export const DEFAULT_FILL_SETTINGS: FillSettings = {
   style: "solid",
   tolerance: 40,
   expand: 1,
   soften: 0,
+  gap: 16,
 };
 export type StudioStatus = "loading" | "ready" | "unsupported" | "error";
 
@@ -299,12 +302,14 @@ export class Studio {
             this.fitted = true;
             this.fit();
           } else if (this.fittedView) this.fit();
+          this.emitView();
         }),
       );
 
       const tool = new engine.BrushTool({ store, renderer, author: userId });
       this.tool = tool;
       tool.color = this.state.color;
+      tool.color2 = this.state.secondaryColor;
       // Live strokes: yours go to the room as you draw; theirs appear on the live overlay.
       const liveOut = room?.connection
         ? new LiveSender({
@@ -413,6 +418,7 @@ export class Studio {
   private disposing: Promise<void> = Promise.resolve();
 
   dispose(): Promise<void> {
+    this.stopFollow();
     const done = this.disposeRun();
     this.disposing = done.catch(() => {});
     return done;
@@ -679,13 +685,17 @@ export class Studio {
   }
 
   setSecondaryColor(color: number) {
+    if (this.tool) this.tool.color2 = color;
     this.set({ secondaryColor: color });
   }
 
   /** Swaps primary and secondary (X). */
   swapColors() {
     const { color, secondaryColor } = this.state;
-    if (this.tool) this.tool.color = secondaryColor;
+    if (this.tool) {
+      this.tool.color = secondaryColor;
+      this.tool.color2 = color;
+    }
     this.set({ color: secondaryColor, secondaryColor: color });
   }
 
@@ -748,6 +758,51 @@ export class Studio {
     this.fittedView = true;
   }
 
+  /* ------------------------------------------------ follow (watching someone) */
+
+  private followTarget: { x: number; y: number } | null = null;
+  private followRaf = 0;
+
+  /**
+   * Watching someone draw: glides the view so canvas point (x, y), where their pen is, stays
+   * in the middle, zoomed in to about 2.2 × the fitted size (or closer, if already closer).
+   */
+  followPoint(x: number, y: number) {
+    this.followTarget = { x, y };
+    if (!this.followRaf && typeof requestAnimationFrame !== "undefined")
+      this.followRaf = requestAnimationFrame(this.followStep);
+  }
+
+  /** Stops following; `refit` goes back to the whole canvas. */
+  stopFollow(refit = false) {
+    this.followTarget = null;
+    if (this.followRaf) cancelAnimationFrame(this.followRaf);
+    this.followRaf = 0;
+    if (refit) this.fit();
+  }
+
+  private followStep = () => {
+    this.followRaf = 0;
+    const r = this.renderer;
+    const t = this.followTarget;
+    const m = this.store?.meta;
+    if (!r || !t || !m || !this.engine) return;
+    const v = r.viewport;
+    const fitted = this.engine.fitCamera({ w: v.cssW, h: v.cssH }, { w: m.width, h: m.height }, 8);
+    const want = this.engine.clampScale(Math.max(r.camera.scale, fitted.scale * 2.2));
+    let cam = r.camera;
+    const mid = { x: v.cssW / 2, y: v.cssH / 2 };
+    if (cam.scale < want - 1e-4)
+      cam = this.engine.zoomAt(cam, mid, cam.scale + (want - cam.scale) * 0.25);
+    const p = this.engine.canvasToView(cam, t);
+    const dx = mid.x - p.x;
+    const dy = mid.y - p.y;
+    cam = this.engine.panBy(cam, dx * 0.18, dy * 0.18);
+    this.setCamera(cam);
+    if (Math.abs(dx) > 0.5 || Math.abs(dy) > 0.5 || cam.scale < want - 1e-4)
+      this.followRaf = requestAnimationFrame(this.followStep);
+  };
+
   zoomBy(dir: 1 | -1, at?: { x: number; y: number }) {
     const r = this.renderer;
     if (!r || !this.engine) return;
@@ -776,6 +831,78 @@ export class Studio {
     if (!fromFit) this.fittedView = false;
     this.renderer?.setCamera(c);
     if (Math.abs(c.scale - this.state.zoom) > 1e-6) this.set({ zoom: c.scale });
+    this.emitView();
+  }
+
+  /* ------------------------------------- view listeners (things drawn beside the canvas) */
+
+  private viewListeners = new Set<Listener>();
+  /** Called whenever the camera or the view's size changes (pan, zoom, fit, resize). */
+  subscribeView = (l: Listener) => {
+    this.viewListeners.add(l);
+    return () => this.viewListeners.delete(l);
+  };
+  private emitView() {
+    for (const l of this.viewListeners) l();
+  }
+
+  /**
+   * The canvas → view mapping as a CSS matrix (a, b, c, d, e, f), view px relative to the
+   * artboard element; null until the renderer is up.
+   */
+  viewMatrix(): [number, number, number, number, number, number] | null {
+    const r = this.renderer;
+    if (!r || !this.engine) return null;
+    const o = this.engine.canvasToView(r.camera, { x: 0, y: 0 });
+    const x = this.engine.canvasToView(r.camera, { x: 1, y: 0 });
+    const y = this.engine.canvasToView(r.camera, { x: 0, y: 1 });
+    return [x.x - o.x, x.y - o.y, y.x - o.x, y.y - o.y, o.x, o.y];
+  }
+
+  /**
+   * When your canvas is (nearly) out of sight: where, on the edge of the free view, to point
+   * back to it (view px) and the direction (radians, 0 = right). Null while it's in view.
+   */
+  homeGuide(): { x: number; y: number; angle: number } | null {
+    const r = this.renderer;
+    const m = this.store?.meta;
+    if (!r || !m || !this.engine) return null;
+    const v = r.viewport;
+    if (v.cssW <= 0 || v.cssH <= 0) return null;
+    const { top, right, bottom, left } = this.insets;
+    const box = { x0: left, y0: top, x1: v.cssW - right, y1: v.cssH - bottom };
+    if (box.x1 - box.x0 < 80 || box.y1 - box.y0 < 80) return null;
+    const pts = [
+      { x: 0, y: 0 },
+      { x: m.width, y: 0 },
+      { x: 0, y: m.height },
+      { x: m.width, y: m.height },
+    ].map((p) => this.engine!.canvasToView(r.camera, p));
+    const cx0 = Math.min(...pts.map((p) => p.x));
+    const cx1 = Math.max(...pts.map((p) => p.x));
+    const cy0 = Math.min(...pts.map((p) => p.y));
+    const cy1 = Math.max(...pts.map((p) => p.y));
+    const ox = Math.max(0, Math.min(cx1, box.x1) - Math.max(cx0, box.x0));
+    const oy = Math.max(0, Math.min(cy1, box.y1) - Math.max(cy0, box.y0));
+    // Still in sight if a fair piece of it shows (a sliver at the edge doesn't count).
+    const seen = ox * oy;
+    const boxArea = (box.x1 - box.x0) * (box.y1 - box.y0);
+    const canvasArea = Math.max(1, (cx1 - cx0) * (cy1 - cy0));
+    if (seen > 0.06 * boxArea || seen > 0.4 * canvasArea) return null;
+    const mx = (box.x0 + box.x1) / 2;
+    const my = (box.y0 + box.y1) / 2;
+    const dx = (cx0 + cx1) / 2 - mx;
+    const dy = (cy0 + cy1) / 2 - my;
+    const angle = Math.atan2(dy, dx);
+    // Walk from the middle toward the canvas until the edge of the free view (inset a little).
+    const hx = (box.x1 - box.x0) / 2 - 90;
+    const hy = (box.y1 - box.y0) / 2 - 36;
+    const t = Math.min(
+      Math.abs(dx) > 1e-6 ? Math.max(0, hx) / Math.abs(dx) : Infinity,
+      Math.abs(dy) > 1e-6 ? Math.max(0, hy) / Math.abs(dy) : Infinity,
+      1,
+    );
+    return { x: mx + dx * t, y: my + dy * t, angle };
   }
 
   /* ------------------------------------------------- gestures and input */
@@ -1149,6 +1276,7 @@ export class Studio {
     fill.tolerance = Math.max(0, Math.min(255, Math.round(fill.tolerance)));
     fill.expand = Math.max(0, Math.min(8, Math.round(fill.expand)));
     fill.soften = Math.max(0, Math.min(40, Math.round(fill.soften)));
+    fill.gap = Math.max(0, Math.min(32, Math.round(fill.gap)));
     this.set({ fill });
     saveFillSettings(fill);
   }
@@ -1293,7 +1421,15 @@ export class Studio {
       );
       if (!info || !img) throw new Error("The canvas couldn't be read. Try again.");
       const k = iw / W;
-      const flood = engine.floodMask(img, iw, ih, at.x * k, at.y * k, this.state.fill.tolerance);
+      const flood = engine.floodMask(
+        img,
+        iw,
+        ih,
+        at.x * k,
+        at.y * k,
+        this.state.fill.tolerance,
+        this.state.fill.gap * k,
+      );
       if (!flood) return false;
       let mask = flood.mask;
       let bounds = flood.bounds;
@@ -1327,6 +1463,7 @@ export class Studio {
         color: this.state.color,
         tolerance: f.tolerance,
         soft: f.soften > 0,
+        gap: f.gap,
       });
       if (!pieces.length || this.state.activeLayerId !== layerId || this.blockReason(layerId))
         return false;
@@ -1603,6 +1740,7 @@ function loadFillSettings(): FillSettings {
       tolerance: num(raw.tolerance, DEFAULT_FILL_SETTINGS.tolerance, 255),
       expand: num(raw.expand, DEFAULT_FILL_SETTINGS.expand, 8),
       soften: num(raw.soften, DEFAULT_FILL_SETTINGS.soften, 40),
+      gap: num(raw.gap, DEFAULT_FILL_SETTINGS.gap, 32),
     };
   } catch {
     return { ...DEFAULT_FILL_SETTINGS };

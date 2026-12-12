@@ -22,6 +22,15 @@ async function person(
   return { page, user, close: () => context.close() };
 }
 
+/** Zooms the view out a few steps around the left edge (ctrl + wheel, like a trackpad pinch). */
+async function zoomOut(page: Page) {
+  const vp = page.viewportSize()!;
+  await page.mouse.move(110, vp.height / 2);
+  await page.keyboard.down("Control");
+  for (let i = 0; i < 2; i++) await page.mouse.wheel(0, 60);
+  await page.keyboard.up("Control");
+}
+
 /** Ada makes a room of `mode` in the lobby; returns its code. */
 async function createRoom(page: Page, mode: "shared" | "side-by-side" | "relay") {
   await page.goto("/canvas");
@@ -171,17 +180,18 @@ test("side by side: everyone draws on their own canvas and watches the other liv
     for (const p of [ada, bo]) {
       await p.page.goto(`/room/${code}?e2e=1`);
       await ready(p.page);
-      await expect(p.page.getByTestId("canvas-peek")).toBeVisible();
+      // The other canvas sits on the surface right next to yours, live.
+      await expect(p.page.getByTestId("surface-tile")).toHaveCount(1);
+      await expect(p.page.getByTestId("see-everyone")).toHaveCount(0);
       await expect(p.page.getByTestId("peek-artboard")).toHaveAttribute("data-status", "ready", {
         timeout: 20_000,
       });
     }
     await expect(ada.page.getByTestId("workspace-title")).toContainText("Ada");
     await expect(bo.page.getByTestId("workspace-title")).toContainText("Bo");
-    await expect(bo.page.getByRole("tab", { name: /Ada/ })).toHaveAttribute(
-      "aria-selected",
-      "true",
-    );
+    // Nothing is pinned until you choose: the side panel stays away.
+    await expect(bo.page.getByTestId("surface-tile")).toHaveAttribute("aria-label", "Ada's canvas");
+    await expect(bo.page.getByTestId("canvas-peek")).toHaveCount(0);
 
     await scribble(ada.page);
     await scribble(bo.page);
@@ -201,6 +211,87 @@ test("side by side: everyone draws on their own canvas and watches the other liv
   } finally {
     await ada.close();
     await bo.close();
+  }
+});
+
+test("side by side, after the start: a friend asks, the host admits; pin, unpin and follow", async ({
+  browser,
+  makeUser,
+  signIn,
+}) => {
+  const ada = await person(browser, await makeUser("Ada"), signIn);
+  const bo = await person(browser, await makeUser("Bo"), signIn);
+  const cy = await person(browser, await makeUser("Cy"), signIn);
+  try {
+    const code = await createRoom(ada.page, "side-by-side");
+    await joinWithCode(bo.page, code);
+    await start(ada.page);
+    await ada.page.goto(`/room/${code}?e2e=1`);
+    await ready(ada.page);
+
+    // Cy arrives late: the room has started, so Cy asks.
+    await cy.page.goto(`/room/${code}`);
+    await cy.page.getByRole("button", { name: "Ask to join" }).click();
+    await expect(cy.page.getByTestId("join-waiting")).toBeVisible();
+
+    // The host sees who's knocking, and lets them in.
+    const knock = ada.page.getByTestId("join-requests");
+    await expect(knock).toContainText("Cy");
+    await expect(knock).toContainText("wants to join");
+    await knock.getByRole("button", { name: "Admit" }).click();
+    await expect(knock).toBeHidden();
+
+    // Cy goes straight in, with a canvas of their own.
+    await expect(cy.page.getByTestId("workspace")).toHaveAttribute("data-status", "ready", {
+      timeout: 30_000,
+    });
+    await expect(cy.page.getByTestId("workspace-title")).toContainText("Cy");
+
+    // Everyone's canvas is on Cy's surface, next to Cy's own: Cy first, then Ada and Bo in one
+    // row (up to 4 a row). Nothing is pinned yet, so there's no side panel.
+    const surface = cy.page.getByTestId("surface");
+    await expect(surface.getByTestId("surface-you")).toContainText("You");
+    await expect(surface.getByTestId("surface-tile")).toHaveCount(2);
+    await expect(cy.page.getByTestId("canvas-peek")).toHaveCount(0);
+    await zoomOut(cy.page);
+    const xs = await surface
+      .locator("[data-testid=surface-you], [data-testid=surface-tile]")
+      .evaluateAll((els) => els.map((e) => e.getBoundingClientRect()));
+    expect(new Set(xs.map((b) => Math.round(b.top))).size).toBe(1); // one row
+    expect(xs[0].left).toBeLessThan(xs[1].left);
+    expect(xs[1].left).toBeLessThan(xs[2].left);
+    await expect(surface.getByTestId("peek-artboard")).toHaveCount(2);
+
+    // Pin Bo, then Ada: both show big at the side. Unpin Ada: only Bo stays.
+    const peek = cy.page.getByTestId("canvas-peek");
+    await surface.getByRole("button", { name: "Pin Bo's canvas" }).click();
+    await expect(peek.getByTestId("pinned-canvas")).toHaveAttribute("aria-label", "Bo's canvas");
+    await surface.getByRole("button", { name: "Pin Ada's canvas" }).click();
+    await expect(peek.getByTestId("pinned-canvas")).toHaveCount(2);
+    await peek.getByRole("button", { name: "Unpin Ada's canvas" }).click();
+    await expect(peek.getByTestId("pinned-canvas")).toHaveCount(1);
+    await expect(peek.getByTestId("pinned-canvas")).toHaveAttribute("aria-label", "Bo's canvas");
+    await expect(surface.getByRole("button", { name: "Pin Ada's canvas" })).toBeVisible();
+    // Unpinning from the surface works too; the panel goes away with the last pin.
+    await surface.getByRole("button", { name: "Unpin Bo's canvas" }).click();
+    await expect(peek).toHaveCount(0);
+
+    // Watch Ada live from the surface: she's pinned and her pen is followed.
+    await surface.getByRole("button", { name: "Watch Ada live" }).click();
+    const adaPinned = peek.getByTestId("pinned-canvas").filter({ hasText: "Ada" });
+    const watch = adaPinned.getByTestId("watch-live");
+    await expect(watch).toHaveAttribute("aria-pressed", "true");
+    await expect(watch).toContainText("Following Ada");
+    await expect(adaPinned.getByTestId("peek-artboard")).toHaveAttribute("data-following", "true");
+    await scribble(ada.page, { hold: true });
+    await ada.page.mouse.up();
+    await watch.click();
+    await expect(watch).toHaveAttribute("aria-pressed", "false");
+    await expect(watch).toContainText("Watching live");
+  } finally {
+    await ada.close();
+    await bo.close();
+    await cy.close();
   }
 });
 
@@ -228,7 +319,14 @@ test("relay: canvases swap at the host's signal, then the gallery shows them all
     // The host moves everyone on: "Time's up", then each person is on the other's canvas.
     await ada.page.getByRole("button", { name: "Room controls" }).click();
     await ada.page.getByRole("menuitem", { name: /Next round now/ }).click();
-    await expect(bo.page.getByTestId("swap-overlay")).toBeVisible({ timeout: 10_000 });
+    const swap = bo.page.getByTestId("swap-overlay");
+    await expect(swap).toBeVisible({ timeout: 10_000 });
+    // The swap plays out: Bo's own canvas leaves, Ada's swings in.
+    await expect(swap.getByTestId("swap-from")).toContainText("Your canvas");
+    await bo.page.waitForTimeout(500);
+    await bo.page.waitForTimeout(1100);
+    await expect(swap.getByTestId("swap-to")).toContainText("Ada's canvas");
+    await expect(swap).toContainText("Your turn!", { timeout: 5_000 });
     await expect(ada.page.getByTestId("workspace-title")).toContainText("Bo", { timeout: 15_000 });
     await expect(bo.page.getByTestId("workspace-title")).toContainText("Ada", { timeout: 15_000 });
     await ready(bo.page);
@@ -245,6 +343,24 @@ test("relay: canvases swap at the host's signal, then the gallery shows them all
       await expect(p.page.getByTestId("room-gallery")).toBeVisible({ timeout: 15_000 });
       await expect(p.page.getByText("That's a wrap!")).toBeVisible();
     }
+    // The results: a carousel, one canvas at a time, plus every canvas as a card below.
+    const results = ada.page.getByTestId("results-carousel");
+    await expect(results.getByTestId("results-page")).toHaveText("1 / 2");
+    await expect(results).toContainText("Your canvas");
+    await expect(results).toContainText("Drawn by Ada → Bo");
+    await results.getByRole("button", { name: "Next canvas" }).click();
+    await expect(results.getByTestId("results-page")).toHaveText("2 / 2");
+    await expect(results).toContainText("Bo's canvas");
+    await ada.page.waitForTimeout(1500);
+    await expect(results.getByRole("button", { name: "Next canvas" })).toBeDisabled();
+    await results.focus();
+    await ada.page.keyboard.press("ArrowLeft");
+    await expect(results.getByTestId("results-page")).toHaveText("1 / 2");
+    await results.getByRole("button", { name: "Show Bo's canvas" }).click();
+    await expect(results.getByTestId("results-page")).toHaveText("2 / 2");
+    await expect(ada.page.getByTestId("gallery-card")).toHaveCount(2);
+    await ada.page.getByRole("button", { name: "Show your canvas big" }).click();
+    await expect(results.getByTestId("results-page")).toHaveText("1 / 2");
     await expect(ada.page.getByRole("link", { name: "Keep drawing" })).toBeVisible();
   } finally {
     await ada.close();

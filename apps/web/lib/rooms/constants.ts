@@ -7,7 +7,7 @@ export const ROOM_STATUSES = ["lobby", "live", "paused", "ended"] as const;
 export type RoomStatus = (typeof ROOM_STATUSES)[number];
 
 /** People in one room (each gets a canvas in side-by-side and relay). */
-export const ROOM_MAX_PARTICIPANTS = 8;
+export const ROOM_MAX_PARTICIPANTS = 16;
 /** Relay turn length, minutes. */
 export const ROUND_MINUTES_MIN = 1;
 export const ROUND_MINUTES_MAX = 15;
@@ -35,6 +35,14 @@ export const PARTICIPANT_COLORS = [
   "#d6409f",
   "#12a594",
   "#ad7f58",
+  "#3e63dd",
+  "#e54666",
+  "#46a758",
+  "#ffb224",
+  "#6e56cf",
+  "#00a2c7",
+  "#bd4b00",
+  "#7c66dc",
 ] as const;
 
 export const MODE_LABEL: Record<RoomMode, string> = {

@@ -82,6 +82,15 @@ export function FillSettingsFields({ studio, state }: { studio: Studio; state: S
         onChange={(v) => studio.setFill({ tolerance: v })}
       />
       <Slider
+        label="Close gaps"
+        value={f.gap}
+        min={0}
+        max={32}
+        step={1}
+        format={(v) => (v ? `${v * 2} px` : "Off")}
+        onChange={(v) => studio.setFill({ gap: v })}
+      />
+      <Slider
         label="Grow under lines"
         value={f.expand}
         min={0}
@@ -101,7 +110,7 @@ export function FillSettingsFields({ studio, state }: { studio: Studio; state: S
       />
       <p className="px-1 text-[12px] leading-snug text-dim">
         {f.style === "solid"
-          ? "Tap inside an outline to fill it. Gradients blend your two colours."
+          ? "Tap inside an outline to fill it, even with a small gap in the line. Gradients blend your two colours."
           : f.style === "linear"
             ? "Tap to blend top to bottom, or drag to set the direction."
             : "Tap to blend from the middle out, or drag from the centre to the edge."}

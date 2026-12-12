@@ -1,10 +1,13 @@
 "use client";
 
 import { useQuota } from "@/lib/projects/client";
+import { useHydrated } from "@/lib/use-hydrated";
 import { cn } from "@/lib/utils";
 
 export function QuotaMeter() {
-  const { data } = useQuota();
+  const quota = useQuota();
+  // Until hydrated, match the server's placeholder even if the quota already loaded.
+  const data = useHydrated() ? quota.data : undefined;
   const used = data?.used ?? 0;
   const limit = data?.limit ?? 100;
   const pct = Math.min(100, Math.round((used / limit) * 100));

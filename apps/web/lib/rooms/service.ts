@@ -1,5 +1,5 @@
 import "server-only";
-import { trusted, Types } from "mongoose";
+import { trusted, Types, type ClientSession } from "mongoose";
 import { ApiError } from "@/lib/api/errors";
 import type { CurrentUser } from "@/lib/auth/session";
 import { connectDB } from "@/lib/db/connect";
@@ -32,9 +32,17 @@ type Participant = {
   joinedAt: Date;
   canvasId: Types.ObjectId | null;
 };
-export type LeanRoom = Omit<RoomDoc, "participants"> & {
+type JoinRequest = {
+  userId: Types.ObjectId;
+  name: string;
+  image: string | null;
+  at: Date;
+  status: "pending" | "declined";
+};
+export type LeanRoom = Omit<RoomDoc, "participants" | "requests"> & {
   _id: Types.ObjectId;
   participants: Participant[];
+  requests?: JoinRequest[];
   createdAt: Date;
   updatedAt: Date;
 };
@@ -79,6 +87,13 @@ export function toRoomDTO(r: LeanRoom, now = new Date()): RoomDTO {
       color: p.color,
       canvasId: p.canvasId ? p.canvasId.toString() : null,
     })),
+    requests: (r.requests ?? [])
+      .filter((q) => q.status === "pending")
+      .map((q) => ({
+        userId: q.userId.toString(),
+        name: q.name || "Someone",
+        image: q.image ?? null,
+      })),
     round: r.round ?? 0,
     totalRounds: r.totalRounds ?? 0,
     roundEndsAt: r.roundEndsAt ? r.roundEndsAt.toISOString() : null,
@@ -208,6 +223,8 @@ export async function findRoomByCode(
       hostName: host?.name || "Someone",
       people: room.participants.length,
       joinable: joinableReason(room) === null,
+      needsApproval: needsApproval(room),
+      request: room.requests?.find((q) => q.userId.toString() === userId)?.status ?? null,
     },
   };
 }
@@ -285,12 +302,22 @@ function joinableReason(room: LeanRoom): string | null {
   if (room.status === "ended") return "This room has ended.";
   if (room.participants.length >= ROOM_MAX_PARTICIPANTS)
     return `This room is full (${ROOM_MAX_PARTICIPANTS} people).`;
-  if (room.status !== "lobby" && room.mode !== "shared")
-    return "This game has already started. Ask the host to make a new room.";
+  if (room.status !== "lobby" && room.mode === "relay")
+    return "This relay game has already started. Ask the host to make a new room.";
   return null;
 }
 
-export async function joinRoom(user: CurrentUser, rawCode: string): Promise<RoomDTO> {
+/** After the start, newcomers ask and the host admits them (not in relay games). */
+function needsApproval(room: LeanRoom) {
+  return room.status === "live" || room.status === "paused";
+}
+
+const MAX_REQUESTS = 20;
+
+export async function joinRoom(
+  user: CurrentUser,
+  rawCode: string,
+): Promise<{ room: RoomDTO } | { pending: true; code: string }> {
   const code = normalizeRoomCode(rawCode);
   if (!code) throw ApiError.badRequest("Room codes are 8 letters and numbers, like K7MQ-2XDP");
   await connectDB();
@@ -301,9 +328,39 @@ export async function joinRoom(user: CurrentUser, rawCode: string): Promise<Room
       expiresAt: trusted({ $gt: new Date() }),
     }).lean<LeanRoom>();
     if (!room) throw ApiError.notFound("No room has that code. Check it and try again.");
-    if (isParticipant(room, user.id)) return toRoomDTO(room);
+    if (isParticipant(room, user.id)) return { room: toRoomDTO(room) };
     const why = joinableReason(room);
     if (why) throw ApiError.conflict(why);
+
+    if (needsApproval(room)) {
+      // Started: ask the host. Asking again after a "no" asks again.
+      const mine = room.requests?.find((q) => q.userId.equals(me));
+      if (mine?.status === "pending") return { pending: true, code: room.code };
+      const others = (room.requests ?? []).filter((q) => !q.userId.equals(me));
+      if (others.filter((q) => q.status === "pending").length >= MAX_REQUESTS)
+        throw ApiError.conflict("Too many people are waiting to join. Try again soon.");
+      const asked = await Room.findOneAndUpdate(
+        { _id: room._id, rev: room.rev },
+        {
+          $set: {
+            requests: [
+              ...others,
+              {
+                userId: me,
+                name: firstName(user),
+                image: user.image,
+                at: new Date(),
+                status: "pending",
+              },
+            ],
+          },
+          $inc: { rev: 1 },
+        },
+        { returnDocument: "after" },
+      ).lean<LeanRoom>();
+      if (!asked) continue;
+      return { pending: true, code: room.code };
+    }
 
     const used = new Set(room.participants.map((p) => p.color));
     const color =
@@ -329,7 +386,7 @@ export async function joinRoom(user: CurrentUser, rawCode: string): Promise<Room
     ).lean<LeanRoom>();
     if (!updated) continue; // someone else changed the room first: re-check and retry
     if (shared) await addRoomCollaborator(shared, me, "editor", room.hostId);
-    return toRoomDTO(updated);
+    return { room: toRoomDTO(updated) };
   }
   throw ApiError.conflict("The room is busy. Try again.");
 }
@@ -394,6 +451,26 @@ export async function roomAction(
       if (input.userId === user.id) throw ApiError.badRequest("Use Leave to leave your own room");
       return toRoomDTO(
         await cas({ $pull: { participants: { userId: new Types.ObjectId(input.userId) } } }),
+      );
+    }
+
+    case "admit": {
+      hostOnly();
+      return toRoomDTO(await admit(room, input.userId, now));
+    }
+
+    case "decline": {
+      hostOnly();
+      const who = new Types.ObjectId(input.userId);
+      if (!room.requests?.some((q) => q.userId.equals(who))) return toRoomDTO(room);
+      return toRoomDTO(
+        await cas({
+          $set: {
+            requests: (room.requests ?? []).map((q) =>
+              q.userId.equals(who) ? { ...q, status: "declined" } : q,
+            ),
+          },
+        }),
       );
     }
 
@@ -462,6 +539,95 @@ export async function roomAction(
  * clock. One transaction: either everyone has a canvas and the room is live, or nothing
  * changed.
  */
+/**
+ * Lets in someone who asked after the start: the shared canvas (as an editor), or in a
+ * side-by-side room a canvas of their own that everyone else can watch (and theirs too).
+ */
+async function admit(room: LeanRoom, userId: string, now: Date): Promise<LeanRoom> {
+  const who = new Types.ObjectId(userId);
+  const requests = (room.requests ?? []).filter((q) => !q.userId.equals(who));
+  const req = room.requests?.find((q) => q.userId.equals(who) && q.status === "pending");
+  const cas = async (update: Record<string, unknown>, session?: ClientSession) => {
+    const res = await Room.findOneAndUpdate(
+      { _id: room._id, rev: room.rev },
+      { ...update, $inc: { rev: 1 } },
+      { returnDocument: "after", session },
+    ).lean<LeanRoom>();
+    if (!res) throw ApiError.conflict("The room changed. Try again.");
+    return res;
+  };
+  if (isParticipant(room, userId)) return cas({ $set: { requests } });
+  if (!req) throw ApiError.notFound("They're not waiting any more");
+  if (!needsApproval(room) || room.mode === "relay")
+    throw ApiError.conflict("This room can't take anyone new now");
+  if (room.participants.length >= ROOM_MAX_PARTICIPANTS)
+    throw ApiError.conflict(`This room is full (${ROOM_MAX_PARTICIPANTS} people).`);
+  const used = new Set(room.participants.map((p) => p.color));
+  const color =
+    PARTICIPANT_COLORS.find((c) => !used.has(c)) ??
+    PARTICIPANT_COLORS[room.participants.length % PARTICIPANT_COLORS.length];
+  const person = {
+    userId: who,
+    name: req.name || "Someone",
+    image: req.image ?? null,
+    color,
+    joinedAt: now,
+  };
+
+  if (room.mode === "shared") {
+    const shared = room.participants[0]?.canvasId ?? null;
+    const updated = await cas({
+      $push: { participants: { ...person, canvasId: shared } },
+      $set: { requests },
+    });
+    if (shared) await addRoomCollaborator(shared, who, "editor", room.hostId);
+    return updated;
+  }
+
+  const spec: RoomCanvasSpec = {
+    ownerId: who,
+    ownerName: person.name,
+    name: `${room.name} · ${person.name}`,
+    roomId: room._id,
+    canvasWidth: room.settings?.canvasWidth ?? DEFAULT_CANVAS.width,
+    canvasHeight: room.settings?.canvasHeight ?? DEFAULT_CANVAS.height,
+    backgroundColor: room.settings?.backgroundColor ?? "#ffffff",
+    collaborators: room.participants.map((p) => ({ userId: p.userId, role: "viewer" as const })),
+    addedBy: room.hostId,
+  };
+  const updated = await inTransaction(async (session) => {
+    const [id] = await createRoomCanvases([spec], session);
+    await CanvasUpdate.create(
+      [
+        {
+          projectId: id,
+          roomId: room._id,
+          by: who,
+          update: Buffer.from(
+            initialCanvasUpdate({
+              width: spec.canvasWidth,
+              height: spec.canvasHeight,
+              backgroundColor: spec.backgroundColor,
+              ownerId: userId,
+            }),
+          ),
+          compacted: true,
+          createdAt: now,
+        },
+      ],
+      { session, ordered: true },
+    );
+    return cas(
+      { $push: { participants: { ...person, canvasId: id } }, $set: { requests } },
+      session,
+    );
+  });
+  // The newcomer watches everyone else's canvas.
+  for (const p of room.participants)
+    if (p.canvasId) await addRoomCollaborator(p.canvasId, who, "viewer", room.hostId);
+  return updated;
+}
+
 async function startRoom(room: LeanRoom, now: Date): Promise<LeanRoom> {
   if (room.status !== "lobby") throw ApiError.conflict("This room has already started");
   const people = room.participants;

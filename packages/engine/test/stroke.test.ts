@@ -383,6 +383,7 @@ describe("shipped brush presets (M4 goldens)", () => {
     expect(out).toMatchInlineSnapshot(`
       {
         "airbrush": "4c70cc6ba9e9a3d7",
+        "blend": "62cec1c298e4d803",
         "eraser": "091d66c41b100581",
         "ink": "f87edab89050fc87",
         "marker": "fedcc5bb0b5496bb",
@@ -390,5 +391,22 @@ describe("shipped brush presets (M4 goldens)", () => {
         "soft-eraser": "7fb5b3810fbb94c9",
       }
     `);
+  });
+});
+
+describe("blend pen", () => {
+  it("glides the colour mix 0 → 1 → 0 along the stroke; other brushes keep mix 0", () => {
+    const blend = BRUSH_PRESETS.find((p) => p.id === "blend")!.params;
+    const len = blend.dynamics.blend!.length;
+    const s = fill(ALL, Math.ceil((len * 2.2) / 2), 11); // a long stroke (> one round trip)
+    const dabs = generateDabs(blend, 3, s);
+    const mixes = Array.from({ length: dabs.n }, (_, i) => dabs.data[i * DAB_STRIDE + 7]);
+    expect(mixes[0]).toBe(0);
+    expect(Math.max(...mixes)).toBeGreaterThan(0.99);
+    expect(mixes.at(-1)!).toBeLessThan(Math.max(...mixes)); // and on the way back
+    for (let i = 1; i < mixes.length; i++)
+      expect(Math.abs(mixes[i] - mixes[i - 1])).toBeLessThan(0.05);
+    const ink = generateDabs(BRUSH_PRESETS.find((p) => p.id === "ink")!.params, 3, s);
+    for (let i = 0; i < ink.n; i++) expect(ink.data[i * DAB_STRIDE + 7]).toBe(0);
   });
 });

@@ -24,7 +24,7 @@ import type { BrushParams } from "./params";
  * Not supported here (the renderer reports such strokes as pending): texture tips and grain.
  */
 
-/** Floats per dab: x, y, radius, roundness, angle (rad), alpha, hardness, (pad). */
+/** Floats per dab: x, y, radius, roundness, angle (rad), alpha, hardness, colour mix (0–1). */
 export const DAB_STRIDE = 8;
 /** Extra px around a dab's radius covered by its quad (anti-aliased edge). */
 export const DAB_MARGIN = 1;
@@ -164,6 +164,10 @@ export class DabGenerator {
   private arcBase = 0.5;
   private arc = 0.5;
   private readonly velocity: number; // strength 0–1 (0: off)
+  private readonly blendLen: number; // colour blend period in canvas px (0: off)
+  private blendArc = 0.5; // arc length between emitted dabs, for the colour blend
+  private lastX = 0.5;
+  private lastY = 0.5;
   private readonly taper: number; // start taper length in canvas px
 
   constructor(
@@ -173,6 +177,8 @@ export class DabGenerator {
     this.lut = bakePressureLut(brush.dynamics.pressure.curve);
     this.interval = brush.airbrush ? 1000 / brush.airbrush.rate : 0;
     this.velocity = brush.dynamics.velocity?.size ?? 0;
+    this.blendLen = brush.dynamics.blend?.length ?? 0;
+    this.blendArc = this.lastX = this.lastY = 0;
     this.taper = Math.max(6, brush.size * 2.5);
     this.vA = this.vB = this.arcBase = this.arc = 0;
   }
@@ -379,6 +385,16 @@ export class DabGenerator {
       }
       alpha *= 1 - jit.opacity * r4;
     }
+    // Colour blend: 0 = colour, 1 = second colour, gliding back and forth along the stroke.
+    let mix = 0;
+    if (this.blendLen > 0) {
+      if (this.index > 0) this.blendArc += len2(this.ex - this.lastX, this.ey - this.lastY);
+      this.lastX = this.ex;
+      this.lastY = this.ey;
+      const u = (this.blendArc / this.blendLen) % 2;
+      const t = u < 1 ? u : 2 - u;
+      mix = t * t * (3 - 2 * t);
+    }
     let r = diameter / 2;
     // Sub-pixel dabs: clamp to a 1 px radius and scale alpha by the area ratio (no sparkle).
     if (r < 1) {
@@ -398,7 +414,7 @@ export class DabGenerator {
     d[o + 4] = angle;
     d[o + 5] = alpha > 1 ? 1 : alpha;
     d[o + 6] = b.hardness;
-    d[o + 7] = 0;
+    d[o + 7] = mix;
     out.added();
   }
 }

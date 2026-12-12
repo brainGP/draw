@@ -386,3 +386,17 @@ State: the engine owns its document and tool state and exposes `subscribe/getSna
   - The host: Rename (before the start) and Close room.
   - Guests: Leave room (before the start).
 
+
+## Side by side, join requests, blend pen, gap closing and brand files (2026-12-13)
+
+- **Shortcuts button:** now bottom-left in the workspace (desktop), out of the top bar.
+- **Side by side:** everyone's canvas is laid out on your drawing surface: yours first, then the others next to it, at most 4 to a row with a gap of 12% of the canvas width. They pan and zoom with your view (pan or pinch to look around), and your pen only draws on yours. Each one has a name chip with Pin and Watch live; chips never get wider than their canvas and shrink to a colour dot when zoomed far out. Only pinned canvases (up to 2) show big in the side panel, which appears with the first pin; "Watching live" there follows that person's pen (the view glides to where they draw; tap again or drag to stop). It follows strokes, not an idle cursor (no hover is broadcast). Neighbours on the surface are live previews rendered at 720 px and scaled, so they soften when you zoom far in. Live canvases mount only while on screen, because browsers keep about 16 WebGL contexts per page.
+- **Rooms hold 16 people** (was 8), with 16 participant colours.
+- **Join requests:** after the start, late joiners in Together and Side by side rooms see "Ask to join", then "Waiting for {host}…", and go straight in when admitted. The host gets a card for each request with Decline and Admit. A declined person can ask again.
+- **Paint bucket, Close gaps:** the bucket fills inside a shape whose outline has a small gap (default 32 px at 100% zoom, 0 = off). It works out where the gap closes, fills the inside, then grows the fill back up to the line. Tapping in a pocket narrower than the gap falls back to a plain fill.
+- **Blend pen:** a soft brush that glides back and forth between your primary and secondary colours along the stroke (every 480 canvas px), mixed in linear light so the middle doesn't go muddy.
+- **Brand files:** `apps/web/public/brand/` holds the mark and the wordmark as SVG (text outlined, so no font is needed) and PNG (512/1024 px mark, 1192×256 wordmark, dark and white). Outlined from Outfit ExtraBold (SIL Open Font License, which permits this).
+- **Hydration fix:** the quota text on `/canvas` (sidebar meter and banner subtitle) waits for hydration (`useHydrated`) before showing numbers, so it can no longer differ from the server HTML when the quota query finishes before that part hydrates (React error #418 in the console).
+- **Back to your canvas:** in any workspace, once your canvas is (nearly) out of sight after panning or zooming, a dark pill sits on the edge of the view toward it, with an arrow pointing at it; tapping it fits the canvas again (`Studio.homeGuide`).
+- **Relay swap:** when a round ends, a 3.2 s overlay plays: "Time's up! Pens down." with your canvas, then it slides away as the next person's canvas swings in ("Swapping canvases…"), settles ("Your turn!"), and zooms toward you as the real canvas eases in. Both cards are live. Reduced motion turns the movement off.
+- **Relay and side-by-side results:** a carousel shows one canvas big at a time: arrows, dots, a "2 / 4" counter, swipe or the arrow keys, with who drew it in turn order ("Ada → Bo"). Only the slide on show and its neighbours hold a live canvas. Every canvas is also a card below; a card's expand button shows it in the carousel.

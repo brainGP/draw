@@ -67,6 +67,9 @@ export const RoomActionInput = z.discriminatedUnion("action", [
   z.object({ action: z.literal("end") }).strict(),
   z.object({ action: z.literal("leave") }).strict(),
   z.object({ action: z.literal("remove"), userId: objectIdString }).strict(),
+  /** Host: let someone who asked after the start in, or turn them away. */
+  z.object({ action: z.literal("admit"), userId: objectIdString }).strict(),
+  z.object({ action: z.literal("decline"), userId: objectIdString }).strict(),
   /** Nothing changes; the round clock is brought up to date (clients call it at 0:00). */
   z.object({ action: z.literal("tick") }).strict(),
 ]);
@@ -96,6 +99,10 @@ export const RoomDTO = z.object({
     backgroundColor: z.string(),
   }),
   participants: z.array(RoomParticipantDTO),
+  /** People waiting for the host to let them in (after the start). */
+  requests: z
+    .array(z.object({ userId: z.string(), name: z.string(), image: z.string().nullable() }))
+    .default([]),
   round: z.number(),
   totalRounds: z.number(),
   roundEndsAt: z.string().nullable(),
@@ -118,8 +125,18 @@ export const RoomPreviewDTO = z.object({
   hostName: z.string(),
   people: z.number(),
   joinable: z.boolean(),
+  /** Started already: joining means asking the host. */
+  needsApproval: z.boolean().default(false),
+  /** Your request, if you asked. */
+  request: z.enum(["pending", "declined"]).nullable().default(null),
 });
 export type RoomPreviewDTO = z.infer<typeof RoomPreviewDTO>;
 
 export const RoomResponse = z.object({ room: RoomDTO });
+/** Joining: you're in (room), or you asked and wait for the host (pending). */
+export const JoinResponse = z.union([
+  z.object({ room: RoomDTO }),
+  z.object({ pending: z.literal(true), code: z.string() }),
+]);
+export type JoinResponse = z.infer<typeof JoinResponse>;
 export const RoomListResponse = z.object({ rooms: z.array(RoomDTO) });

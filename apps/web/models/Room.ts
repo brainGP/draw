@@ -23,6 +23,18 @@ const ParticipantSchema = new Schema(
   { _id: false },
 );
 
+/** Someone who asked to join after the start; the host admits or declines them. */
+const JoinRequestSchema = new Schema(
+  {
+    userId: { type: Schema.Types.ObjectId, ref: "User", required: true },
+    name: { type: String, default: "" },
+    image: { type: String, default: null },
+    at: { type: Date, default: () => new Date() },
+    status: { type: String, enum: ["pending", "declined"], default: "pending" },
+  },
+  { _id: false },
+);
+
 /**
  * A draw-together room (docs/REALTIME_COLLABORATION_DESIGN.md, "As built"). The canvases
  * are ordinary projects with `roomId` set; this document holds who is in the room, the mode
@@ -57,6 +69,8 @@ const RoomSchema = new Schema(
         message: `At most ${ROOM_MAX_PARTICIPANTS} people`,
       },
     },
+    /** Join requests after the start (shared and side-by-side rooms). */
+    requests: { type: [JoinRequestSchema], default: [] },
     round: { type: Number, default: 0 },
     totalRounds: { type: Number, default: 0 },
     roundEndsAt: { type: Date, default: null },

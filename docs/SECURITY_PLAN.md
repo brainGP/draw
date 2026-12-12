@@ -147,7 +147,8 @@ See [DB §3.7–3.8](DATABASE_DESIGN.md#37-limits). In summary:
 - **Limits:**
   - Updates are at most 1 MB, sync requests at most 64 KB.
   - Rate limits: updates 900/min, sync 120/min, live slices 220 per 10 s, room actions 60/min, room creation 10/min.
-  - One person can host at most 5 open rooms, and a room holds at most 8 people.
+  - One person can host at most 5 open rooms, and a room holds at most 16 people.
+- **Joining after the start (2026-12-13):** once a Together or Side-by-side room has started, a new person can only ask to join (`POST /api/rooms/join` answers 202 and stores a pending request, at most 20). Only the host can admit or decline. A waiting person has no access: the room's GET answers 404, and pushes to any canvas are refused until they are admitted. Pending requests (name and avatar only) are visible to the room's participants. Relay rooms still refuse late joiners.
 - **Host-only actions:** settings, start, next round, pause/resume, end, and removing someone. Room changes use a revision compare-and-set, so concurrent clicks can't double-advance a round.
 - **Indexes:** room collections are never created or indexed automatically (`autoIndex: false, autoCreate: false`); production indexes go through `npm run db:indexes` after review.
 

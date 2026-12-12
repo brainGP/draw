@@ -113,3 +113,95 @@ test("paint bucket fills inside lines, blends gradients and undoes in one step",
   await page.getByTestId("fill-options").click();
   await expect(page.getByRole("slider", { name: /Soft edge/ })).toHaveValue("6");
 });
+
+async function openCanvas(page: Page, id: { toString(): string }) {
+  await page.goto(`/canvas/${id}?e2e=1`);
+  await expect(page.getByTestId("workspace")).toHaveAttribute("data-status", "ready", {
+    timeout: 45_000,
+  });
+}
+
+test("paint bucket closes small gaps: a circle that isn't quite closed fills inside only", async ({
+  page,
+  makeUser,
+  signIn,
+  seedProject,
+}) => {
+  const ada = await makeUser("Ada");
+  const id = await seedProject(ada, { name: "Blank", canvasWidth: 800, canvasHeight: 600 });
+  await signIn(page, ada);
+  await openCanvas(page, id);
+  await page.getByRole("slider", { name: /Size/ }).fill(String(Math.sqrt(8)));
+  // A circle with an opening on its right (~14 px, more where the ink tapers at the ends).
+  const pts: { x: number; y: number }[] = [];
+  for (let i = 0; i <= 64; i++) {
+    const a = 0.044 + (i / 64) * (Math.PI * 2 - 0.088); // ends ~14 px apart
+    pts.push(await at(page, 400 + Math.cos(a) * 160, 300 + Math.sin(a) * 160));
+  }
+  await page.mouse.move(pts[0].x, pts[0].y);
+  await page.mouse.down();
+  for (const p of pts.slice(1)) await page.mouse.move(p.x, p.y);
+  await page.mouse.up();
+  await expect.poll(() => handle<number>(page, "opCount")).toBe(1);
+
+  await page.keyboard.press("g");
+  await setHex(page, "#33aa55");
+  const c = await at(page, 400, 300);
+  await page.mouse.click(c.x, c.y);
+  await expect.poll(() => handle<number>(page, "opCount")).toBeGreaterThan(1);
+  expect(near(await colour(page, 400, 300), 0x33aa55)).toBe(true);
+  expect(near(await colour(page, 280, 300), 0x33aa55)).toBe(true); // right up to the line
+  expect(near(await colour(page, 40, 40), 0xffffff)).toBe(true); // the background stays
+  expect(near(await colour(page, 760, 560), 0xffffff)).toBe(true);
+
+  // With gap closing off, the same tap leaks out (the old behaviour, still available).
+  await page.keyboard.press("ControlOrMeta+z");
+  await expect.poll(() => handle<number>(page, "opCount")).toBe(1);
+  await page.getByTestId("fill-options").click();
+  await page.getByRole("slider", { name: /Close gaps/ }).fill("0");
+  await expect(page.getByRole("slider", { name: /Close gaps/ })).toHaveAttribute(
+    "aria-valuetext",
+    "Off",
+  );
+  await page.getByTestId("fill-options").click();
+  await expect(page.getByRole("slider", { name: /Close gaps/ })).toBeHidden();
+  await page.mouse.click(c.x, c.y);
+  await expect.poll(() => handle<number>(page, "opCount")).toBeGreaterThan(1);
+  expect(near(await colour(page, 40, 40), 0x33aa55)).toBe(true);
+});
+
+test("blend pen glides between the two colours along the stroke", async ({
+  page,
+  makeUser,
+  signIn,
+  seedProject,
+}) => {
+  const ada = await makeUser("Ada");
+  const id = await seedProject(ada, { name: "Blank", canvasWidth: 800, canvasHeight: 600 });
+  await signIn(page, ada);
+  await openCanvas(page, id);
+  await setHex(page, "#0000ff");
+  await page
+    .getByRole("button", { name: /^Secondary colour/ })
+    .first()
+    .click(); // swap
+  await setHex(page, "#ff0000"); // colour red, second colour blue
+  await page.getByTestId("brush-menu").filter({ visible: true }).click();
+  await page.getByRole("menuitem", { name: /Blend pen/ }).click();
+  await expect(page.getByTestId("brush-menu").filter({ visible: true })).toContainText("Blend pen");
+  // One long, slow stroke left to right: 480 canvas px is a full colour change.
+  const from = await at(page, 100, 300);
+  const to = await at(page, 700, 300);
+  await page.mouse.move(from.x, from.y);
+  await page.mouse.down();
+  for (let i = 1; i <= 60; i++) await page.mouse.move(from.x + ((to.x - from.x) * i) / 60, from.y);
+  await page.mouse.up();
+  await expect.poll(() => handle<number>(page, "opCount")).toBe(1);
+  const start = rgb(await colour(page, 110, 300));
+  const middle = rgb(await colour(page, 340, 300));
+  const end = rgb(await colour(page, 580, 300));
+  expect(start[0]).toBeGreaterThan(start[2] + 80); // red at the start
+  expect(end[2]).toBeGreaterThan(end[0] + 80); // blue ~480 px on
+  expect(middle[0]).toBeGreaterThan(60); // a blend in between
+  expect(middle[2]).toBeGreaterThan(60);
+});

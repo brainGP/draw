@@ -4,6 +4,7 @@ import { useQuery } from "@tanstack/react-query";
 import { apiFetch } from "@/lib/api/api-fetch";
 import { ProjectResponse } from "@/lib/projects/schemas";
 import {
+  JoinResponse,
   RoomListResponse,
   RoomResponse,
   type CreateRoomInput,
@@ -18,10 +19,9 @@ export const roomKeys = {
 export const roomsApi = {
   create: (body: CreateRoomInput) =>
     apiFetch("/api/rooms", { method: "POST", body, schema: RoomResponse }).then((r) => r.room),
+  /** In (room), or asked to join a room that has started (pending: wait for the host). */
   join: (code: string) =>
-    apiFetch("/api/rooms/join", { method: "POST", body: { code }, schema: RoomResponse }).then(
-      (r) => r.room,
-    ),
+    apiFetch("/api/rooms/join", { method: "POST", body: { code }, schema: JoinResponse }),
   mine: () => apiFetch("/api/rooms", { schema: RoomListResponse }).then((r) => r.rooms),
   /** Host controls and leave (PATCH /api/rooms/:id). */
   act: (id: string, body: RoomActionInput) =>

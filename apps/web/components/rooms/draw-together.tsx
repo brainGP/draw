@@ -64,7 +64,7 @@ export function DrawTogether({ me = null }: { me?: string | null }) {
             Draw together
           </h2>
           <p className="mt-1 text-[15px] text-dim">
-            Start a room, share its code, and draw live with up to 8 people.
+            Start a room, share its code, and draw live with up to 16 people.
           </p>
         </div>
         <JoinByCode />
@@ -129,8 +129,9 @@ function JoinByCode() {
     setBusy(true);
     setError(null);
     try {
-      const room = await roomsApi.join(normal);
-      router.push(`/room/${room.code}`);
+      const res = await roomsApi.join(normal);
+      // Started rooms: the room page shows "waiting for the host".
+      router.push(`/room/${"room" in res ? res.room.code : res.code}`);
     } catch (err) {
       setError(err instanceof ApiError ? err.message : "Couldn't join. Try again.");
       setBusy(false);

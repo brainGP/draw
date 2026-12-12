@@ -108,3 +108,39 @@ describe("bucket fill", () => {
     expect(one.length).toBe(1);
   });
 });
+
+describe("bucket fill: closing gaps", () => {
+  /** A ring with an opening `open` px wide on its right side. */
+  function brokenRing(w: number, h: number, radius: number, open: number) {
+    const px = ring(w, h, radius);
+    for (let y = 0; y < h; y++)
+      for (let x = 0; x < w; x++)
+        if (x > w / 2 && Math.abs(y + 0.5 - h / 2) < open / 2)
+          px.set([255, 255, 255, 255], (y * w + x) * 4);
+    return px;
+  }
+
+  it("fills inside a ring that isn't quite closed, not the background", () => {
+    const img = brokenRing(160, 120, 45, 10);
+    const leaky = floodMask(img, 160, 120, 80, 60, 40)!;
+    expect(leaky.mask[0]).toBe(1); // without gap closing the fill escapes
+    const closed = floodMask(img, 160, 120, 80, 60, 40, 8)!;
+    expect(closed.mask[0]).toBe(0); // outside stays empty
+    expect(closed.mask[60 * 160 + 80]).toBe(1);
+    expect(closed.mask[60 * 160 + 40]).toBe(1); // fills right up to the ring on the left
+    expect(closed.bounds.w).toBeLessThan(110);
+    expect(closed.count).toBeGreaterThan(Math.PI * 42 * 42 * 0.85);
+  });
+
+  it("still fills the outside when tapped outside, and small pockets plainly", () => {
+    const img = brokenRing(160, 120, 45, 10);
+    const out = floodMask(img, 160, 120, 3, 3, 40, 8)!;
+    expect(out.mask[60 * 160 + 80]).toBe(0);
+    expect(out.mask[119 * 160 + 159]).toBe(1);
+    // A ring smaller than the gap: the tap is closer than `gap` to every line.
+    const tiny = ring(40, 40, 5, 2);
+    const pocket = floodMask(tiny, 40, 40, 20, 20, 40, 8)!;
+    expect(pocket.mask[20 * 40 + 20]).toBe(1);
+    expect(pocket.mask[0]).toBe(0);
+  });
+});

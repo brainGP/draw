@@ -39,6 +39,11 @@ export type BrushParams = {
     rotation: "fixed" | "direction" | "tilt" | "twist";
     jitter: { size: number; angle: number; scatter: number; opacity: number };
     velocity?: { size: number };
+    /**
+     * Colour blend: along the stroke the colour glides from the stroke's colour to its
+     * second colour and back, once every `length` canvas px (a smooth two-colour pen).
+     */
+    blend?: { length: number };
   };
   grain?: { textureId: string; scale: number; depth: number };
   airbrush?: { rate: number };
@@ -77,6 +82,7 @@ export const brushParamsCheck = object({
     rotation: oneOf("fixed", "direction", "tilt", "twist"),
     jitter: object({ size: unit, angle: unit, scatter: num(0, 10), opacity: unit }),
     velocity: optional(object({ size: unit })),
+    blend: optional(object({ length: num(4, 20000) })),
   }),
   grain: optional(object({ textureId: assetId, scale: num(0.05, 20), depth: unit })),
   airbrush: optional(object({ rate: num(1, 240) })),

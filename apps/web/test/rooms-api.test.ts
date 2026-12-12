@@ -186,7 +186,7 @@ describe("creating and joining", () => {
     expect((await act(ada, room.id, { action: "start" })).status).toBe(409);
     await joinRoom(bo, room.code);
     expect((await act(bo, room.id, { action: "start" })).status).toBe(403);
-    // After the start, a side-by-side or relay room takes no one new.
+    // After the start, a relay room takes no one new (others ask the host: below).
     await started(ada, room.id);
     const cy = await user("Cy");
     expect((await joinRoom(cy, room.code)).status).toBe(409);
@@ -224,7 +224,10 @@ describe("shared canvas", () => {
     const { update } = drawShape(b, bo.id);
     expect((await push(bo, canvasId, update)).status).toBe(201);
 
+    // A late joiner asks; once the host lets them in they can draw too.
     const cy = await user("Cy");
+    expect((await joinRoom(cy, room.code)).status).toBe(202);
+    expect((await act(ada, room.id, { action: "admit", userId: cy.id })).status).toBe(200);
     expect((await joinRoom(cy, room.code)).status).toBe(200);
     const c = await openCanvas(cy, canvasId);
     expect(c.ops(c.layers()[0].id)).toHaveLength(1);
@@ -464,5 +467,62 @@ describe("change-stream hub", () => {
     sub2.close();
     // The server's own first state (compacted) is never broadcast.
     expect(await CanvasUpdate.countDocuments({ projectId: canvasId, compacted: true })).toBe(1);
+  });
+});
+
+describe("joining after the start", () => {
+  it("asks the host, who admits or declines; only the host decides", async () => {
+    const ada = await user("Ada");
+    const bo = await user("Bo");
+    const room = await createRoom(ada, {
+      mode: "side-by-side",
+      canvasWidth: 640,
+      canvasHeight: 480,
+    });
+    await joinRoom(bo, room.code);
+    await started(ada, room.id);
+
+    const cy = await user("Cy");
+    const asked = await joinRoom(cy, room.code);
+    expect(asked.status).toBe(202);
+    expect(await asked.json()).toEqual({ pending: true, code: room.code });
+    // Asking twice is one request; the room shows it to the people inside.
+    expect((await joinRoom(cy, room.code)).status).toBe(202);
+    as(ada);
+    let dto = (
+      (await (await act(ada, room.id, { action: "tick" })).json()) as {
+        room: RoomJson & { requests: { userId: string; name: string }[] };
+      }
+    ).room;
+    expect(dto.requests.map((q) => q.userId)).toEqual([cy.id]);
+    // Someone waiting can't open anything yet.
+    as(cy);
+    expect((await item.GET(req(`/api/rooms/${room.id}`), ctx(room.id))).status).toBe(404);
+
+    // A guest can't let people in.
+    expect((await act(bo, room.id, { action: "admit", userId: cy.id })).status).toBe(403);
+
+    // Declined: no longer listed; asking again asks again.
+    expect((await act(ada, room.id, { action: "decline", userId: cy.id })).status).toBe(200);
+    const declined = await Room.findById(room.id).lean();
+    expect(declined!.requests?.[0]?.status).toBe("declined");
+    expect((await joinRoom(cy, room.code)).status).toBe(202);
+
+    // Admitted into a side-by-side room: a canvas of their own; everyone can watch everyone.
+    const res = await act(ada, room.id, { action: "admit", userId: cy.id });
+    expect(res.status).toBe(200);
+    dto = ((await res.json()) as { room: typeof dto }).room;
+    expect(dto.requests).toEqual([]);
+    const mine = dto.participants.find((p) => p.userId === cy.id)!;
+    expect(mine.canvasId).toBeTruthy();
+    const own = await openCanvas(cy, mine.canvasId!);
+    expect(own.meta).toMatchObject({ width: 640, height: 480 });
+    expect((await push(cy, mine.canvasId!, drawShape(own, cy.id).update)).status).toBe(201);
+    const bosCanvas = dto.participants.find((p) => p.userId === bo.id)!.canvasId!;
+    await openCanvas(cy, bosCanvas); // can watch Bo
+    await openCanvas(ada, mine.canvasId!); // Ada can watch Cy
+    // but can't draw on someone else's canvas
+    const theirs = await openCanvas(cy, bosCanvas);
+    expect((await push(cy, bosCanvas, drawShape(theirs, cy.id).update)).status).toBe(403);
   });
 });

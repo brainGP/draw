@@ -342,3 +342,77 @@ canvas[data-brush-cursor="ring"] {
     8px -8px,
     -8px 0;
 }
+
+/* Relay swap (SwapOverlay, 3.2 s): your canvas slides away, the next one swings in, settles,
+   then zooms toward you as the real canvas opens. */
+@keyframes swap-backdrop {
+  0% {
+    opacity: 0;
+  }
+  10%,
+  86% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 0;
+  }
+}
+@keyframes swap-out {
+  0% {
+    opacity: 0;
+    transform: translateX(0) scale(0.86) rotate(0deg);
+  }
+  12%,
+  22% {
+    opacity: 1;
+    transform: translateX(0) scale(1) rotate(0deg);
+  }
+  48% {
+    opacity: 0;
+    transform: translateX(-118%) scale(0.88) rotate(-14deg);
+  }
+  100% {
+    opacity: 0;
+    transform: translateX(-118%) scale(0.88) rotate(-14deg);
+  }
+}
+@keyframes swap-in {
+  0%,
+  24% {
+    opacity: 0;
+    transform: translateX(118%) scale(0.88) rotate(14deg);
+  }
+  46% {
+    opacity: 1;
+    transform: translateX(-4%) scale(1.02) rotate(-2deg);
+  }
+  54%,
+  84% {
+    opacity: 1;
+    transform: translateX(0) scale(1) rotate(0deg);
+  }
+  100% {
+    opacity: 0;
+    transform: translateX(0) scale(1.7) rotate(0deg);
+  }
+}
+@keyframes swap-caption {
+  0% {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+@keyframes canvas-arrive {
+  0% {
+    opacity: 0;
+    transform: scale(0.96);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+}

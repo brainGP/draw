@@ -2,8 +2,8 @@
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useState } from "react";
-import { ArrowLeft, Loader2, Users } from "lucide-react";
+import { useEffect, useState } from "react";
+import { ArrowLeft, Hourglass, Loader2, Users } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { ApiError } from "@/lib/api/errors";
 import { formatRoomCode } from "@/lib/rooms/codes";
@@ -17,6 +17,7 @@ export function JoinRoomScreen({ preview }: { preview: RoomPreviewDTO }) {
   const router = useRouter();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const waiting = preview.request === "pending";
   const join = async () => {
     setBusy(true);
     setError(null);
@@ -25,9 +26,17 @@ export function JoinRoomScreen({ preview }: { preview: RoomPreviewDTO }) {
       router.refresh();
     } catch (err) {
       setError(err instanceof ApiError ? err.message : "Couldn't join. Try again.");
+    } finally {
       setBusy(false);
     }
   };
+  // Waiting for the host: look again every few seconds (the page swaps to the room once in).
+  useEffect(() => {
+    if (!waiting) return;
+    const t = setInterval(() => router.refresh(), 3_000);
+    return () => clearInterval(t);
+  }, [waiting, router]);
+  const host = preview.hostName;
   const copy = MODE_COPY[preview.mode];
   return (
     <main className="flex min-h-dvh items-center justify-center bg-daylight p-4">
@@ -46,7 +55,35 @@ export function JoinRoomScreen({ preview }: { preview: RoomPreviewDTO }) {
             {preview.people === 1 ? "person" : "people"} in the room ·{" "}
             <span className="font-mono tracking-wider">{formatRoomCode(preview.code)}</span>
           </p>
-          {preview.joinable ? (
+          {preview.joinable && preview.needsApproval ? (
+            waiting ? (
+              <div
+                role="status"
+                data-testid="join-waiting"
+                className="mt-6 flex items-center gap-3 rounded-[20px] bg-sunshine/60 p-4 text-[14px] font-semibold"
+              >
+                <Hourglass size={18} className="shrink-0 animate-pulse" aria-hidden />
+                <span>
+                  Asked! Waiting for {host} to let you in…
+                  <span className="mt-0.5 block text-[12.5px] font-medium text-midnight/70">
+                    Keep this page open: you&apos;ll go straight in.
+                  </span>
+                </span>
+              </div>
+            ) : (
+              <>
+                <p className="mt-6 rounded-[20px] bg-daylight p-4 text-[14px] font-semibold">
+                  {preview.request === "declined"
+                    ? `${host} didn't let you in this time. You can ask again.`
+                    : `They've already started. Ask ${host} to let you in.`}
+                </p>
+                <Button size="lg" className="mt-3 w-full" onClick={join} disabled={busy}>
+                  {busy && <Loader2 size={18} className="animate-spin" aria-hidden />}
+                  {preview.request === "declined" ? "Ask again" : "Ask to join"}
+                </Button>
+              </>
+            )
+          ) : preview.joinable ? (
             <Button size="lg" className="mt-6 w-full" onClick={join} disabled={busy}>
               {busy && <Loader2 size={18} className="animate-spin" aria-hidden />}
               Join the room

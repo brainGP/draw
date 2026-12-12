@@ -9,7 +9,8 @@ import type { BrushParams } from "./params";
  * dynamics, jitter, airbrush and eraser. Velocity dynamics only act without real pen
  * pressure (finger, mouse): faster strokes get thinner and lines taper in, like ink. Texture tips and grain are not implemented yet.
  */
-export type BrushPresetId = "pencil" | "ink" | "marker" | "airbrush" | "soft-eraser" | "eraser";
+export type BrushPresetId =
+  "pencil" | "ink" | "marker" | "blend" | "airbrush" | "soft-eraser" | "eraser";
 
 export type BrushPreset = {
   id: BrushPresetId;
@@ -110,6 +111,28 @@ export const BRUSH_PRESETS: readonly BrushPreset[] = [
         velocity: { size: 0.3 },
       }),
       smoothing: 0.3,
+    },
+  },
+  {
+    id: "blend",
+    name: "Blend pen",
+    hint: "Soft pen that glides between your two colours",
+    kind: "paint",
+    params: {
+      ...BASE,
+      // A soft, low-flow round tip that builds up smoothly ("blurry" edges); along the stroke
+      // the colour glides from the colour to the second colour and back (dynamics.blend).
+      size: 32,
+      minSize: 0.4,
+      hardness: 0.1,
+      flow: 0.4,
+      spacing: 0.05,
+      accumulate: "over",
+      dynamics: dyn({
+        pressure: { size: true, opacity: false, flow: true, curve: [0.25, 0.25, 0.75, 0.75] },
+        blend: { length: 480 },
+      }),
+      smoothing: 0.45,
     },
   },
   {

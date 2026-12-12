@@ -78,6 +78,11 @@ test("tools show their shortcut on hover, and shortcuts can be changed", async (
   // Kept on this device after a reload, then reset.
   await page.reload();
   await expect(ws).toHaveAttribute("data-status", "ready", { timeout: 45_000 });
+  // The shortcuts button sits in the bottom-left corner.
+  const keysBox = (await page.getByTestId("shortcuts-button").boundingBox())!;
+  const vp = page.viewportSize()!;
+  expect(keysBox.x).toBeLessThan(80);
+  expect(keysBox.y + keysBox.height).toBeGreaterThan(vp.height - 80);
   await page.getByTestId("shortcuts-button").click();
   await expect(dialog.getByTestId("shortcut-eraser")).toHaveText("B");
   await dialog.getByRole("button", { name: "Reset all" }).click();

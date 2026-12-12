@@ -89,6 +89,7 @@ const OP_CHECKS: Record<KnownOp["k"], Check> = {
     k: literal("stroke"),
     brush: str(22, 22, BRUSH_HASH_RE),
     color,
+    color2: optional(color),
     seed: int(0, 0xffffffff),
     samples: smp1,
     cont: optional(opId),

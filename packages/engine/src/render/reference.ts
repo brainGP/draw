@@ -72,13 +72,14 @@ export function referenceStroke(
     src.seed,
     concatSamples(src.samples.map((b) => decodeSamples(b))),
   );
-  const cr = ((src.color >> 16) & 255) / 255;
-  const cg = ((src.color >> 8) & 255) / 255;
-  const cb = (src.color & 255) / 255;
+  const c1 = [(src.color >> 16) & 255, (src.color >> 8) & 255, src.color & 255].map((v) => v / 255);
+  const c2v = src.color2 ?? src.color;
+  const c2 = [(c2v >> 16) & 255, (c2v >> 8) & 255, c2v & 255].map((v) => v / 255);
   const max = src.brush.accumulate === "max";
   const d = dabs.data;
   for (let i = 0; i < dabs.n; i++) {
     const o = i * DAB_STRIDE;
+    const [cr, cg, cb] = mixColour(c1, c2, d[o + 7]);
     const [x, y, r, round, ang, alpha, hard] = [
       d[o],
       d[o + 1],
@@ -118,6 +119,14 @@ export function referenceStroke(
     }
   }
   return buf;
+}
+
+/** The dab shader's colour blend: mixed in (approximately) linear light. */
+export function mixColour(a: number[], b: number[], t: number): [number, number, number] {
+  if (t <= 0) return [a[0], a[1], a[2]];
+  const m = (x: number, y: number) =>
+    Math.pow(Math.pow(x, 2.2) * (1 - t) + Math.pow(y, 2.2) * t, 1 / 2.2);
+  return [m(a[0], b[0]), m(a[1], b[1]), m(a[2], b[2])];
 }
 
 /**

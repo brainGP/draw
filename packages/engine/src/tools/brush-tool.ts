@@ -49,6 +49,8 @@ export type CommitResult = { opIds: string[]; samples: number; dabs: number } | 
 export class BrushTool {
   brush: PreparedBrush | null = null;
   color = 0x000000;
+  /** Second colour, used by blend brushes (dynamics.blend). */
+  color2 = 0xffffff;
   layerId: string | null = null;
   private readonly filter = new StrokeFilter();
   private samples = new SampleBuffer(CH_TIME, 4096);
@@ -106,12 +108,24 @@ export class BrushTool {
     this.dabs.clear();
     // The stroke keeps what it started with: changing brush, colour or layer mid-stroke
     // (async brush preparation, [ ] keys) must not store a stroke different from the one drawn.
-    this.stroke = { brush: this.brush!, color: this.color, layerId: this.layerId! };
+    const blend = !!this.brush!.params.dynamics.blend;
+    this.stroke = {
+      brush: this.brush!,
+      color: this.color,
+      color2: blend ? this.color2 : undefined,
+      layerId: this.layerId!,
+    };
     const b = this.stroke.brush.params;
     this.filter.begin({ smoothing: b.smoothing, stabilization: b.stabilization, viewScale });
     this.seed = (this.opts.seed ?? randomSeed)() >>> 0;
     this.gen = new DabGenerator(b, this.seed);
-    this.opts.renderer.beginLiveStroke(this.stroke.layerId, b, this.stroke.color, this.dabs);
+    this.opts.renderer.beginLiveStroke(
+      this.stroke.layerId,
+      b,
+      this.stroke.color,
+      this.dabs,
+      this.stroke.color2 ?? this.stroke.color,
+    );
     this.active = true;
     return true;
   }
@@ -124,7 +138,12 @@ export class BrushTool {
   readonly input = new Float64Array(SLOT);
 
   /** Brush, colour and layer captured at begin() for the stroke in progress. */
-  private stroke: { brush: PreparedBrush; color: number; layerId: string } | null = null;
+  private stroke: {
+    brush: PreparedBrush;
+    color: number;
+    color2: number | undefined;
+    layerId: string;
+  } | null = null;
 
   /** One raw input sample in canvas px. Absent channels are ignored (pass 0). */
   move(
@@ -171,7 +190,7 @@ export class BrushTool {
       this.opts.renderer.cancelLiveStroke();
       return null;
     }
-    const { brush, color, layerId } = this.stroke!;
+    const { brush, color, color2, layerId } = this.stroke!;
     const bbox = this.dabs.bbox();
     const channels = {
       pressure: !!(this.channels & CH_PRESSURE),
@@ -193,6 +212,7 @@ export class BrushTool {
         k: "stroke",
         brush: brush.hash,
         color,
+        ...(color2 !== undefined ? { color2 } : {}),
         seed: this.seed,
         samples: encodeSamples(s.rawSamples(from, to), channels),
         bbox,

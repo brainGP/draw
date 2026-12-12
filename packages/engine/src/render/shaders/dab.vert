@@ -3,7 +3,7 @@
 // axis-aligned and covers radius + 1 px; the fragment shader evaluates the rotated ellipse.
 // Tile texel rows are stored top row first (as patch.vert), so no y flip.
 layout(location = 0) in vec4 aDab0; // x, y, radius, roundness (canvas px)
-layout(location = 1) in vec4 aDab1; // angle (rad), alpha, hardness, unused
+layout(location = 1) in vec4 aDab1; // angle (rad), alpha, hardness, colour mix
 uniform vec2 uOrigin; // tile origin in canvas px
 uniform float uTile;
 flat out vec4 vDab0;

@@ -181,7 +181,7 @@ The design above assumed a separate Hocuspocus server (ADR-010). The user chose 
 
 ### Rooms and canvases
 
-- **`rooms`** holds the code, host, mode (`shared` | `side-by-side` | `relay`), settings, up to 8 participants (name, avatar, colour, canvas), status (`lobby` → `live` ⇄ `paused` → `ended`), the relay round and its clock (`round`, `totalRounds`, `roundEndsAt`, `pausedRemainingMs`), and `rev`, a compare-and-set guard.
+- **`rooms`** holds the code, host, mode (`shared` | `side-by-side` | `relay`), settings, up to 16 participants, pending join requests (name, avatar, colour, canvas), status (`lobby` → `live` ⇄ `paused` → `ended`), the relay round and its clock (`round`, `totalRounds`, `roundEndsAt`, `pausedRemainingMs`), and `rev`, a compare-and-set guard.
 - **Starting** creates the canvases in one transaction: ordinary projects with `roomId`, using each owner's canvas slot.
   - Shared: one canvas owned by the host; everyone else is an editor.
   - Side by side: one canvas each; the others are viewers.
