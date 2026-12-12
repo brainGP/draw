@@ -1,7 +1,7 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { Suspense } from "react";
-import { Brush, Layers, PenTool, Users } from "lucide-react";
+import { Brush, Layers, PenTool, Sparkles, Users } from "lucide-react";
 import { Brand } from "@/components/brand";
 import { StrokeMotif } from "@/components/stroke-motif";
 import { buttonClasses } from "@/components/ui/button";
@@ -83,8 +83,9 @@ export default function LandingPage() {
                 brush
                 className="pointer-events-none absolute -right-24 -bottom-10 w-[min(70vw,760px)] opacity-95 max-sm:-right-32 max-sm:opacity-60"
               />
-              <p className="rise relative inline-flex rounded-full bg-paper px-4 py-1.5 text-sm font-semibold">
-                Your drawing studio in the browser
+              <p className="rise relative inline-flex items-center gap-1.5 rounded-full bg-paper px-4 py-1.5 text-sm font-semibold">
+                <Sparkles size={15} aria-hidden className="text-tangerine" />
+                Grab a pen, call your friends!
               </p>
               <h1
                 className="rise relative mt-6 max-w-[14ch] text-[clamp(2.75rem,8vw,7.5rem)] leading-[0.95] font-extrabold tracking-[-0.03em] text-white"

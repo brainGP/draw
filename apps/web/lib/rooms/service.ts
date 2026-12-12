@@ -20,6 +20,8 @@ import {
   ROOM_MAX_PARTICIPANTS,
   ROOM_TTL_MS,
   ROUND_MINUTES_DEFAULT,
+  ROUND_SECONDS_DEFAULT,
+  roundSecondsOf,
 } from "./constants";
 import { advance, resolveRounds, type ScheduleRoom } from "./schedule";
 import { CreateRoomInput, RoomActionInput, type RoomDTO, type RoomPreviewDTO } from "./schemas";
@@ -74,7 +76,7 @@ export function toRoomDTO(r: LeanRoom, now = new Date()): RoomDTO {
     status: r.status,
     hostId: r.hostId.toString(),
     settings: {
-      roundMinutes: r.settings?.roundMinutes ?? ROUND_MINUTES_DEFAULT,
+      roundSeconds: roundSecondsOf(r.settings),
       rounds: r.settings?.rounds ?? 0,
       canvasWidth: r.settings?.canvasWidth ?? DEFAULT_CANVAS.width,
       canvasHeight: r.settings?.canvasHeight ?? DEFAULT_CANVAS.height,
@@ -117,7 +119,7 @@ export function scheduleOf(r: LeanRoom): ScheduleRoom {
     })),
     round: r.round ?? 0,
     totalRounds: r.totalRounds ?? 0,
-    roundMs: (r.settings?.roundMinutes ?? ROUND_MINUTES_DEFAULT) * 60_000,
+    roundMs: roundSecondsOf(r.settings) * 1000,
     roundEndsAt: r.roundEndsAt ? r.roundEndsAt.getTime() : null,
   };
 }
@@ -271,6 +273,9 @@ export async function createRoom(user: CurrentUser, raw: unknown): Promise<RoomD
           mode: input.mode,
           settings: {
             roundMinutes: input.roundMinutes ?? ROUND_MINUTES_DEFAULT,
+            roundSeconds:
+              input.roundSeconds ??
+              (input.roundMinutes ? input.roundMinutes * 60 : ROUND_SECONDS_DEFAULT),
             rounds: input.rounds ?? 0,
             canvasWidth: input.canvasWidth ?? DEFAULT_CANVAS.width,
             canvasHeight: input.canvasHeight ?? DEFAULT_CANVAS.height,
@@ -423,6 +428,8 @@ export async function roomAction(
       const set: Record<string, unknown> = {};
       if (input.name !== undefined) set.name = input.name;
       if (input.mode !== undefined) set.mode = input.mode;
+      if (input.roundMinutes !== undefined) set["settings.roundSeconds"] = input.roundMinutes * 60;
+      if (input.roundSeconds !== undefined) set["settings.roundSeconds"] = input.roundSeconds;
       for (const k of [
         "roundMinutes",
         "rounds",
@@ -662,7 +669,7 @@ async function startRoom(room: LeanRoom, now: Date): Promise<LeanRoom> {
           ),
         );
 
-  const roundMs = (room.settings?.roundMinutes ?? ROUND_MINUTES_DEFAULT) * 60_000;
+  const roundMs = roundSecondsOf(room.settings) * 1000;
   return inTransaction(async (session) => {
     const ids = await createRoomCanvases(specs, session);
     await CanvasUpdate.create(

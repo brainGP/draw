@@ -57,6 +57,7 @@ import {
   PanelSlab,
   SizeSlider,
 } from "./panels";
+import { iconButtonClasses } from "@/components/ui/icon-button";
 
 const ROLE_LABEL = { owner: "Owner", editor: "Can edit", viewer: "View only" } as const;
 
@@ -351,7 +352,7 @@ export function WorkspaceShell({
                 type="button"
                 aria-label="Brush settings"
                 onClick={() => setSheet("brush")}
-                className="flex size-9 shrink-0 items-center justify-center rounded-full hover:bg-daylight"
+                className={iconButtonClasses()}
               >
                 <SlidersHorizontal size={16} />
               </button>
@@ -369,7 +370,7 @@ export function WorkspaceShell({
                 type="button"
                 aria-label="Fill settings"
                 onClick={() => setSheet("brush")}
-                className="flex size-9 shrink-0 items-center justify-center rounded-full hover:bg-daylight"
+                className={iconButtonClasses()}
               >
                 <SlidersHorizontal size={16} />
               </button>
@@ -410,7 +411,7 @@ export function WorkspaceShell({
                   type="button"
                   aria-label="Close"
                   onClick={() => setSheet(null)}
-                  className="flex size-10 items-center justify-center rounded-full bg-paper"
+                  className={iconButtonClasses({ variant: "paper" })}
                 >
                   <X size={18} />
                 </button>
@@ -569,7 +570,7 @@ function TopBar({
           <Link
             href={backHref}
             aria-label="Back to your canvases"
-            className="flex size-10 shrink-0 items-center justify-center rounded-full bg-daylight hover:bg-elev"
+            className={iconButtonClasses({ variant: "soft" })}
           >
             <ArrowLeft size={18} />
           </Link>
@@ -627,14 +628,15 @@ function TopBar({
         />
       </div>
       {/* Bottom-left corner, out of the way of drawing (keyboards only: hidden on phones). */}
-      <div className="pointer-events-auto fixed bottom-3 left-3 z-20 rounded-full bg-paper p-1 max-md:hidden">
+      {/* Same padding and button size as the tool rail above it. */}
+      <div className="pointer-events-auto fixed bottom-3 left-3 z-20 rounded-full bg-paper p-1.5 max-md:hidden">
         <BarButton
           label="Keyboard shortcuts"
           shortcut="shortcuts"
           testId="shortcuts-button"
           side="right"
           onClick={() => setKeysOpen(true)}
-          icon={<Keyboard size={18} />}
+          icon={<Keyboard size={20} />}
         />
       </div>
       {keysOpen && <ShortcutsDialog open={keysOpen} onOpenChange={setKeysOpen} />}
@@ -735,10 +737,7 @@ function BarButton({
         onClick={onClick}
         disabled={disabled}
         data-testid={testId}
-        className={cn(
-          "flex size-10 items-center justify-center rounded-full transition-[background-color,transform] hover:bg-daylight active:scale-90 disabled:opacity-30",
-          className,
-        )}
+        className={cn(iconButtonClasses(), className)}
       >
         {icon}
       </button>
@@ -773,7 +772,7 @@ function ToolButton({
         onClick={() => studio.setTool(tool.id)}
         className={cn(
           "flex shrink-0 items-center justify-center rounded-full transition-colors disabled:opacity-30",
-          compact ? "size-10 max-[359px]:size-9" : "size-11 [@media(max-height:560px)]:size-9",
+          compact ? "size-11 max-[359px]:size-9" : "size-11 [@media(max-height:560px)]:size-9",
           active ? "bg-midnight text-sunshine" : "hover:bg-daylight",
         )}
       >
@@ -797,7 +796,7 @@ function DockButton({
       type="button"
       aria-label={label}
       onClick={onClick}
-      className="flex size-10 shrink-0 items-center justify-center rounded-full hover:bg-daylight max-[359px]:size-9"
+      className={iconButtonClasses({ className: "max-[359px]:size-9" })}
     >
       {icon}
     </button>
@@ -897,7 +896,7 @@ function Notices({
               type="button"
               aria-label="Dismiss"
               onClick={n.dismiss}
-              className="flex size-7 shrink-0 items-center justify-center rounded-full bg-paper/15"
+              className={iconButtonClasses({ variant: "dark" })}
             >
               <X size={14} />
             </button>

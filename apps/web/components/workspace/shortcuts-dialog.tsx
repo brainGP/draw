@@ -15,6 +15,7 @@ import {
   type ShortcutId,
 } from "@/lib/drawing/shortcuts";
 import { cn } from "@/lib/utils";
+import { iconButtonClasses } from "@/components/ui/icon-button";
 
 const GROUPS = ["Tools", "Edit", "Brush & colour", "Layers & export", "View"] as const;
 
@@ -164,7 +165,7 @@ function Row({
             onClick={() => shortcutStore.reset(def.id)}
             aria-label={`Reset ${def.label} to its default`}
             title="Reset to default"
-            className="flex size-7 items-center justify-center rounded-full text-dim hover:bg-daylight hover:text-fg"
+            className={iconButtonClasses({ variant: "muted" })}
           >
             <RotateCcw size={13} aria-hidden />
           </button>

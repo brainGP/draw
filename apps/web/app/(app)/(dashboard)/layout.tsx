@@ -29,7 +29,7 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
       <div className="flex min-w-0 flex-1 flex-col">
         <header className="sticky top-0 z-30 flex h-16 items-center justify-between gap-3 bg-app/95 px-3 backdrop-blur lg:hidden">
           <div className="flex items-center gap-1">
-            <Suspense fallback={<div className="size-10" />}>
+            <Suspense fallback={<div className="size-11" />}>
               <MobileNav />
             </Suspense>
             <Brand href="/canvas" />

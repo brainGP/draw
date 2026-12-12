@@ -1,12 +1,22 @@
 "use client";
 
 import Link from "next/link";
-import { Copy, ExternalLink, MoreHorizontal, Pencil, RotateCcw, Trash2, Users } from "lucide-react";
+import {
+  Copy,
+  ExternalLink,
+  Eye,
+  MoreHorizontal,
+  Pencil,
+  RotateCcw,
+  Trash2,
+  Users,
+} from "lucide-react";
 import { ContextMenu, DropdownMenu } from "radix-ui";
 import { UserAvatar } from "@/components/ui/avatar";
 import { formatDate, formatDimensions, timeAgo } from "@/lib/format";
 import type { ProjectDTO } from "@/lib/projects/schemas";
 import { cn } from "@/lib/utils";
+import { iconButtonClasses } from "@/components/ui/icon-button";
 
 export type ProjectAction = "rename" | "duplicate" | "delete" | "restore" | "purge";
 
@@ -183,10 +193,13 @@ export function ActionsDropdown({
     <DropdownMenu.Root>
       <DropdownMenu.Trigger
         aria-label={label}
-        className={cn(
-          "flex size-10 items-center justify-center rounded-full text-dim hover:bg-elev hover:text-fg data-[state=open]:bg-midnight data-[state=open]:text-paper",
-          triggerClassName,
-        )}
+        className={iconButtonClasses({
+          variant: "muted",
+          className: cn(
+            "data-[state=open]:bg-midnight data-[state=open]:text-paper",
+            triggerClassName,
+          ),
+        })}
       >
         <MoreHorizontal size={18} />
       </DropdownMenu.Trigger>
@@ -322,17 +335,48 @@ function editedLine(p: ProjectDTO) {
   return `Edited ${timeAgo(p.updatedAt)}${who}`;
 }
 
+/**
+ * Sharing at a glance, icons only: on canvases shared with you, the owner's picture with a
+ * small pencil (you can edit) or eye (view only); on yours, a people icon and how many.
+ * The words are in the tooltip and for screen readers.
+ */
 function SharedBadge({ project }: { project: ProjectDTO }) {
-  if (project.role === "owner" && project.collaboratorCount === 0) return null;
-  const label =
-    project.role === "owner"
-      ? `Shared · ${project.collaboratorCount}`
-      : project.role === "editor"
-        ? "Can edit"
-        : "View only";
+  if (project.role === "owner") {
+    if (project.collaboratorCount === 0) return null;
+    const n = project.collaboratorCount;
+    const label = `Shared with ${n} ${n === 1 ? "person" : "people"}`;
+    return (
+      <span
+        role="img"
+        aria-label={label}
+        title={label}
+        className="ml-auto inline-flex h-6 shrink-0 items-center gap-1 rounded-full bg-sky px-2 text-[12px] font-bold text-midnight tabular-nums"
+      >
+        <Users size={13} aria-hidden />
+        {n}
+      </span>
+    );
+  }
+  const owner = project.owner.name ?? "someone";
+  const edit = project.role === "editor";
+  const label = `${edit ? "Can edit" : "View only"} · shared by ${owner}`;
   return (
-    <span className="inline-flex items-center gap-1 rounded-full bg-sky px-2.5 py-0.5 text-[12px] font-semibold text-midnight">
-      <Users size={11} aria-hidden /> {label}
+    <span role="img" aria-label={label} title={label} className="relative ml-auto shrink-0">
+      <UserAvatar
+        name={project.owner.name}
+        email={project.owner.name ?? "?"}
+        image={project.owner.image}
+        size={24}
+      />
+      <span
+        aria-hidden
+        className={cn(
+          "absolute -right-1 -bottom-1 flex size-4 items-center justify-center rounded-full ring-2 ring-paper",
+          edit ? "bg-grass text-midnight" : "bg-midnight text-paper",
+        )}
+      >
+        {edit ? <Pencil size={9} strokeWidth={2.5} /> : <Eye size={9} strokeWidth={2.5} />}
+      </span>
     </span>
   );
 }
@@ -394,19 +438,6 @@ export function ProjectCard({
               {formatDimensions(project.canvasWidth, project.canvasHeight)}
             </span>
             <SharedBadge project={project} />
-            {project.role !== "owner" && (
-              <span
-                className="ml-auto shrink-0"
-                title={`Owner: ${project.owner.name ?? "unknown"}`}
-              >
-                <UserAvatar
-                  name={project.owner.name}
-                  email={project.owner.name ?? "?"}
-                  image={project.owner.image}
-                  size={20}
-                />
-              </span>
-            )}
           </div>
         </div>
       </article>

@@ -567,6 +567,25 @@ export class Renderer {
     this.invalidateLayer(layerId);
   }
 
+  private authorFilter: ((by: string) => boolean) | null = null;
+
+  /**
+   * Draws only the ops whose author passes `keep` (null: everyone's). Used to replay how a
+   * canvas was made, one artist at a time. Rebuilds every layer.
+   */
+  setAuthorFilter(keep: ((by: string) => boolean) | null) {
+    this.authorFilter = keep;
+    this.expect = null;
+    this.layers = this.layers.map((l) => {
+      this.dropLayerTiles(l.id);
+      return this.buildLayer(l.id, l.visible, l.opacity, l.blend);
+    });
+    this.dabCache.clear();
+    this.dabCacheSize = 0;
+    this.dirtyCaches();
+    this.requestFrame();
+  }
+
   /** Drops every tile of every layer; all are rebuilt from the document (tests, recovery). */
   rebuildAll() {
     for (const l of this.layers) this.dropLayerTiles(l.id);
@@ -662,8 +681,10 @@ export class Renderer {
     blend: DocBlendMode,
   ): LayerState {
     const store = this.opts.store;
+    const keep = this.authorFilter;
+    const all = store.ops(id);
     const plan = planLayer(
-      store.ops(id),
+      keep ? all.filter((rec) => keep(typeof rec.by === "string" ? rec.by : "")) : all,
       (h) => store.blobRef(h),
       (h) => store.brush(h),
     );

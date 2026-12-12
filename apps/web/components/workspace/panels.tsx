@@ -22,6 +22,7 @@ import { hex } from "@/lib/drawing/color";
 import { MAX_LAYERS, type Studio, type StudioState } from "@/lib/drawing/studio";
 import { cn } from "@/lib/utils";
 import { ColorPicker } from "./color-picker";
+import { iconButtonClasses } from "@/components/ui/icon-button";
 
 export { hex };
 
@@ -334,7 +335,7 @@ export function ColorPanel({
         disabled={state.readOnly}
         aria-label="Swap colours (X)"
         title="Swap colours (X)"
-        className="flex size-9 items-center justify-center rounded-full hover:bg-daylight disabled:opacity-40"
+        className={iconButtonClasses()}
       >
         <ArrowLeftRight size={16} />
       </button>
@@ -529,7 +530,7 @@ function LayerMenu({
       <DropdownMenu.Trigger
         aria-label={`More for ${layer.name}`}
         disabled={state.readOnly}
-        className="flex size-9 shrink-0 items-center justify-center rounded-full hover:bg-paper disabled:opacity-30"
+        className={iconButtonClasses({ className: "hover:bg-paper" })}
       >
         <MoreHorizontal size={16} />
       </DropdownMenu.Trigger>
@@ -635,7 +636,7 @@ function IconToggle({
       aria-pressed={on}
       disabled={disabled}
       onClick={onClick}
-      className="flex size-9 shrink-0 items-center justify-center rounded-full text-fg hover:bg-paper disabled:opacity-30"
+      className={iconButtonClasses({ className: "hover:bg-paper" })}
     >
       {icon}
     </button>

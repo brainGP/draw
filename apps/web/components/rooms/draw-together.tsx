@@ -17,9 +17,9 @@ import {
 } from "@/lib/rooms/codes";
 import {
   ROOM_MODES,
-  ROUND_MINUTES_DEFAULT,
-  ROUND_MINUTES_MAX,
-  ROUND_MINUTES_MIN,
+  ROUND_SECONDS_DEFAULT,
+  ROUND_SECONDS_STEPS,
+  formatTurn,
   type RoomMode,
 } from "@/lib/rooms/constants";
 import { roomsApi, useMyRooms } from "@/lib/rooms/client";
@@ -34,6 +34,7 @@ import {
 import { ModeArt, MODE_COPY } from "./mode-art";
 import { RoomContextMenu, RoomMenuButton, useRoomActions } from "./room-card-menu";
 import { Sparkles, type Sparkle } from "@/components/sparkles";
+import { iconButtonClasses } from "@/components/ui/icon-button";
 
 /** A few coloured stars between the heading and the code box. */
 const TOGETHER_STARS: Sparkle[] = [
@@ -380,7 +381,8 @@ function CreateRoomForm({ initial }: { initial: RoomMode }) {
   const [picked, setPicked] = useState<RoomCanvasSizeId | null>(null);
   const size = picked ?? RECOMMENDED_SIZE[mode].id;
   const [bg, setBg] = useState<string>("#ffffff");
-  const [minutes, setMinutes] = useState(ROUND_MINUTES_DEFAULT);
+  // Index into ROUND_SECONDS_STEPS (default: 5 min).
+  const [turn, setTurn] = useState<number>(ROUND_SECONDS_STEPS.indexOf(ROUND_SECONDS_DEFAULT));
   const [rounds, setRounds] = useState(0);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -397,7 +399,7 @@ function CreateRoomForm({ initial }: { initial: RoomMode }) {
         canvasWidth: s.w,
         canvasHeight: s.h,
         backgroundColor: bg,
-        ...(mode === "relay" ? { roundMinutes: minutes, rounds } : {}),
+        ...(mode === "relay" ? { roundSeconds: ROUND_SECONDS_STEPS[turn], rounds } : {}),
       });
       router.push(`/room/${room.code}`);
     } catch (err) {
@@ -504,18 +506,18 @@ function CreateRoomForm({ initial }: { initial: RoomMode }) {
           <legend className="sr-only">Relay settings</legend>
           <div className="flex flex-wrap items-center justify-between gap-3">
             <span>
-              <span className="block text-[14px] font-bold">Minutes per turn</span>
+              <span className="block text-[14px] font-bold">Time per turn</span>
               <span className="block text-[12px] text-dim">
                 Then everyone moves to the next canvas
               </span>
             </span>
             <Stepper
-              label="Minutes per turn"
-              value={minutes}
-              min={ROUND_MINUTES_MIN}
-              max={ROUND_MINUTES_MAX}
-              onChange={setMinutes}
-              format={(v) => `${v} min`}
+              label="Time per turn"
+              value={turn}
+              min={0}
+              max={ROUND_SECONDS_STEPS.length - 1}
+              onChange={setTurn}
+              format={(i) => formatTurn(ROUND_SECONDS_STEPS[i])}
             />
           </div>
           <div className="mt-4 flex flex-wrap items-center justify-between gap-3">
@@ -574,7 +576,7 @@ function Stepper({
         aria-label={`Fewer ${label.toLowerCase()}`}
         disabled={value <= min}
         onClick={() => onChange(Math.max(min, value - 1))}
-        className="flex size-9 items-center justify-center rounded-full hover:bg-daylight disabled:opacity-40"
+        className={iconButtonClasses()}
       >
         <Minus size={16} />
       </button>
@@ -589,7 +591,7 @@ function Stepper({
         aria-label={`More ${label.toLowerCase()}`}
         disabled={value >= max}
         onClick={() => onChange(Math.min(max, value + 1))}
-        className="flex size-9 items-center justify-center rounded-full hover:bg-daylight disabled:opacity-40"
+        className={iconButtonClasses()}
       >
         <Plus size={16} />
       </button>

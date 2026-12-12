@@ -67,6 +67,8 @@ type RoomJson = {
   status: string;
   round: number;
   totalRounds: number;
+  roundEndsAt: string | null;
+  settings: { roundSeconds: number };
   participants: { userId: string; canvasId: string | null; color: string }[];
 };
 
@@ -334,6 +336,32 @@ describe("relay game", () => {
     const canvases = live.participants.map((p) => p.canvasId!);
     return { ada, bo, cy, room: live, canvases };
   }
+
+  it("turns can be counted in seconds (30 s at least)", async () => {
+    const ada = await user("Ada");
+    as(ada);
+    const tooShort = await rooms.POST(
+      req("/api/rooms", { method: "POST", json: { mode: "relay", roundSeconds: 29 } }),
+      noParams,
+    );
+    expect(tooShort.status).toBe(400);
+    const room = await createRoom(ada, { mode: "relay", roundSeconds: 30 });
+    expect(room.settings.roundSeconds).toBe(30);
+    // The host changes it in the waiting room.
+    const res = await act(ada, room.id, { action: "settings", roundSeconds: 45 });
+    expect(res.status).toBe(200);
+    expect(((await res.json()) as { room: RoomJson }).room.settings.roundSeconds).toBe(45);
+    // Older clients still send minutes.
+    const old = await createRoom(ada, { mode: "relay", roundMinutes: 2 });
+    expect(old.settings.roundSeconds).toBe(120);
+    const bo = await user("Bo");
+    await joinRoom(bo, room.code);
+    const t0 = Date.now();
+    const live = await started(ada, room.id);
+    const left = Date.parse(live.roundEndsAt!) - t0;
+    expect(left).toBeGreaterThan(40_000);
+    expect(left).toBeLessThan(50_000);
+  });
 
   it("everyone starts on their own canvas, then the canvases rotate", async () => {
     const { ada, bo, cy, room, canvases } = await relay();

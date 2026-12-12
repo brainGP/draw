@@ -294,6 +294,10 @@ export class Studio {
         return;
       }
       this.renderer = renderer;
+      if (this.authors) {
+        const keep = new Set(this.authors);
+        renderer.setAuthorFilter((by) => keep.has(by));
+      }
       this.cleanups.push(() => renderer.destroy());
       this.cleanups.push(
         engine.observeViewport(canvas, (s) => {
@@ -832,6 +836,23 @@ export class Studio {
     this.renderer?.setCamera(c);
     if (Math.abs(c.scale - this.state.zoom) > 1e-6) this.set({ zoom: c.scale });
     this.emitView();
+  }
+
+  /* ------------------------------------------- replay (who drew what, in turn) */
+
+  private authors: readonly string[] | null = null;
+  /** Shows only these people's strokes (null: everyone's), e.g. a relay canvas step by step. */
+  setAuthors(ids: readonly string[] | null) {
+    const same =
+      ids === this.authors ||
+      (ids &&
+        this.authors &&
+        ids.length === this.authors.length &&
+        ids.every((x, i) => x === this.authors![i]));
+    if (same) return;
+    this.authors = ids;
+    const keep = ids ? new Set(ids) : null;
+    this.renderer?.setAuthorFilter(keep ? (by) => keep.has(by) : null);
   }
 
   /* ------------------------------------- view listeners (things drawn beside the canvas) */

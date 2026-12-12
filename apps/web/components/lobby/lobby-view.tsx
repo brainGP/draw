@@ -30,7 +30,6 @@ import {
 import { type ProjectScope, type SortKey } from "@/lib/projects/constants";
 import type { ProjectDTO } from "@/lib/projects/schemas";
 import { DrawTogether } from "@/components/rooms/draw-together";
-import { cn } from "@/lib/utils";
 import { useHydrated } from "@/lib/use-hydrated";
 import { PageBanner } from "@/components/page-banner";
 
@@ -38,6 +37,7 @@ import { NewCanvasDialog } from "./new-canvas-dialog";
 import { SortMenu } from "./sort-menu";
 import { ConfirmDialog, RenameDialog } from "./project-dialogs";
 import { ProjectCard, ProjectRow, type ProjectAction } from "./project-items";
+import { iconButtonClasses } from "@/components/ui/icon-button";
 
 type View = "home" | "shared" | "trash";
 type Layout = "grid" | "list";
@@ -309,10 +309,10 @@ export function LobbyView({
                 aria-label={label}
                 aria-pressed={layout === value}
                 onClick={() => setLayout(value)}
-                className={cn(
-                  "flex size-9 items-center justify-center rounded-full transition-colors",
-                  layout === value ? "bg-midnight text-paper" : "text-dim hover:text-fg",
-                )}
+                className={iconButtonClasses({
+                  variant: layout === value ? "ghost" : "muted",
+                  className: layout === value ? "bg-midnight text-paper hover:bg-midnight" : "",
+                })}
               >
                 <Icon size={16} />
               </button>

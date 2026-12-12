@@ -12,14 +12,17 @@ import type { RoomConnection, RoomSnapshot } from "@/lib/rooms/connection";
 import {
   ROOM_MAX_PARTICIPANTS,
   ROOM_MODES,
-  ROUND_MINUTES_MAX,
-  ROUND_MINUTES_MIN,
+  ROUND_SECONDS_MAX,
+  ROUND_SECONDS_MIN,
+  ROUND_SECONDS_STEPS,
+  formatTurn,
   type RoomMode,
 } from "@/lib/rooms/constants";
 import { cn } from "@/lib/utils";
 import { RECOMMENDED_SIZE, ROOM_CANVAS_SIZES } from "@/lib/rooms/canvas-sizes";
 import { ModeArt, MODE_COPY } from "./mode-art";
 import type { Me } from "./room-view";
+import { iconButtonClasses } from "@/components/ui/icon-button";
 
 /**
  * Before the start: the code to share, who's here (live), the mode and its settings (the
@@ -212,7 +215,10 @@ export function WaitingRoom({
                       type="button"
                       aria-label={`Remove ${p.name}`}
                       onClick={() => void act({ action: "remove", userId: p.userId })}
-                      className="flex size-8 items-center justify-center rounded-full text-dim hover:bg-paper hover:text-fg"
+                      className={iconButtonClasses({
+                        variant: "muted",
+                        className: "hover:bg-paper",
+                      })}
                     >
                       <X size={16} />
                     </button>
@@ -313,14 +319,18 @@ export function WaitingRoom({
           {room.mode === "relay" && (
             <div className="mt-4 grid gap-2 sm:grid-cols-2">
               <Setting
-                label="Minutes per turn"
-                value={`${s.roundMinutes} min`}
+                label="Time per turn"
+                value={formatTurn(s.roundSeconds)}
                 editable={isHost}
                 disabled={busy !== null}
-                onDec={() => void act({ action: "settings", roundMinutes: s.roundMinutes - 1 })}
-                onInc={() => void act({ action: "settings", roundMinutes: s.roundMinutes + 1 })}
-                canDec={s.roundMinutes > ROUND_MINUTES_MIN}
-                canInc={s.roundMinutes < ROUND_MINUTES_MAX}
+                onDec={() =>
+                  void act({ action: "settings", roundSeconds: turnStep(s.roundSeconds, -1) })
+                }
+                onInc={() =>
+                  void act({ action: "settings", roundSeconds: turnStep(s.roundSeconds, 1) })
+                }
+                canDec={s.roundSeconds > ROUND_SECONDS_MIN}
+                canInc={s.roundSeconds < ROUND_SECONDS_MAX}
               />
               <Setting
                 label="Rounds"
@@ -333,8 +343,9 @@ export function WaitingRoom({
                 canInc={s.rounds < 12}
               />
               <p className="text-[13px] text-dim sm:col-span-2">
-                {n} {n === 1 ? "canvas" : "canvases"} · about {rounds * s.roundMinutes} minutes in
-                all. Each canvas stays with the person who started it.
+                {n} {n === 1 ? "canvas" : "canvases"} · about{" "}
+                {formatTurn(Math.round(rounds * s.roundSeconds))} in all. Each canvas stays with the
+                person who started it.
               </p>
             </div>
           )}
@@ -397,7 +408,7 @@ function Setting({
             aria-label={`Less: ${label}`}
             disabled={disabled || !canDec}
             onClick={onDec}
-            className="flex size-8 items-center justify-center rounded-full hover:bg-daylight disabled:opacity-40"
+            className={iconButtonClasses()}
           >
             <Minus size={15} />
           </button>
@@ -411,7 +422,7 @@ function Setting({
             aria-label={`More: ${label}`}
             disabled={disabled || !canInc}
             onClick={onInc}
-            className="flex size-8 items-center justify-center rounded-full hover:bg-daylight disabled:opacity-40"
+            className={iconButtonClasses()}
           >
             <Plus size={15} />
           </button>
@@ -419,4 +430,11 @@ function Setting({
       </span>
     </div>
   );
+}
+
+/** The next turn length up or down the stepper's list (any stored value snaps onto it). */
+function turnStep(current: number, dir: 1 | -1): number {
+  const steps = ROUND_SECONDS_STEPS as readonly number[];
+  if (dir > 0) return steps.find((v) => v > current) ?? steps[steps.length - 1];
+  return [...steps].reverse().find((v) => v < current) ?? steps[0];
 }

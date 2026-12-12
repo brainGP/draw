@@ -5,6 +5,8 @@ import {
   ROOM_STATUSES,
   ROUND_MINUTES_MAX,
   ROUND_MINUTES_MIN,
+  ROUND_SECONDS_MAX,
+  ROUND_SECONDS_MIN,
   ROUNDS_MAX,
 } from "./constants";
 
@@ -30,6 +32,12 @@ const roundMinutes = z
   .min(ROUND_MINUTES_MIN, `At least ${ROUND_MINUTES_MIN} minute`)
   .max(ROUND_MINUTES_MAX, `At most ${ROUND_MINUTES_MAX} minutes`);
 
+const roundSeconds = z
+  .number()
+  .int()
+  .min(ROUND_SECONDS_MIN, `At least ${ROUND_SECONDS_MIN} seconds`)
+  .max(ROUND_SECONDS_MAX, `At most ${ROUND_SECONDS_MAX / 60} minutes`);
+
 const rounds = z.number().int().min(0).max(ROUNDS_MAX, `At most ${ROUNDS_MAX} rounds`);
 
 export const CreateRoomInput = z
@@ -37,6 +45,7 @@ export const CreateRoomInput = z
     name: roomName.optional(),
     mode: z.enum(ROOM_MODES),
     roundMinutes: roundMinutes.optional(),
+    roundSeconds: roundSeconds.optional(),
     rounds: rounds.optional(),
     canvasWidth: roomSide.optional(),
     canvasHeight: roomSide.optional(),
@@ -54,6 +63,7 @@ export const RoomActionInput = z.discriminatedUnion("action", [
       name: roomName.optional(),
       mode: z.enum(ROOM_MODES).optional(),
       roundMinutes: roundMinutes.optional(),
+      roundSeconds: roundSeconds.optional(),
       rounds: rounds.optional(),
       canvasWidth: roomSide.optional(),
       canvasHeight: roomSide.optional(),
@@ -92,7 +102,8 @@ export const RoomDTO = z.object({
   status: z.enum(ROOM_STATUSES),
   hostId: z.string(),
   settings: z.object({
-    roundMinutes: z.number(),
+    /** Turn length (relay), seconds. */
+    roundSeconds: z.number(),
     rounds: z.number(),
     canvasWidth: z.number(),
     canvasHeight: z.number(),

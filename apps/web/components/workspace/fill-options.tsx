@@ -6,6 +6,7 @@ import { hex } from "@/lib/drawing/color";
 import type { FillSettings, Studio, StudioState } from "@/lib/drawing/studio";
 import { cn } from "@/lib/utils";
 import { Slider } from "./panels";
+import { iconButtonClasses } from "@/components/ui/icon-button";
 
 const STYLES: { id: FillSettings["style"]; label: string }[] = [
   { id: "solid", label: "Solid" },
@@ -132,7 +133,10 @@ export function FillOptionsBar({ studio, state }: { studio: Studio; state: Studi
         <Popover.Trigger
           aria-label="Fill options"
           data-testid="fill-options"
-          className="flex size-10 shrink-0 items-center justify-center rounded-full bg-daylight transition-colors hover:bg-midnight/10 active:scale-90 data-[state=open]:bg-midnight data-[state=open]:text-paper"
+          className={iconButtonClasses({
+            variant: "soft",
+            className: "data-[state=open]:bg-midnight data-[state=open]:text-paper",
+          })}
         >
           <SlidersHorizontal size={18} />
         </Popover.Trigger>

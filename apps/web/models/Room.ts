@@ -6,6 +6,8 @@ import {
   ROUND_MINUTES_DEFAULT,
   ROUND_MINUTES_MAX,
   ROUND_MINUTES_MIN,
+  ROUND_SECONDS_MAX,
+  ROUND_SECONDS_MIN,
   ROUNDS_MAX,
 } from "@/lib/rooms/constants";
 
@@ -54,6 +56,8 @@ const RoomSchema = new Schema(
         max: ROUND_MINUTES_MAX,
         default: ROUND_MINUTES_DEFAULT,
       },
+      /** Turn length in seconds; when missing (older rooms), `roundMinutes` counts. */
+      roundSeconds: { type: Number, min: ROUND_SECONDS_MIN, max: ROUND_SECONDS_MAX },
       /** 0 = one round per player. */
       rounds: { type: Number, min: 0, max: ROUNDS_MAX, default: 0 },
       canvasWidth: { type: Number, required: true },

@@ -11,18 +11,17 @@ import {
   ChevronRight,
   Copy,
   Eye,
+  EyeOff,
   Loader2,
   Maximize2,
-  Minimize2,
   MoreHorizontal,
   Pause,
-  Pin,
-  PinOff,
   Play,
   SkipForward,
   Square,
   Timer,
   WifiOff,
+  X,
 } from "lucide-react";
 import { buttonClasses } from "@/components/ui/button";
 import { useToast } from "@/components/ui/toast";
@@ -40,6 +39,7 @@ import { cn } from "@/lib/utils";
 import { LostArt } from "@/components/lost-art";
 import { MODE_COPY } from "./mode-art";
 import { WaitingRoom } from "./waiting-room";
+import { iconButtonClasses } from "@/components/ui/icon-button";
 
 export type Me = { id: string; name: string; image: string | null };
 
@@ -51,7 +51,7 @@ function scheduleOf(room: RoomDTO) {
     participants: room.participants.map((p) => ({ userId: p.userId, canvasId: p.canvasId })),
     round: room.round,
     totalRounds: room.totalRounds,
-    roundMs: room.settings.roundMinutes * 60_000,
+    roundMs: room.settings.roundSeconds * 1000,
     roundEndsAt: room.roundEndsAt ? Date.parse(room.roundEndsAt) : null,
   };
 }
@@ -176,16 +176,13 @@ function SideBySide({
     [layoutKey, me.id],
   );
 
-  // At most two pinned at once; the newest pin pushes out the oldest.
+  // Who you're watching (at most two; the newest pushes out the oldest). Watching shows their
+  // canvas at the side, following their pen.
   const [chosen, setChosen] = useState<string[]>([]);
-  const [follow, setFollow] = useState<string | null>(null);
   const pins = chosen.filter((id) => others.some((o) => o.userId === id));
   const pin = (id: string) =>
     setChosen((cur) => [...cur.filter((x) => x !== id), id].slice(-MAX_PINS));
-  const unpin = (id: string) => {
-    setChosen((cur) => cur.filter((x) => x !== id));
-    if (follow === id) setFollow(null);
-  };
+  const unpin = (id: string) => setChosen((cur) => cur.filter((x) => x !== id));
   const bar = <RoomBar conn={conn} snap={snap} me={me} />;
   const { canvasWidth: width, canvasHeight: height } = room.settings;
   return (
@@ -211,11 +208,7 @@ function SideBySide({
               width={width}
               height={height}
               pins={pins}
-              onPin={(id) => (pins.includes(id) ? unpin(id) : pin(id))}
-              onWatch={(id) => {
-                if (!pins.includes(id)) pin(id);
-                setFollow(id);
-              }}
+              onWatch={(id) => (pins.includes(id) ? unpin(id) : pin(id))}
             />
           )}
           {pins.length > 0 && (
@@ -224,10 +217,8 @@ function SideBySide({
               me={me}
               person={person}
               pinned={pins.map((id) => others.find((o) => o.userId === id)!)}
-              follow={follow}
               ratio={`${width} / ${height}`}
-              onFollow={setFollow}
-              onUnpin={unpin}
+              onClose={unpin}
             />
           )}
         </>
@@ -266,7 +257,6 @@ function SurfaceCanvases({
   width,
   height,
   pins,
-  onPin,
   onWatch,
 }: {
   studio: Studio;
@@ -277,8 +267,8 @@ function SurfaceCanvases({
   people: RoomParticipantDTO[];
   width: number;
   height: number;
+  /** Who you're watching (shown big at the side). */
   pins: string[];
-  onPin: (userId: string) => void;
   onWatch: (userId: string) => void;
 }) {
   const planeRef = useRef<HTMLDivElement>(null);
@@ -295,7 +285,7 @@ function SurfaceCanvases({
       const s = surfaceSlot(i, width, height);
       const x = m[0] * s.x + m[2] * s.y + m[4];
       const y = m[1] * s.x + m[3] * s.y + m[5];
-      chip.style.transform = `translate(${Math.round(x)}px, ${Math.round(y - 38)}px)`;
+      chip.style.transform = `translate(${Math.round(x)}px, ${Math.round(y - 52)}px)`;
       // Never wider than its canvas on screen; just the colour dot once that's too small.
       const tile = Math.hypot(m[0], m[1]) * width;
       chip.style.maxWidth = `${Math.max(32, Math.min(260, tile))}px`;
@@ -366,7 +356,7 @@ function SurfaceCanvases({
               data-testid={you ? "surface-you" : "surface-tile"}
               aria-label={you ? "Your canvas" : `${p.name}'s canvas`}
               title={you ? "Your canvas" : p.name}
-              className="group absolute top-0 left-0 flex h-8 max-w-[260px] items-center gap-1 rounded-full bg-paper py-1 pr-1 pl-2.5 text-[12px] font-bold shadow-[0_2px_8px_rgba(16,16,20,0.1)] data-[compact=true]:size-6 data-[compact=true]:justify-center data-[compact=true]:p-0"
+              className="group absolute top-0 left-0 flex h-11 max-w-[260px] items-center gap-1 rounded-full bg-paper py-0 pr-0 pl-3.5 text-[13px] font-bold shadow-[0_2px_8px_rgba(16,16,20,0.1)] data-[compact=true]:size-8 data-[compact=true]:justify-center data-[compact=true]:p-0"
               style={{ pointerEvents: you ? "none" : "auto" }}
             >
               <span
@@ -381,25 +371,16 @@ function SurfaceCanvases({
                 <span className="flex shrink-0 items-center gap-1 group-data-[compact=true]:hidden">
                   <button
                     type="button"
-                    onClick={() => onPin(p.userId)}
+                    onClick={() => onWatch(p.userId)}
                     aria-pressed={pinned}
-                    aria-label={pinned ? `Unpin ${p.name}'s canvas` : `Pin ${p.name}'s canvas`}
-                    title={pinned ? "Unpin" : "Pin beside your canvas"}
+                    aria-label={pinned ? `Stop watching ${p.name}` : `Watch ${p.name} live`}
+                    title={pinned ? "Stop watching" : "Watch live beside your canvas"}
                     className={cn(
-                      "flex size-6 shrink-0 items-center justify-center rounded-full",
+                      iconButtonClasses(),
                       pinned ? "bg-midnight text-paper" : "hover:bg-daylight",
                     )}
                   >
-                    {pinned ? <PinOff size={12} /> : <Pin size={12} />}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => onWatch(p.userId)}
-                    aria-label={`Watch ${p.name} live`}
-                    title="Watch live: follow their pen"
-                    className="flex size-6 shrink-0 items-center justify-center rounded-full hover:bg-daylight"
-                  >
-                    <Eye size={12} />
+                    {pinned ? <EyeOff size={17} /> : <Eye size={17} />}
                   </button>
                 </span>
               )}
@@ -560,7 +541,7 @@ function RelayRoom({
       person={person}
       lock={lock}
       arrive={shown.round > 0}
-      bar={<RoomBar conn={conn} snap={snap} me={me} drawingOn={owner} />}
+      bar={<RoomBar conn={conn} snap={snap} me={me} />}
     >
       {swap && (
         <SwapOverlay
@@ -667,17 +648,7 @@ function fmtClock(ms: number) {
   return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
 }
 
-function RoomBar({
-  conn,
-  snap,
-  me,
-  drawingOn,
-}: {
-  conn: RoomConnection;
-  snap: RoomSnapshot;
-  me: Me;
-  drawingOn?: RoomParticipantDTO;
-}) {
+function RoomBar({ conn, snap, me }: { conn: RoomConnection; snap: RoomSnapshot; me: Me }) {
   const { room, online, status } = snap;
   const toast = useToast();
   const isHost = room.hostId === me.id;
@@ -707,13 +678,13 @@ function RoomBar({
         <JoinRequests conn={conn} room={room} />
       )}
       <div
-        className="pointer-events-auto top-8 flex max-w-full min-w-0 items-center gap-1.5 rounded-full bg-paper p-1.5 shadow-[0_1px_0_rgba(16,16,20,0.04)]"
+        className="pointer-events-auto top-16 flex max-w-full min-w-0 items-center gap-1.5 rounded-full bg-paper p-1.5 shadow-[0_1px_0_rgba(16,16,20,0.04)]"
         data-testid="room-bar"
       >
         <button
           type="button"
           onClick={copyCode}
-          className="flex h-8 shrink-0 items-center gap-1.5 rounded-full bg-daylight px-3 font-mono text-[13px] font-bold tracking-wider hover:bg-elev"
+          className="flex h-11 shrink-0 items-center gap-1.5 rounded-full bg-daylight px-4 font-mono text-[13px] font-bold tracking-wider hover:bg-elev"
           aria-label={`Room code ${formatRoomCode(room.code)}. Copy code`}
           data-testid="room-code"
         >
@@ -721,9 +692,7 @@ function RoomBar({
           {copied ? <Check size={13} aria-hidden /> : <Copy size={13} aria-hidden />}
         </button>
 
-        {room.mode === "relay" && (
-          <RelayClock conn={conn} room={room} me={me} drawingOn={drawingOn} />
-        )}
+        {room.mode === "relay" && <RelayClock conn={conn} room={room} />}
         {room.status === "ended" && (
           <span className="shrink-0 rounded-full bg-elev px-3 py-1.5 text-[12px] font-semibold">
             Room ended
@@ -775,7 +744,9 @@ function RoomBar({
 
         {(status === "reconnecting" || status === "polling") && (
           <span
-            className="flex size-8 shrink-0 items-center justify-center rounded-full bg-tangerine/20 text-tangerine"
+            className={iconButtonClasses({
+              className: "bg-tangerine/20 text-tangerine hover:bg-tangerine/30",
+            })}
             title={
               status === "polling"
                 ? "Live updates unavailable: refreshing every few seconds"
@@ -790,10 +761,7 @@ function RoomBar({
 
         {isHost && room.status !== "ended" && (
           <DropdownMenu.Root>
-            <DropdownMenu.Trigger
-              aria-label="Room controls"
-              className="flex size-8 shrink-0 items-center justify-center rounded-full hover:bg-daylight"
-            >
+            <DropdownMenu.Trigger aria-label="Room controls" className={iconButtonClasses()}>
               <MoreHorizontal size={18} />
             </DropdownMenu.Trigger>
             <DropdownMenu.Portal>
@@ -882,7 +850,7 @@ function JoinRequests({ conn, room }: { conn: RoomConnection; room: RoomDTO }) {
             type="button"
             disabled={busy === q.userId}
             onClick={() => void decide(q.userId, q.name, "decline")}
-            className="h-9 shrink-0 rounded-full px-3 text-[13px] font-bold text-paper/80 hover:bg-paper/10 disabled:opacity-50"
+            className="h-11 shrink-0 rounded-full px-4 text-[13px] font-bold text-paper/80 hover:bg-paper/10 disabled:opacity-50"
           >
             Decline
           </button>
@@ -890,7 +858,7 @@ function JoinRequests({ conn, room }: { conn: RoomConnection; room: RoomDTO }) {
             type="button"
             disabled={busy === q.userId}
             onClick={() => void decide(q.userId, q.name, "admit")}
-            className="flex h-9 shrink-0 items-center gap-1 rounded-full bg-sunshine px-3.5 text-[13px] font-bold text-midnight active:scale-95 disabled:opacity-50"
+            className="flex h-11 shrink-0 items-center gap-1 rounded-full bg-sunshine px-4 text-[13px] font-bold text-midnight active:scale-95 disabled:opacity-50"
           >
             {busy === q.userId && <Loader2 size={14} className="animate-spin" aria-hidden />}
             Admit
@@ -901,17 +869,8 @@ function JoinRequests({ conn, room }: { conn: RoomConnection; room: RoomDTO }) {
   );
 }
 
-function RelayClock({
-  conn,
-  room,
-  me,
-  drawingOn,
-}: {
-  conn: RoomConnection;
-  room: RoomDTO;
-  me: Me;
-  drawingOn?: RoomParticipantDTO;
-}) {
+/** Just the countdown and the round ("2:41 · 1/2"); whose canvas it is shows in the title. */
+function RelayClock({ conn, room }: { conn: RoomConnection; room: RoomDTO }) {
   const now = useNow(conn);
   const paused = room.status === "paused";
   const left = paused
@@ -930,12 +889,12 @@ function RelayClock({
     );
     return () => clearTimeout(t);
   }, [paused, left, room.round, conn]);
-  const warn = !paused && left <= 30_000;
-  const whose = drawingOn?.userId === me.id ? "your canvas" : `${drawingOn?.name ?? "…"}'s`;
+  // Hurry up near the end: the last 30 s, or the last quarter of a short turn.
+  const warn = !paused && left <= Math.min(30_000, room.settings.roundSeconds * 250);
   return (
     <span
       className={cn(
-        "flex h-8 min-w-0 items-center gap-1.5 rounded-full px-3 text-[13px] font-bold tabular-nums",
+        "flex h-11 min-w-0 items-center gap-1.5 rounded-full px-4 text-[13px] font-bold tabular-nums",
         paused ? "bg-elev" : warn ? "animate-pulse bg-tangerine text-midnight" : "bg-sunshine",
       )}
       data-testid="relay-clock"
@@ -944,12 +903,9 @@ function RelayClock({
     >
       {paused ? <Pause size={13} aria-hidden /> : <Timer size={13} aria-hidden />}
       <span>{fmtClock(left)}</span>
-      <span className="font-semibold opacity-75 max-sm:hidden">
+      <span className="font-semibold opacity-75">
         · {room.round + 1}/{room.totalRounds}
       </span>
-      {drawingOn && (
-        <span className="hidden min-w-0 truncate font-semibold md:inline">· on {whose}</span>
-      )}
     </span>
   );
 }
@@ -965,47 +921,38 @@ function CanvasPeek({
   me,
   person,
   pinned,
-  follow,
   ratio,
-  onFollow,
-  onUnpin,
+  onClose,
 }: {
   conn: RoomConnection;
   me: Me;
   person: (id: string) => { name: string; color: string } | null;
   pinned: RoomParticipantDTO[];
-  follow: string | null;
   /** The room's canvas shape, "W / H". */
   ratio: string;
-  onFollow: (userId: string | null) => void;
-  onUnpin: (userId: string) => void;
+  onClose: (userId: string) => void;
 }) {
-  // Only pinned canvases show here; everyone's canvas is on the surface next to yours.
-  const [wide, setWide] = useState(false);
+  // Only the canvases you're watching show here, as floating windows you can drag around;
+  // everyone's canvas is also on the surface next to yours. The last one touched is on top.
+  const [front, setFront] = useState<string | null>(null);
   return (
     <section
-      aria-label="Pinned canvases"
+      aria-label="Watching"
       data-testid="canvas-peek"
-      className={cn(
-        "pointer-events-none absolute z-[15] flex flex-col gap-2.5 overflow-y-auto overscroll-contain",
-        "top-[128px] right-2 max-h-[46vh] w-[46vw] max-w-[260px]",
-        "min-[1600px]:right-[372px] md:top-[134px] md:right-3 md:bottom-20 md:max-h-none md:max-w-none lg:right-[332px]",
-        wide ? "md:w-[min(50vw,820px)]" : "md:w-[340px]",
-      )}
+      className="pointer-events-none absolute inset-0 z-[15]"
     >
       {pinned.map((p, i) => (
-        <PeerCanvas
+        <WatchedCanvas
           key={p.userId}
           who={p}
           conn={conn}
           me={me}
           person={person}
           ratio={ratio}
-          following={follow === p.userId}
-          onFollow={(on) => onFollow(on ? p.userId : null)}
-          onUnpin={() => onUnpin(p.userId)}
-          wide={wide}
-          onWide={i === 0 ? () => setWide((w) => !w) : undefined}
+          cascade={i}
+          onTop={front === p.userId}
+          onFront={() => setFront(p.userId)}
+          onClose={() => onClose(p.userId)}
         />
       ))}
     </section>
@@ -1015,105 +962,173 @@ function CanvasPeek({
 const MAX_PINS = 2;
 
 /**
- * Someone else's canvas, live. Pinned ones stay at the top of the column. "Watching live"
- * follows the person's pen: the view glides to wherever they draw (tap again, or drag, to stop).
+ * A canvas you're watching: their name, a close button, and the canvas following their pen
+ * (drag it to look around; it picks the pen up again a few seconds later).
  */
-function PeerCanvas({
+function WatchedCanvas({
   who,
   conn,
   me,
   person,
   ratio,
-  following,
-  onFollow,
-  onUnpin,
-  wide,
-  onWide,
+  cascade,
+  onTop,
+  onFront,
+  onClose,
 }: {
   who: RoomParticipantDTO;
   conn: RoomConnection;
   me: Me;
   person: (id: string) => { name: string; color: string } | null;
   ratio: string;
-  following: boolean;
-  onFollow: (on: boolean) => void;
-  onUnpin: () => void;
-  wide: boolean;
-  onWide?: () => void;
+  /** Its place in the stack when it opens: each one a little lower and to the left. */
+  cascade: number;
+  onTop: boolean;
+  onFront: () => void;
+  onClose: () => void;
 }) {
+  const card = useRef<HTMLDivElement>(null);
+  // Where it has been dragged to, relative to where it opened (CSS px).
+  const offset = useRef({ x: -cascade * 28, y: cascade * 48 });
+  const drag = useRef<{
+    id: number;
+    sx: number;
+    sy: number;
+    ox: number;
+    oy: number;
+    min: { x: number; y: number };
+    max: { x: number; y: number };
+  } | null>(null);
+  const frame = useRef(0);
+  const [dragging, setDragging] = useState(false);
+  const apply = () => {
+    frame.current = 0;
+    const el = card.current;
+    if (el) el.style.transform = `translate3d(${offset.current.x}px, ${offset.current.y}px, 0)`;
+  };
+  useEffect(() => {
+    apply();
+    return () => cancelAnimationFrame(frame.current);
+  }, []);
+  // Keep it on screen when the window shrinks.
+  useEffect(() => {
+    const onResize = () => {
+      const el = card.current;
+      if (!el) return;
+      const b = el.getBoundingClientRect();
+      const o = offset.current;
+      o.x += Math.min(0, window.innerWidth - 8 - b.right) + Math.max(0, 8 - b.left);
+      o.y += Math.min(0, window.innerHeight - 8 - b.bottom) + Math.max(0, 8 - b.top);
+      apply();
+    };
+    window.addEventListener("resize", onResize);
+    return () => window.removeEventListener("resize", onResize);
+  }, []);
+  const onPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    onFront();
+    if (e.button !== 0 || (e.target as HTMLElement).closest("button")) return;
+    const el = card.current;
+    if (!el) return;
+    e.currentTarget.setPointerCapture(e.pointerId);
+    const b = el.getBoundingClientRect();
+    const o = offset.current;
+    // It may go anywhere as long as its header stays on screen.
+    drag.current = {
+      id: e.pointerId,
+      sx: e.clientX,
+      sy: e.clientY,
+      ox: o.x,
+      oy: o.y,
+      min: { x: o.x + 8 - b.left, y: o.y + 8 - b.top },
+      max: { x: o.x + window.innerWidth - 8 - b.right, y: o.y + window.innerHeight - 52 - b.top },
+    };
+    setDragging(true);
+  };
+  const onPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    const d = drag.current;
+    if (!d || d.id !== e.pointerId) return;
+    const clamp = (v: number, lo: number, hi: number) =>
+      Math.min(Math.max(v, lo), Math.max(lo, hi));
+    offset.current = {
+      x: clamp(d.ox + e.clientX - d.sx, d.min.x, d.max.x),
+      y: clamp(d.oy + e.clientY - d.sy, d.min.y, d.max.y),
+    };
+    if (!frame.current) frame.current = requestAnimationFrame(apply);
+  };
+  const onPointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (drag.current?.id !== e.pointerId) return;
+    drag.current = null;
+    setDragging(false);
+  };
   return (
     <div
+      ref={card}
       aria-label={`${who.name}'s canvas`}
       data-testid="pinned-canvas"
-      className="pointer-events-auto flex scroll-mt-11 flex-col overflow-hidden rounded-[24px] bg-paper p-1.5"
+      data-dragging={dragging ? "true" : undefined}
+      onPointerDownCapture={onFront}
+      className={cn(
+        "pointer-events-auto absolute flex flex-col rounded-[24px] bg-paper p-1.5 will-change-transform",
+        "top-[128px] right-2 w-[min(46vw,260px)] min-[1600px]:right-[372px] md:top-[134px] md:right-3 md:w-[340px] lg:right-[332px]",
+        "shadow-[0_10px_30px_-14px_rgba(16,16,20,0.35)] transition-shadow duration-200",
+        "data-[dragging=true]:shadow-[0_24px_60px_-18px_rgba(16,16,20,0.55)]",
+        onTop ? "z-[2]" : "z-[1]",
+      )}
     >
-      <div className="flex min-w-0 items-center gap-1 pb-1.5">
-        <span className="flex min-w-0 flex-1 items-center gap-1.5 px-1.5 text-[12.5px] font-bold">
-          <span
-            className="size-2.5 shrink-0 rounded-full"
-            style={{ background: who.color }}
-            aria-hidden
-          />
-          <span className="truncate">{who.name}</span>
-          <Pin size={12} className="shrink-0 text-dim" aria-label="Pinned" />
-        </span>
-        <button
-          type="button"
-          onClick={onUnpin}
-          aria-label={`Unpin ${who.name}'s canvas`}
-          title="Unpin"
-          className="flex size-7 shrink-0 items-center justify-center rounded-full hover:bg-daylight"
+      <div className="pop-in">
+        <div
+          className="flex min-w-0 cursor-grab touch-none items-center gap-1 pb-1.5 select-none active:cursor-grabbing"
+          data-testid="watch-drag"
+          title="Drag to move"
+          onPointerDown={onPointerDown}
+          onPointerMove={onPointerMove}
+          onPointerUp={onPointerUp}
+          onPointerCancel={onPointerUp}
         >
-          <PinOff size={14} />
-        </button>
-        {onWide && (
+          <span className="flex min-w-0 flex-1 items-center gap-1.5 px-1.5 text-[12.5px] font-bold">
+            <span className="relative flex size-2.5 shrink-0" aria-hidden>
+              <span
+                className="absolute inline-flex size-full animate-ping rounded-full opacity-60"
+                style={{ background: who.color }}
+              />
+              <span
+                className="relative inline-flex size-2.5 rounded-full"
+                style={{ background: who.color }}
+              />
+            </span>
+            <span className="truncate">{who.name}</span>
+          </span>
           <button
             type="button"
-            onClick={onWide}
-            aria-label={wide ? "Make smaller" : "Make bigger"}
-            title={wide ? "Make smaller" : "Make bigger"}
-            className="flex size-7 shrink-0 items-center justify-center rounded-full hover:bg-daylight max-md:hidden"
+            onClick={onClose}
+            aria-label={`Close ${who.name}'s canvas`}
+            title="Close"
+            className={iconButtonClasses()}
           >
-            {wide ? <Minimize2 size={14} /> : <Maximize2 size={14} />}
+            <X size={15} />
           </button>
-        )}
-      </div>
-      <div
-        className="relative max-h-[60vh] overflow-hidden rounded-[18px] bg-[#e9e9f1]"
-        style={{ aspectRatio: ratio }}
-      >
-        <WhenVisible>
-          <MiniCanvas
-            canvasId={who.canvasId!}
-            conn={conn}
-            me={me}
-            person={person}
-            follow={following ? who.userId : null}
-            onStopFollow={() => onFollow(false)}
-          />
-        </WhenVisible>
-        <button
-          type="button"
-          onClick={() => onFollow(!following)}
-          aria-pressed={following}
-          data-testid="watch-live"
-          title={following ? "Stop following" : `Follow ${who.name}'s pen`}
-          className={cn(
-            "absolute bottom-1.5 left-1.5 flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-bold transition-colors",
-            following ? "bg-midnight text-paper" : "bg-paper/90 hover:bg-paper",
-          )}
+        </div>
+        <div
+          className="relative max-h-[min(60vh,520px)] overflow-hidden rounded-[18px] bg-[#e9e9f1]"
+          style={{ aspectRatio: ratio }}
         >
-          <span className="relative flex size-2" aria-hidden>
-            <span className="absolute inline-flex size-full animate-ping rounded-full bg-tangerine opacity-70" />
-            <span className="relative inline-flex size-2 rounded-full bg-tangerine" />
-          </span>
-          {following ? `Following ${who.name}` : "Watching live"}
-          <Eye size={11} aria-hidden />
-        </button>
+          <WhenVisible>
+            <MiniCanvas
+              canvasId={who.canvasId!}
+              conn={conn}
+              me={me}
+              person={person}
+              follow={who.userId}
+            />
+          </WhenVisible>
+        </div>
       </div>
     </div>
   );
 }
+
+/** How long following waits after you drag a watched canvas yourself. */
+const FOLLOW_HOLD_MS = 4_000;
 
 /** A small, view-only live canvas (pan and pinch to look around). */
 function MiniCanvas({
@@ -1123,6 +1138,7 @@ function MiniCanvas({
   person,
   follow = null,
   onStopFollow,
+  authors = null,
 }: {
   canvasId: string;
   conn: RoomConnection;
@@ -1130,6 +1146,8 @@ function MiniCanvas({
   person: (id: string) => { name: string; color: string } | null;
   follow?: string | null;
   onStopFollow?: () => void;
+  /** Only these people's strokes (null: everyone's). */
+  authors?: readonly string[] | null;
 }) {
   const project = useProject(canvasId);
   if (!project.data) {
@@ -1147,6 +1165,7 @@ function MiniCanvas({
       person={person}
       follow={follow}
       onStopFollow={onStopFollow}
+      authors={authors}
     />
   );
 }
@@ -1158,6 +1177,7 @@ function MiniCanvasInner({
   person,
   follow,
   onStopFollow,
+  authors,
 }: {
   project: ProjectDTO;
   conn: RoomConnection;
@@ -1165,6 +1185,7 @@ function MiniCanvasInner({
   person: (id: string) => { name: string; color: string } | null;
   follow: string | null;
   onStopFollow?: () => void;
+  authors: readonly string[] | null;
 }) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const liveRef = useRef<HTMLCanvasElement>(null);
@@ -1183,11 +1204,18 @@ function MiniCanvasInner({
     void studio.start(canvasRef.current!);
     return () => void studio.dispose();
   }, [studio]);
+  const authorsKey = authors ? authors.join(",") : null;
+  useEffect(() => {
+    studio.setAuthors(authorsKey === null ? null : authorsKey.split(",").filter(Boolean));
+  }, [studio, authorsKey]);
   // Follow mode: glide to each new point of their stroke in progress.
+  // Dragging the view to look around pauses following for a few seconds.
+  const heldUntil = useRef(0);
   useEffect(() => {
     if (!follow) return;
     const off = conn.onLive(project.id, (s) => {
       if (s.userId !== follow || s.pts.length < 3) return;
+      if (Date.now() < heldUntil.current) return;
       studio.followPoint(s.pts[s.pts.length - 3], s.pts[s.pts.length - 2]);
     });
     return () => {
@@ -1205,7 +1233,12 @@ function MiniCanvasInner({
         data-testid="peek-artboard"
         data-status={state.status}
         data-following={follow ? "true" : undefined}
-        onPointerDown={() => follow && onStopFollow?.()}
+        onPointerDown={() => {
+          if (!follow) return;
+          heldUntil.current = Date.now() + FOLLOW_HOLD_MS;
+          studio.stopFollow();
+          onStopFollow?.();
+        }}
       />
       <canvas
         ref={liveRef}
@@ -1324,6 +1357,28 @@ function ResultsCarousel({
   const swipe = useRef<{ x: number; id: number } | null>(null);
   const ratio = `${room.settings.canvasWidth} / ${room.settings.canvasHeight}`;
   const current = canvases[index];
+  // "How it was made" (relay): step k shows the strokes of the first k+1 artists; null = all.
+  const artists = current && room.mode === "relay" ? artistsOf(room, current) : [];
+  const [step, setStep] = useState<number | null>(null);
+  const [playing, setPlaying] = useState(false);
+  const [stepsFor, setStepsFor] = useState(index);
+  if (stepsFor !== index) {
+    setStepsFor(index);
+    setStep(null);
+    setPlaying(false);
+  }
+  useEffect(() => {
+    if (!playing) return;
+    const t = setTimeout(() => {
+      const nextStep = (step ?? -1) + 1;
+      if (nextStep >= artists.length - 1) {
+        setStep(null);
+        setPlaying(false);
+      } else setStep(nextStep);
+    }, 1400);
+    return () => clearTimeout(t);
+  }, [playing, step, artists.length]);
+  const shownAuthors = step === null ? null : artists.slice(0, step + 1).map((a) => a.userId);
   return (
     <section
       aria-roledescription="carousel"
@@ -1376,7 +1431,13 @@ function ResultsCarousel({
                 }}
               >
                 {Math.abs(i - index) <= 1 && p.canvasId && (
-                  <MiniCanvas canvasId={p.canvasId} conn={conn} me={me} person={person} />
+                  <MiniCanvas
+                    canvasId={p.canvasId}
+                    conn={conn}
+                    me={me}
+                    person={person}
+                    authors={i === index ? shownAuthors : null}
+                  />
                 )}
               </div>
             </li>
@@ -1389,7 +1450,11 @@ function ResultsCarousel({
               onClick={() => go(index - 1)}
               disabled={index === 0}
               aria-label="Previous canvas"
-              className="absolute top-1/2 left-2 flex size-11 -translate-y-1/2 items-center justify-center rounded-full bg-paper shadow-[0_4px_14px_rgba(16,16,20,0.15)] transition-opacity active:scale-95 disabled:opacity-0"
+              className={iconButtonClasses({
+                variant: "paper",
+                className:
+                  "absolute top-1/2 left-2 -translate-y-1/2 shadow-[0_4px_14px_rgba(16,16,20,0.15)] disabled:opacity-0",
+              })}
             >
               <ChevronLeft size={20} />
             </button>
@@ -1398,7 +1463,11 @@ function ResultsCarousel({
               onClick={() => go(index + 1)}
               disabled={index === n - 1}
               aria-label="Next canvas"
-              className="absolute top-1/2 right-2 flex size-11 -translate-y-1/2 items-center justify-center rounded-full bg-paper shadow-[0_4px_14px_rgba(16,16,20,0.15)] transition-opacity active:scale-95 disabled:opacity-0"
+              className={iconButtonClasses({
+                variant: "paper",
+                className:
+                  "absolute top-1/2 right-2 -translate-y-1/2 shadow-[0_4px_14px_rgba(16,16,20,0.15)] disabled:opacity-0",
+              })}
             >
               <ChevronRight size={20} />
             </button>
@@ -1447,6 +1516,65 @@ function ResultsCarousel({
           </div>
         )}
       </div>
+      {artists.length > 1 && (
+        <div
+          className="mx-2 mt-3 flex flex-wrap items-center gap-2 rounded-[20px] bg-daylight p-2"
+          data-testid="made-steps"
+        >
+          <span className="px-1.5 text-[12px] font-bold text-dim">How it was made</span>
+          <ol className="flex flex-wrap items-center gap-1.5">
+            {artists.map((a, i) => {
+              const active = (step ?? artists.length - 1) === i;
+              return (
+                <li key={a.userId} className="flex items-center gap-1.5">
+                  {i > 0 && <ChevronRight size={14} className="text-dim" aria-hidden />}
+                  <button
+                    type="button"
+                    aria-pressed={active}
+                    onClick={() => {
+                      setPlaying(false);
+                      setStep(i === artists.length - 1 ? null : i);
+                    }}
+                    className={cn(
+                      "flex h-11 items-center gap-1.5 rounded-full px-3.5 text-[13px] font-bold transition-colors",
+                      active ? "bg-midnight text-paper" : "bg-paper hover:bg-elev",
+                    )}
+                  >
+                    <span
+                      className="flex size-4.5 items-center justify-center rounded-full text-[10px] text-midnight"
+                      style={{ background: a.color }}
+                      aria-hidden
+                    >
+                      {i + 1}
+                    </span>
+                    {a.userId === me.id ? "You" : a.name}
+                    <span className="font-semibold opacity-70">
+                      {i === 0 ? "started it" : "added"}
+                    </span>
+                  </button>
+                </li>
+              );
+            })}
+          </ol>
+          <button
+            type="button"
+            onClick={() => {
+              if (playing) {
+                setPlaying(false);
+                setStep(null);
+              } else {
+                setStep(0);
+                setPlaying(true);
+              }
+            }}
+            data-testid="made-play"
+            className="ml-auto flex h-11 items-center gap-1.5 rounded-full bg-sunshine px-4 text-[13px] font-bold active:scale-95"
+          >
+            {playing ? <Pause size={13} aria-hidden /> : <Play size={13} aria-hidden />}
+            {playing ? "Stop" : "Play it back"}
+          </button>
+        </div>
+      )}
     </section>
   );
 }
@@ -1481,7 +1609,7 @@ function GalleryCard({
           onClick={onShow}
           aria-label={`Show ${mine ? "your" : `${participant.name}'s`} canvas big`}
           title="Show big"
-          className="absolute top-2 right-2 flex size-9 items-center justify-center rounded-full bg-paper/90 hover:bg-paper"
+          className={iconButtonClasses({ variant: "paper", className: "absolute top-2 right-2" })}
         >
           <Maximize2 size={15} />
         </button>

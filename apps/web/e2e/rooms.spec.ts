@@ -262,32 +262,53 @@ test("side by side, after the start: a friend asks, the host admits; pin, unpin 
     expect(xs[1].left).toBeLessThan(xs[2].left);
     await expect(surface.getByTestId("peek-artboard")).toHaveCount(2);
 
-    // Pin Bo, then Ada: both show big at the side. Unpin Ada: only Bo stays.
+    // One control per person, the eye: watching shows them big at the side and follows their
+    // pen. Watch Bo, then Ada (both at the side); stop watching Ada, then Bo: the panel goes.
     const peek = cy.page.getByTestId("canvas-peek");
-    await surface.getByRole("button", { name: "Pin Bo's canvas" }).click();
+    await expect(surface.getByRole("button", { name: /^Pin / })).toHaveCount(0);
+    await surface.getByRole("button", { name: "Watch Bo live" }).click();
     await expect(peek.getByTestId("pinned-canvas")).toHaveAttribute("aria-label", "Bo's canvas");
-    await surface.getByRole("button", { name: "Pin Ada's canvas" }).click();
+    await surface.getByRole("button", { name: "Watch Ada live" }).click();
     await expect(peek.getByTestId("pinned-canvas")).toHaveCount(2);
-    await peek.getByRole("button", { name: "Unpin Ada's canvas" }).click();
+    // Watched canvases float: drag one by its header and it follows the pointer.
+    const adaWin = peek.getByTestId("pinned-canvas").filter({ hasText: "Ada" });
+    const before = (await adaWin.boundingBox())!;
+    const grip = (await adaWin.getByTestId("watch-drag").boundingBox())!;
+    const from = { x: grip.x + 40, y: grip.y + grip.height / 2 };
+    await cy.page.mouse.move(from.x, from.y);
+    await cy.page.mouse.down();
+    await cy.page.mouse.move(from.x - 200, from.y + 60, { steps: 12 });
+    await expect(adaWin).toHaveAttribute("data-dragging", "true");
+    await cy.page.mouse.move(from.x - 400, from.y + 140, { steps: 12 });
+    await cy.page.mouse.up();
+    await expect(adaWin).not.toHaveAttribute("data-dragging", "true");
+    const after = (await adaWin.boundingBox())!;
+    expect(after.x).toBeLessThan(before.x - 300);
+    expect(after.y).toBeGreaterThan(before.y + 100);
+    await adaWin.getByRole("button", { name: "Close Ada's canvas" }).click();
     await expect(peek.getByTestId("pinned-canvas")).toHaveCount(1);
     await expect(peek.getByTestId("pinned-canvas")).toHaveAttribute("aria-label", "Bo's canvas");
-    await expect(surface.getByRole("button", { name: "Pin Ada's canvas" })).toBeVisible();
-    // Unpinning from the surface works too; the panel goes away with the last pin.
-    await surface.getByRole("button", { name: "Unpin Bo's canvas" }).click();
+    // The card at the side is just a name and a close button (no pin, no status words).
+    const boCard = peek.getByTestId("pinned-canvas");
+    await expect(boCard.getByTestId("watch-live")).toHaveCount(0);
+    await expect(boCard).not.toContainText(/Watching|Following|Pin/);
+    await boCard.getByRole("button", { name: "Close Bo's canvas" }).click();
     await expect(peek).toHaveCount(0);
 
-    // Watch Ada live from the surface: she's pinned and her pen is followed.
+    // Watch Ada again: she's at the side and her pen is followed.
     await surface.getByRole("button", { name: "Watch Ada live" }).click();
     const adaPinned = peek.getByTestId("pinned-canvas").filter({ hasText: "Ada" });
-    const watch = adaPinned.getByTestId("watch-live");
-    await expect(watch).toHaveAttribute("aria-pressed", "true");
-    await expect(watch).toContainText("Following Ada");
-    await expect(adaPinned.getByTestId("peek-artboard")).toHaveAttribute("data-following", "true");
+    // Watching follows her pen straight away; dragging the view pauses it for a moment.
+    const adaView = adaPinned.getByTestId("peek-artboard");
+    await expect(adaView).toHaveAttribute("data-following", "true");
     await scribble(ada.page, { hold: true });
     await ada.page.mouse.up();
-    await watch.click();
-    await expect(watch).toHaveAttribute("aria-pressed", "false");
-    await expect(watch).toContainText("Watching live");
+    await expect(surface.getByRole("button", { name: "Stop watching Ada" })).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+    await adaPinned.getByRole("button", { name: "Close Ada's canvas" }).click();
+    await expect(peek).toHaveCount(0);
   } finally {
     await ada.close();
     await bo.close();
@@ -311,6 +332,8 @@ test("relay: canvases swap at the host's signal, then the gallery shows them all
       await p.page.goto(`/room/${code}?e2e=1`);
       await ready(p.page);
       await expect(p.page.getByTestId("relay-clock")).toBeVisible();
+      // Just the countdown and the round: "4:59 · 1/2".
+      await expect(p.page.getByTestId("relay-clock")).toHaveText(/^\d+:\d\d\s?· 1\/2$/);
     }
     await expect(ada.page.getByTestId("workspace-title")).toContainText("Ada");
     await scribble(ada.page);
@@ -348,6 +371,25 @@ test("relay: canvases swap at the host's signal, then the gallery shows them all
     await expect(results.getByTestId("results-page")).toHaveText("1 / 2");
     await expect(results).toContainText("Your canvas");
     await expect(results).toContainText("Drawn by Ada → Bo");
+    // How it was made: Ada's start alone, then with Bo's part added.
+    const slide = results.getByTestId("results-slide").first().getByTestId("peek-artboard");
+    await expect(slide).toHaveAttribute("data-status", "ready", { timeout: 20_000 });
+    const steps = results.getByTestId("made-steps");
+    await expect(steps.getByRole("button", { name: /You started it/ })).toBeVisible();
+    await expect(steps.getByRole("button", { name: /Bo added/ })).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+    await ada.page.waitForTimeout(400);
+    const all = await slide.screenshot();
+    await steps.getByRole("button", { name: /You started it/ }).click();
+    await expect
+      .poll(async () => Buffer.compare(await slide.screenshot(), all) !== 0, { timeout: 5_000 })
+      .toBe(true);
+    await steps.getByRole("button", { name: /Bo added/ }).click();
+    await steps.getByTestId("made-play").click();
+    await expect(steps.getByTestId("made-play")).toHaveText("Stop");
+    await expect(steps.getByTestId("made-play")).toHaveText("Play it back", { timeout: 5_000 });
     await results.getByRole("button", { name: "Next canvas" }).click();
     await expect(results.getByTestId("results-page")).toHaveText("2 / 2");
     await expect(results).toContainText("Bo's canvas");

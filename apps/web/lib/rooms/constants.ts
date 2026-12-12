@@ -8,7 +8,29 @@ export type RoomStatus = (typeof ROOM_STATUSES)[number];
 
 /** People in one room (each gets a canvas in side-by-side and relay). */
 export const ROOM_MAX_PARTICIPANTS = 16;
-/** Relay turn length, minutes. */
+/** Relay turn length, seconds (rooms made before seconds existed keep `roundMinutes`). */
+export const ROUND_SECONDS_MIN = 30;
+export const ROUND_SECONDS_MAX = 900;
+export const ROUND_SECONDS_DEFAULT = 300;
+/** The turn lengths the steppers offer. */
+export const ROUND_SECONDS_STEPS = [30, 45, 60, 90, 120, 180, 240, 300, 420, 600, 900] as const;
+
+/** A turn length for people: "45 s", "1 min 30 s", "5 min". */
+export function formatTurn(seconds: number): string {
+  const m = Math.floor(seconds / 60);
+  const s = seconds % 60;
+  if (m === 0) return `${s} s`;
+  return s ? `${m} min ${s} s` : `${m} min`;
+}
+
+/** A room's turn length in seconds, from `roundSeconds` or (older rooms) `roundMinutes`. */
+export function roundSecondsOf(
+  settings: { roundSeconds?: number | null; roundMinutes?: number | null } | null | undefined,
+) {
+  return settings?.roundSeconds ?? (settings?.roundMinutes ?? 5) * 60;
+}
+
+/** Relay turn length, minutes (the older setting). */
 export const ROUND_MINUTES_MIN = 1;
 export const ROUND_MINUTES_MAX = 15;
 export const ROUND_MINUTES_DEFAULT = 5;

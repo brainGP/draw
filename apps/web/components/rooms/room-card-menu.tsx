@@ -139,7 +139,7 @@ export function RoomMenuButton({ room, entries }: { room: RoomDTO; entries: Menu
     <ActionsDropdown
       label={`Actions for ${room.name}`}
       entries={entries}
-      triggerClassName="size-10 shrink-0 bg-paper/0 hover:bg-elev"
+      triggerClassName="bg-paper/0 hover:bg-elev"
     />
   );
 }

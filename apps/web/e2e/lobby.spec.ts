@@ -255,7 +255,7 @@ test.describe("lobby workflows", () => {
     await signIn(page, ada);
     await page.goto("/canvas?view=shared");
     const card = page.getByTestId("project-card").filter({ hasText: "Happy trees" });
-    await expect(card.getByText("View only")).toBeVisible();
+    await expect(card.getByRole("img", { name: "View only · shared by Bob Ross" })).toBeVisible();
     await card.getByRole("button", { name: "Actions for Happy trees" }).click();
     await expect(page.getByRole("menuitem", { name: "Rename" })).toHaveCount(0);
     await expect(page.getByRole("menuitem", { name: "Delete" })).toHaveCount(0);
