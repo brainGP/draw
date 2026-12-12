@@ -1,0 +1,33 @@
+/**
+ * The indexes the app's Mongoose models declare, per collection, written out so the
+ * index script can run without the TypeScript models. `test/index-spec.test.ts` fails
+ * if this drifts from the models.
+ */
+const nameCollation = { locale: "en", strength: 2 };
+const PROJECT_OPEN_TTL_SECONDS = 365 * 24 * 60 * 60;
+
+/** @type {Record<string, Array<{ key: Record<string, 1 | -1>, options?: Record<string, unknown> }>>} */
+export const INDEX_SPEC = {
+  users: [{ key: { email: 1 }, options: { unique: true } }],
+  accounts: [
+    { key: { userId: 1 } },
+    { key: { provider: 1, providerAccountId: 1 }, options: { unique: true } },
+  ],
+  sessions: [
+    { key: { userId: 1 } },
+    { key: { sessionToken: 1 }, options: { unique: true } },
+    { key: { expires: 1 }, options: { expireAfterSeconds: 0 } },
+  ],
+  projects: [
+    { key: { ownerId: 1, deletedAt: 1, updatedAt: -1, _id: -1 } },
+    { key: { ownerId: 1, deletedAt: 1, createdAt: -1, _id: -1 } },
+    { key: { ownerId: 1, deletedAt: 1, name: 1, _id: 1 }, options: { collation: nameCollation } },
+    { key: { "collaborators.userId": 1, deletedAt: 1, updatedAt: -1 } },
+  ],
+  projectopens: [
+    { key: { userId: 1, projectId: 1 }, options: { unique: true } },
+    { key: { userId: 1, openedAt: -1, projectId: -1 } },
+    { key: { projectId: 1 } },
+    { key: { openedAt: 1 }, options: { expireAfterSeconds: PROJECT_OPEN_TTL_SECONDS } },
+  ],
+};

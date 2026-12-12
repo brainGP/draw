@@ -3,54 +3,55 @@
 import Link from "next/link";
 import { LogOut, Settings, LayoutGrid } from "lucide-react";
 import { DropdownMenu } from "radix-ui";
-import { signOutAction } from "@/app/actions/auth";
+import { useState } from "react";
+import { SignOutDialog } from "@/components/sign-out-dialog";
 import { UserAvatar } from "@/components/ui/avatar";
 
 type Props = { name: string | null; email: string; image: string | null };
 
 const itemClass =
-  "flex h-9 cursor-default items-center gap-2 rounded-control px-2 text-[13px] text-fg outline-none data-highlighted:bg-elev";
+  "flex h-11 cursor-default items-center gap-3 rounded-full px-4 text-sm font-semibold text-paper outline-none data-highlighted:bg-paper/15";
 
 export function UserMenu({ name, email, image }: Props) {
+  const [signingOut, setSigningOut] = useState(false);
   return (
-    <DropdownMenu.Root>
-      <DropdownMenu.Trigger
-        className="rounded-full outline-offset-2"
-        aria-label={`Account menu for ${name ?? email}`}
-      >
-        <UserAvatar name={name} email={email} image={image} />
-      </DropdownMenu.Trigger>
-      <DropdownMenu.Portal>
-        <DropdownMenu.Content
-          align="end"
-          sideOffset={8}
-          className="z-50 min-w-56 rounded-panel border border-line bg-panel p-1 shadow-xl"
+    <>
+      <DropdownMenu.Root>
+        <DropdownMenu.Trigger
+          className="rounded-full outline-offset-2"
+          aria-label={`Account menu for ${name ?? email}`}
         >
-          <div className="px-2 py-2">
-            <p className="truncate text-sm font-medium">{name ?? "Unnamed artist"}</p>
-            <p className="truncate text-xs text-dim">{email}</p>
-          </div>
-          <DropdownMenu.Separator className="my-1 h-px bg-line" />
-          <DropdownMenu.Item asChild className={itemClass}>
-            <Link href="/lobby">
-              <LayoutGrid size={15} aria-hidden /> Lobby
-            </Link>
-          </DropdownMenu.Item>
-          <DropdownMenu.Item asChild className={itemClass}>
-            <Link href="/settings">
-              <Settings size={15} aria-hidden /> Profile &amp; settings
-            </Link>
-          </DropdownMenu.Item>
-          <DropdownMenu.Separator className="my-1 h-px bg-line" />
-          <form action={signOutAction}>
+          <UserAvatar name={name} email={email} image={image} />
+        </DropdownMenu.Trigger>
+        <DropdownMenu.Portal>
+          <DropdownMenu.Content
+            align="end"
+            sideOffset={8}
+            className="z-50 min-w-60 rounded-[24px] bg-midnight p-2 text-paper"
+          >
+            <div className="px-4 py-3">
+              <p className="truncate text-sm font-medium">{name ?? "Unnamed artist"}</p>
+              <p className="truncate text-xs text-paper/70">{email}</p>
+            </div>
+            <DropdownMenu.Separator className="mx-3 my-1 h-px bg-paper/15" />
             <DropdownMenu.Item asChild className={itemClass}>
-              <button type="submit" className="w-full">
-                <LogOut size={15} aria-hidden /> Sign out
-              </button>
+              <Link href="/lobby">
+                <LayoutGrid size={15} aria-hidden /> Lobby
+              </Link>
             </DropdownMenu.Item>
-          </form>
-        </DropdownMenu.Content>
-      </DropdownMenu.Portal>
-    </DropdownMenu.Root>
+            <DropdownMenu.Item asChild className={itemClass}>
+              <Link href="/settings">
+                <Settings size={15} aria-hidden /> Profile &amp; settings
+              </Link>
+            </DropdownMenu.Item>
+            <DropdownMenu.Separator className="mx-3 my-1 h-px bg-paper/15" />
+            <DropdownMenu.Item className={itemClass} onSelect={() => setSigningOut(true)}>
+              <LogOut size={15} aria-hidden /> Sign out
+            </DropdownMenu.Item>
+          </DropdownMenu.Content>
+        </DropdownMenu.Portal>
+      </DropdownMenu.Root>
+      <SignOutDialog open={signingOut} onOpenChange={setSigningOut} />
+    </>
   );
 }

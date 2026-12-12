@@ -9,7 +9,8 @@
     "lint": "eslint",
     "typecheck": "next typegen && tsc --noEmit",
     "test": "vitest run",
-    "db:check": "node --env-file-if-exists=.env.local scripts/db-check.mjs",
+    "db:check": "node --env-file-if-exists=.env --env-file-if-exists=.env.local scripts/db-check.mjs",
+    "db:indexes": "node --env-file-if-exists=.env --env-file-if-exists=.env.local scripts/db-indexes.mjs",
     "test:e2e": "playwright test"
   },
   "dependencies": {

@@ -3,6 +3,7 @@ import { redirect } from "next/navigation";
 import { Suspense } from "react";
 import { signInWithGoogle } from "@/app/actions/auth";
 import { Brand } from "@/components/brand";
+import { StrokeMotif } from "@/components/stroke-motif";
 import { Button } from "@/components/ui/button";
 import { safeCallbackPath } from "@/lib/auth/redirects";
 import { getCurrentUser } from "@/lib/auth/session";
@@ -23,16 +24,18 @@ const DEFAULT_ERROR = "Sign-in failed. Please try again.";
 
 export default function LoginPage({ searchParams }: PageProps<"/login">) {
   return (
-    <main className="flex flex-1 items-center justify-center px-4 py-12">
-      <div className="w-full max-w-sm rounded-panel border border-line bg-panel p-6 shadow-xl sm:p-8">
+    <main className="relative flex flex-1 items-center justify-center overflow-hidden bg-bubblegum px-4 py-12">
+      <StrokeMotif className="pointer-events-none absolute -top-16 -left-40 w-[720px] rotate-180 opacity-70" />
+      <StrokeMotif className="pointer-events-none absolute -right-40 -bottom-20 w-[720px] opacity-70" />
+      <div className="relative w-full max-w-md rounded-[32px] bg-paper p-8 sm:p-10">
         <Brand />
-        <h1 className="mt-6 text-xl font-semibold">Sign in</h1>
-        <p className="mt-1 text-sm text-dim">Your canvases are waiting.</p>
+        <h1 className="mt-8 text-5xl leading-none font-extrabold tracking-tight">Hi there!</h1>
+        <p className="mt-3 text-lg font-medium text-dim">Sign in and your canvases are waiting.</p>
         <Suspense fallback={<div className="mt-6 h-12" aria-hidden />}>
           <LoginForm searchParams={searchParams} />
         </Suspense>
-        <p className="mt-6 text-xs text-dim">
-          We only use your Google name, email and profile picture to identify you to collaborators.
+        <p className="mt-6 text-[13px] text-dim">
+          We use your Google name, email and profile picture only to identify your account.
         </p>
       </div>
     </main>
@@ -51,17 +54,17 @@ async function LoginForm({ searchParams }: Pick<PageProps<"/login">, "searchPara
   return (
     <>
       {errorCode && (
-        <p
-          role="alert"
-          className="mt-5 rounded-control border border-danger/40 bg-danger/10 p-3 text-[13px]"
-        >
+        <p role="alert" className="mt-6 rounded-2xl bg-tangerine/20 p-4 text-sm font-medium">
           {ERROR_MESSAGES[errorCode] ?? DEFAULT_ERROR}
         </p>
       )}
-      <form action={signInWithGoogle} className="mt-6">
+      <form action={signInWithGoogle} className="mt-8">
         <input type="hidden" name="callbackUrl" value={callbackUrl} />
-        <Button type="submit" variant="secondary" size="lg" className="w-full">
-          <GoogleMark /> Continue with Google
+        <Button type="submit" size="lg" className="w-full">
+          <span className="flex size-7 items-center justify-center rounded-full bg-paper">
+            <GoogleMark />
+          </span>
+          Continue with Google
         </Button>
       </form>
     </>

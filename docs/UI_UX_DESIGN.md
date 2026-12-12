@@ -2,6 +2,14 @@
 
 Related: [Architecture §2.6](SYSTEM_ARCHITECTURE.md#26-component-structure-web) · [Engine](DRAWING_ENGINE_DESIGN.md)
 
+> **Redesign, 2026-12-12 (implemented): this note supersedes the dark tokens in §6.1–6.2.** The visual identity now follows the repository's [DESIGN.md](../DESIGN.md) reference: a light palette (Paper `#fff`, Daylight `#f2f2ff`, Midnight `#101014`, with Sky, Grass, Bubblegum, Tangerine and Sunshine as colour blocks), pill controls (9999 px), 24–32 px slabs, hierarchy from colour blocks rather than borders or shadows, and Midnight focus rings. It is split in two moods:
+> - **Playful pages:** landing, sign-in, lobby, settings, error pages. Full-bleed colour blocks, large display type, an original brush-stroke motif (`components/stroke-motif.tsx`), hover lifts with transforms only.
+> - **Calm studio:** the drawing workspace. Neutral Daylight/Paper chrome on a grey pasteboard (`#e9e9f1`); colour appears only on active states (Midnight tool with a Sunshine icon, Sky selected layer, Grass "Add layer"). The canvas stays the most saturated thing on screen, which was the intent of the old dark chrome.
+>
+> **Display font: Outfit (Google Fonts, via `next/font/google`) substitutes for Wallop.** DESIGN.md names Wallop, which is a commercial font that is not available to this project. Outfit is a documented stand-in, not Wallop; swap `--font-display` in `app/globals.css` and `app/layout.tsx` if a Wallop licence is obtained. Body text stays Inter.
+>
+> Contrast: text on Sky, Grass, Bubblegum and Sunshine is always Midnight; white text appears only on Midnight. Semantic tokens: accent `#1d64c4`, danger `#c8321b`, success `#1c7f3c`, dim text `#56566b` (all ≥ 4.5:1 on Paper and Daylight). High-contrast and reduced-motion overrides are kept.
+
 ## 6.1 Design language
 - **Original "studio" identity.** The canvas is the brightest thing on screen; the chrome recedes. The UI is inspired by the conventions of professional painting tools (docked panels, contextual options bar), but the visual language is our own: no copied icons, layouts or naming.
 - **Dark, neutral and low-saturation chrome**, so it doesn't bias color perception. It uses one accent color, for the active tool, focus and selection.

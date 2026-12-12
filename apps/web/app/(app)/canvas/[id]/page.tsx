@@ -8,7 +8,7 @@ import { getProject } from "@/lib/projects/service";
 
 export const metadata: Metadata = { title: "Canvas" };
 
-/** Placeholder drawing workspace (the drawing engine arrives in Phase 3). */
+/** The drawing workspace. Artwork is drawn and saved on this device (Phase 3). */
 export default function CanvasPage({ params }: PageProps<"/canvas/[id]">) {
   return (
     <Suspense fallback={<div className="flex-1 bg-app" aria-busy="true" />}>
@@ -28,5 +28,5 @@ async function Workspace({ params }: Pick<PageProps<"/canvas/[id]">, "params">) 
     if (err instanceof ApiError && err.status === 404) notFound();
     throw err;
   }
-  return <WorkspaceShell project={project} />;
+  return <WorkspaceShell project={project} userId={user.id} />;
 }

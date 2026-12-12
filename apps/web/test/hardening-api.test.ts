@@ -2,6 +2,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vites
 import mongoose, { Types } from "mongoose";
 import type { CurrentUser } from "@/lib/auth/session";
 import { THUMBNAIL_MAX_BYTES } from "@/lib/projects/constants";
+import { projectCreateLimiter, thumbnailUploadLimiter } from "@/lib/api/rate-limit";
 import { storage } from "@/lib/storage";
 import { Project } from "@/models/Project";
 import { makeUser, PNG_BYTES, startReplSet } from "./helpers/replset";
@@ -36,6 +37,8 @@ afterAll(async () => db?.stop());
 beforeEach(async () => {
   await db.reset();
   currentUser.value = null;
+  thumbnailUploadLimiter.reset();
+  projectCreateLimiter.reset();
 });
 
 async function signInAs(name: string) {
@@ -236,5 +239,49 @@ describe("F7: trashed thumbnails at the API", () => {
       (await thumb.GET(new Request(`${ORIGIN}/api/projects/${id}/thumbnail`), ctx(id))).status,
     ).toBe(404);
     expect((await item.GET(new Request(`${ORIGIN}/api/projects/${id}`), ctx(id))).status).toBe(404);
+  });
+});
+
+describe("rate limits (per instance)", () => {
+  it("stops a thumbnail upload loop with 429 + Retry-After, before reading the body", async () => {
+    await signInAs("Ada");
+    const id = await createViaApi("Canvas");
+    const put = () =>
+      thumb.PUT(
+        new Request(`${ORIGIN}/api/projects/${id}/thumbnail`, {
+          method: "PUT",
+          headers: { ...mutationHeaders, "content-type": "image/png" },
+          body: PNG_BYTES,
+        }),
+        ctx(id),
+      );
+    for (let i = 0; i < 30; i++) expect((await put()).status).toBe(200);
+    const body = countingStream(64 * 1024);
+    const limited = await thumb.PUT(
+      streamingRequest(`${ORIGIN}/api/projects/${id}/thumbnail`, body.stream, {
+        ...mutationHeaders,
+        "content-type": "image/png",
+      }),
+      ctx(id),
+    );
+    expect(limited.status).toBe(429);
+    expect(body.stats.produced).toBeLessThanOrEqual(16 * 1024); // at most the first pulled chunk
+    expect(Number(limited.headers.get("retry-after"))).toBeGreaterThan(0);
+    expect(await storage.listByProject("thumbnails", id)).toHaveLength(1);
+  });
+
+  it("stops a project-create loop with 429", async () => {
+    await signInAs("Ada");
+    for (let i = 0; i < 30; i++) await createViaApi(`C${i}`);
+    const res = await collection.POST(
+      new Request(`${ORIGIN}/api/projects`, {
+        method: "POST",
+        headers: { ...mutationHeaders, "content-type": "application/json" },
+        body: JSON.stringify({ name: "One too many", canvasWidth: 640, canvasHeight: 480 }),
+      }),
+      noParams,
+    );
+    expect(res.status).toBe(429);
+    expect(await Project.countDocuments()).toBe(30);
   });
 });

@@ -4,7 +4,9 @@
  * M0: capability detection, WebGL2 helpers, the probe frame and the worker probe.
  * M1: core (PRNG, pressure LUT, ids, hashing), the SMP1 sample codec, brush params and
  * hashing, and the document layer (DocStore on Yjs, validation, migrations, blob store,
- * local IndexedDB persistence). Rendering, input, tools and the camera arrive in M2–M8;
+ * local IndexedDB persistence). M2: renderer core and camera. M3: input router, pressure
+ * classification, stroke filters, dab generator, stroke buffer and the brush tool. The rest
+ * arrives in M4–M8;
  * see docs/PHASE_3_IMPLEMENTATION_PLAN.md.
  */
 export * from "./caps";
@@ -23,6 +25,7 @@ export { mulberry32, randomSeed } from "./core/prng";
 export { bakePressureLut, LINEAR_CURVE, LUT_SIZE, sampleLut, type PressureCurve } from "./core/lut";
 export { ID_RE, newId } from "./core/id";
 export { blobHash, sha256 } from "./core/hash";
+export { toHex } from "./core/encoding";
 export { canonicalJSON } from "./core/canonical";
 export * from "./stroke/smp1";
 export { canonicalBrush, hashBrush, validateBrushParams, type BrushParams } from "./brush/params";
@@ -33,6 +36,7 @@ export * from "./camera/viewport";
 export { decodePng, encodePng, PngError, type DecodedImage } from "./raster/png";
 export {
   Renderer,
+  SUPPORTED_LAYER_BLENDS,
   type RendererOptions,
   type RendererStats,
   type RendererStatus,
@@ -42,9 +46,17 @@ export {
   checkerCell,
   diffFrames,
   referenceFrame,
+  referenceStroke,
   type ReferenceScene,
 } from "./render/reference";
-export { planLayer, PENDING_REASON, type LayerPlan, type PatchSource } from "./render/sources";
+export {
+  planLayer,
+  PENDING_REASON,
+  type LayerPlan,
+  type PatchSource,
+  type RenderSource,
+  type StrokeSource,
+} from "./render/sources";
 export { TIER_GPU_BUDGET_MIB, tierTileBudget, TILE_SIZE, type Tier } from "./render/tiles";
 export {
   generateDoc,
@@ -53,3 +65,28 @@ export {
   type GeneratedDoc,
   type GenerateOptions,
 } from "./dev/generate";
+// M3: input + stroke + dabs.
+export { brushSupported, DabGenerator, DabList, DAB_STRIDE, generateDabs } from "./brush/dabs";
+export { SampleBuffer, concatSamples } from "./stroke/samples";
+export { StrokeFilter, MAX_STABILIZER_PX, type FilterSettings } from "./stroke/filters";
+export { PenClassifier, CLASSIFY_SAMPLES, type PenEvent } from "./input/pressure";
+export { InputRouter, type RawSample, type RouterOptions } from "./input/router";
+export {
+  BrushTool,
+  type BrushToolOptions,
+  type CommitResult,
+  type StrokeChannels,
+  type StrokeRenderer,
+} from "./tools/brush-tool";
+export { DEV_TEST_BRUSHES, devDabHashes } from "./dev/draw-fixtures";
+export { BRUSH_PRESETS, brushPreset, type BrushPreset, type BrushPresetId } from "./brush/presets";
+export {
+  lassoFillOp,
+  pathArea,
+  polygonBBox,
+  polygonPatch,
+  polygonPoints,
+  simplifyPath,
+  SHAPE_UNITS,
+  type PolygonSource,
+} from "./render/polygon";

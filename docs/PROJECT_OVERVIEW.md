@@ -52,7 +52,7 @@ DrawTogether is a browser-based digital painting studio. It aims to feel like de
 | Project foundation (Next.js 16, TS, Tailwind/Radix, ESLint, Prettier, Vitest) | ✅ Phase 1 |
 | MongoDB connection (Mongoose, cached connection), User/Account/Session models | ✅ Phase 1. Tested on in-memory MongoDB; Atlas still needs your URI. |
 | Database sessions, httpOnly cookie, sign-out, expiry, protected routes | ✅ Phase 1. End-to-end smoke test on the production build. |
-| Google sign-in | ⚠️ Implemented and tested up to the Google redirect (PKCE/state). The real Google round-trip awaits your OAuth credentials. |
+| Google sign-in | ⚠️ Implemented; the app builds a correct Google redirect with the real client ID (PKCE S256, checked 2026-12-12). **A real browser sign-in has not been completed yet**, so it isn't claimed to work. |
 | Landing, sign-in, profile pages | ✅ Phase 1 |
 | "Sign out everywhere" | ✅ Phase 1.1. The end-to-end smoke test covers it, including a second device and a cross-site POST that must be refused. |
 | GridFS storage interface | ✅ Used by the project thumbnail API (Phase 2) |
@@ -60,13 +60,15 @@ DrawTogether is a browser-based digital painting studio. It aims to feel like de
 | Project create/open/rename/duplicate/delete/restore/delete forever | ✅ Phase 2. Service, API and browser tests. |
 | 100-project limit (backend, concurrency-safe) | ✅ Phase 2. Atomic counter in a transaction; tested with 120 parallel creates. |
 | New-canvas dialog (presets, custom size, background color, transparent) | ✅ Phase 2 |
-| Thumbnails (GridFS) | ⚠️ Phase 2: plumbing is complete (upload, validate, serve, copy on duplicate, delete on purge). Images show only the background until the Phase 3 engine draws real content. |
-| Placeholder drawing workspace `/canvas/[id]` | ✅ Phase 2 (artboard preview only; no drawing tools) |
+| Thumbnails (GridFS) | ✅ Phase 3 (M7): rendered from the artwork by the engine, uploaded after saves; size-capped and rate-limited (30/min per user, per server instance). |
+| Drawing workspace `/canvas/[id]` | ✅ Phase 3 (M5/M6): WebGL2 canvas, 6 brush presets with eraser, eyedropper, colour panel, layers (add, delete, reorder, visibility, lock, opacity, blend, rename; all undoable), undo/redo, zoom/pan/fit, shortcuts, two-finger pan and pinch, palm rejection after pen use, phone dock with sheets, read-only view for viewers. Saved on this device only (IndexedDB); not synced or backed up. |
 | Collaborators/permissions data model + role checks | ⚠️ Model and authorization enforced and tested. No UI or API to invite or manage members yet (Phase 7). |
 | Automatic purge of trash after 30 days | ⏳ Planned for Phase 9 (manual "Delete forever" works now) |
 | CI pipeline | ⏳ Not set up (no remote repository). All checks run locally. |
-| MongoDB Atlas, real Google OAuth | 🚫 Blocked: needs your `.env.local`. Every test uses in-memory MongoDB and placeholder OAuth settings. |
-| Drawing engine, brushes, layers, collaboration, export | ⏳ Planned (Phases 3–10) |
+| MongoDB Atlas | ⚠️ Connection checked read-only (2026-12-12). The `draw` database has no app indexes and was not changed. A separate `draw_dev` database has the app's 14 indexes (`npm run db:indexes`, which refuses `draw`). Tests still use in-memory MongoDB. |
+| Drawing engine, brushes, layers | ✅ Phase 3 (M0–M7), single user. Open: real pen hardware, T2 60 fps sign-off, manual iPad/Android sessions, worker render-host experiment, texture/grain brushes. See [PHASE_3_IMPLEMENTATION_PLAN.md](PHASE_3_IMPLEMENTATION_PLAN.md). |
+| Visual redesign (DESIGN.md: playful pages, calm studio) | ✅ 2026-12-12. Outfit substitutes for the unavailable Wallop font ([UI_UX_DESIGN.md](UI_UX_DESIGN.md)). Layout tests at 9 widths (320–1920). |
+| Collaboration, export | ⏳ Planned (Phases 4–10) |
 
 This table will be updated at the end of every phase. A feature is marked ✅ only when it works end to end and is covered by tests. UI mockups don't count.
 

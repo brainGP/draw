@@ -65,21 +65,20 @@ export function ToastProvider({ children }: { children: ReactNode }) {
             key={t.id}
             role={t.kind === "error" ? "alert" : "status"}
             className={cn(
-              "pointer-events-auto flex w-full max-w-sm items-center gap-3 rounded-panel border bg-elev px-4 py-3 text-sm shadow-2xl",
+              "pointer-events-auto flex w-full max-w-sm items-center gap-3 rounded-full bg-midnight py-3 pr-4 pl-5 text-sm font-medium text-paper",
               "animate-[toast-in_180ms_ease-out]",
-              t.kind === "error" ? "border-danger/40" : "border-line",
             )}
           >
             {t.kind === "error" ? (
-              <CircleAlert size={16} className="shrink-0 text-danger" aria-hidden />
+              <CircleAlert size={18} className="shrink-0 text-tangerine" aria-hidden />
             ) : (
-              <CheckCircle2 size={16} className="shrink-0 text-success" aria-hidden />
+              <CheckCircle2 size={18} className="shrink-0 text-grass" aria-hidden />
             )}
             <span className="flex-1">{t.message}</span>
             {t.action && (
               <button
                 type="button"
-                className="font-medium text-accent hover:text-accent-strong"
+                className="rounded-full bg-sunshine px-3 py-1 font-semibold text-midnight hover:brightness-105"
                 onClick={() => {
                   t.action!.onClick();
                   dismiss(t.id);
@@ -91,7 +90,7 @@ export function ToastProvider({ children }: { children: ReactNode }) {
             <button
               type="button"
               aria-label="Dismiss"
-              className="text-dim hover:text-fg"
+              className="rounded-full p-1 text-paper/70 hover:text-paper"
               onClick={() => dismiss(t.id)}
             >
               <X size={14} />

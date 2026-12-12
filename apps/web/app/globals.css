@@ -1,18 +1,33 @@
 @import "tailwindcss";
 
-/* Design tokens — docs/UI_UX_DESIGN.md §6.2. Dark, low-saturation studio chrome. */
+/* Design tokens: DESIGN.md (bright, playful identity), adapted for DrawTogether.
+   Brand colours are fills; text on a colour field is always Midnight. Semantic tokens
+   (app/panel/elev/line/fg/dim/accent) keep their names so every component follows. */
 :root {
-  --bg-app: #16171a;
-  --bg-panel: #1e1f23;
-  --bg-elev: #26282d;
-  --border: #2f3237;
-  --text: #e7e8ea;
-  --text-dim: #9a9ea6;
-  --accent: #5b8cff;
-  --accent-strong: #7aa2ff;
-  --danger: #ff5c5c;
-  --success: #3ccf91;
-  color-scheme: dark;
+  /* Brand palette (DESIGN.md) */
+  --midnight: #101014;
+  --ink: #0a0a0a;
+  --paper: #ffffff;
+  --daylight: #f2f2ff;
+  --sky: #59acff;
+  --grass: #62d962;
+  --bubblegum: #ff8cbc;
+  --tangerine: #ff7040;
+  --sunshine: #ffe359;
+
+  /* Semantic */
+  --bg-app: var(--daylight);
+  --bg-panel: var(--paper);
+  --bg-elev: #e7e7f6;
+  --border: #d9d9ea; /* inputs only: hierarchy otherwise comes from colour blocks */
+  --text: var(--midnight);
+  --text-dim: #56566b; /* 7:1 on Paper, 6.4:1 on Daylight */
+  --accent: #1d64c4; /* Sky, darkened for text and focus (5.6:1 on Paper) */
+  --accent-strong: #154f9e;
+  --danger: #c8321b;
+  --success: #1c7f3c;
+  --radius-slab: 32px;
+  color-scheme: light;
 }
 
 @theme inline {
@@ -26,9 +41,21 @@
   --color-accent-strong: var(--accent-strong);
   --color-danger: var(--danger);
   --color-success: var(--success);
+  --color-midnight: var(--midnight);
+  --color-ink: var(--ink);
+  --color-paper: var(--paper);
+  --color-daylight: var(--daylight);
+  --color-sky: var(--sky);
+  --color-grass: var(--grass);
+  --color-bubblegum: var(--bubblegum);
+  --color-tangerine: var(--tangerine);
+  --color-sunshine: var(--sunshine);
   --font-sans: var(--font-inter), ui-sans-serif, system-ui, sans-serif;
-  --radius-control: 6px;
-  --radius-panel: 10px;
+  /* Outfit stands in for Wallop (commercial, not licensed here). See docs/UI_UX_DESIGN.md. */
+  --font-display: var(--font-outfit), var(--font-inter), ui-sans-serif, system-ui, sans-serif;
+  --radius-control: 9999px;
+  --radius-panel: 24px;
+  --radius-slab: 32px;
 }
 
 body {
@@ -36,15 +63,33 @@ body {
   color: var(--text);
 }
 
+h1,
+h2,
+h3,
+.font-display {
+  font-family: var(--font-display);
+}
+
 :focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 2px;
+  outline: 3px solid var(--midnight);
+  outline-offset: 3px;
 }
 
 @media (prefers-contrast: more) {
   :root {
-    --border: #5a5f68;
-    --text-dim: #c4c7cc;
+    --border: #6b6b80;
+    --text-dim: #2e2e3a;
+    --bg-elev: #d4d4e6;
+  }
+}
+
+/* Playful lift on hover (transform only; disabled by reduced motion below). */
+.lift {
+  transition: transform 180ms cubic-bezier(0.34, 1.56, 0.64, 1);
+}
+@media (hover: hover) {
+  .lift:hover {
+    transform: translateY(-4px) rotate(-0.6deg);
   }
 }
 
@@ -70,11 +115,68 @@ body {
     transform: translateY(12px) scale(0.98);
   }
 }
+@keyframes wiggle {
+  0%,
+  100% {
+    transform: rotate(-2deg);
+  }
+  50% {
+    transform: rotate(2deg);
+  }
+}
+@keyframes draw-in {
+  from {
+    stroke-dashoffset: 1;
+  }
+}
 @keyframes toast-in {
   from {
     opacity: 0;
     transform: translateY(8px);
   }
+}
+
+/* Range sliders: a chunky pill track with a Midnight thumb (DESIGN.md pills). */
+.dt-range {
+  appearance: none;
+  height: 28px;
+  background: transparent;
+  cursor: pointer;
+}
+.dt-range::-webkit-slider-runnable-track {
+  height: 10px;
+  border-radius: 9999px;
+  background: var(--bg-elev);
+}
+.dt-range::-moz-range-track {
+  height: 10px;
+  border-radius: 9999px;
+  background: var(--bg-elev);
+}
+.dt-range::-webkit-slider-thumb {
+  appearance: none;
+  margin-top: -7px;
+  width: 24px;
+  height: 24px;
+  border-radius: 9999px;
+  background: var(--midnight);
+  border: 4px solid var(--paper);
+}
+.dt-range::-moz-range-thumb {
+  width: 16px;
+  height: 16px;
+  border-radius: 9999px;
+  background: var(--midnight);
+  border: 4px solid var(--paper);
+}
+.dt-range:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+/* The brush ring (components/workspace/brush-cursor.tsx) replaces the system cursor. */
+canvas[data-brush-cursor="ring"] {
+  cursor: none;
 }
 
 /* Transparent-canvas checkerboard. */

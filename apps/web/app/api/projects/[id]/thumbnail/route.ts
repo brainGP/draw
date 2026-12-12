@@ -1,5 +1,6 @@
 import { readBodyLimited } from "@/lib/api/body";
 import { withRoute } from "@/lib/api/route";
+import { thumbnailUploadLimiter } from "@/lib/api/rate-limit";
 import { THUMBNAIL_MAX_BYTES } from "@/lib/projects/constants";
 import { openThumbnail, setThumbnail } from "@/lib/projects/service";
 
@@ -29,6 +30,7 @@ export const GET = withRoute<Params>({}, async ({ req, params, user }) => {
  * Content-Length), and nothing is stored unless the whole body is valid.
  */
 export const PUT = withRoute<Params>({}, async ({ req, params, user }) => {
+  thumbnailUploadLimiter.check(user!.id);
   const project = await setThumbnail(user!.id, params.id, () =>
     readBodyLimited(req, THUMBNAIL_MAX_BYTES),
   );

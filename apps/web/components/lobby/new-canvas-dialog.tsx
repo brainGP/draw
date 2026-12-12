@@ -142,11 +142,11 @@ function NewCanvasForm({ atLimit, onDone }: { atLimit: boolean; onDone: () => vo
       </div>
 
       <fieldset>
-        <legend className="mb-1.5 text-[13px] font-medium text-dim">Size</legend>
+        <legend className="mb-2 text-sm font-semibold">Size</legend>
         <div
           role="tablist"
           aria-label="Canvas shape"
-          className="grid grid-cols-4 gap-1 rounded-control bg-app p-1"
+          className="grid grid-cols-4 gap-1 rounded-full bg-elev p-1"
         >
           {GROUPS.map((g) => (
             <button
@@ -156,8 +156,8 @@ function NewCanvasForm({ atLimit, onDone }: { atLimit: boolean; onDone: () => vo
               aria-selected={group === g.id}
               onClick={() => chooseGroup(g.id)}
               className={cn(
-                "h-8 rounded-[5px] text-[13px] transition-colors",
-                group === g.id ? "bg-elev font-medium text-fg shadow-sm" : "text-dim hover:text-fg",
+                "h-10 rounded-full text-[13px] font-semibold transition-colors",
+                group === g.id ? "bg-midnight text-paper" : "text-dim hover:text-fg",
               )}
             >
               {g.label}
@@ -174,14 +174,12 @@ function NewCanvasForm({ atLimit, onDone }: { atLimit: boolean; onDone: () => vo
                 aria-pressed={presetId === p.id}
                 onClick={() => choosePreset(p)}
                 className={cn(
-                  "rounded-control border px-3 py-2 text-left transition-colors",
-                  presetId === p.id
-                    ? "border-accent bg-accent/10"
-                    : "border-line hover:border-dim/60",
+                  "rounded-[20px] px-4 py-3 text-left transition-colors",
+                  presetId === p.id ? "bg-sunshine" : "bg-daylight hover:bg-elev",
                 )}
               >
-                <span className="block text-[13px] font-medium">{p.label}</span>
-                <span className="block text-[12px] text-dim tabular-nums">
+                <span className="block text-sm font-semibold">{p.label}</span>
+                <span className="block text-[12px] text-fg/70 tabular-nums">
                   {p.width} × {p.height}
                 </span>
               </button>
@@ -249,13 +247,10 @@ function NewCanvasForm({ atLimit, onDone }: { atLimit: boolean; onDone: () => vo
         <div className="flex gap-4">
           <div
             aria-hidden
-            className="flex size-24 shrink-0 items-center justify-center rounded-control bg-app"
+            className="flex size-24 shrink-0 items-center justify-center rounded-[24px] bg-daylight"
           >
             <div
-              className={cn(
-                "rounded-[2px] shadow-md ring-1 ring-white/10",
-                transparent && "checkerboard",
-              )}
+              className={cn("rounded-[4px] ring-2 ring-midnight/10", transparent && "checkerboard")}
               style={{
                 width: `${previewW * 0.8}%`,
                 height: `${previewH * 0.8}%`,
@@ -279,15 +274,15 @@ function NewCanvasForm({ atLimit, onDone }: { atLimit: boolean; onDone: () => vo
                   disabled={transparent}
                   onClick={() => setColor(c)}
                   className={cn(
-                    "size-7 rounded-full ring-1 ring-white/15 transition-shadow disabled:opacity-40",
+                    "size-8 rounded-full ring-2 ring-midnight/10 transition-shadow disabled:opacity-40",
                     !transparent &&
                       color === c &&
-                      "ring-2 ring-accent ring-offset-2 ring-offset-panel",
+                      "ring-[3px] ring-midnight ring-offset-2 ring-offset-paper",
                   )}
                   style={{ backgroundColor: c }}
                 />
               ))}
-              <label className="relative size-7 cursor-pointer overflow-hidden rounded-full bg-[conic-gradient(red,yellow,lime,cyan,blue,magenta,red)] ring-1 ring-white/15">
+              <label className="relative size-8 cursor-pointer overflow-hidden rounded-full bg-[conic-gradient(red,yellow,lime,cyan,blue,magenta,red)] ring-2 ring-midnight/10">
                 <span className="sr-only">Custom color</span>
                 <input
                   type="color"
@@ -309,18 +304,18 @@ function NewCanvasForm({ atLimit, onDone }: { atLimit: boolean; onDone: () => vo
                 spellCheck={false}
                 onChange={(e) => setColor(e.target.value.trim())}
                 aria-invalid={Boolean(fieldErrors.backgroundColor)}
-                className="h-8 font-mono text-[13px]"
+                className="h-10 font-mono text-[13px]"
               />
             </div>
             <FieldError id={`${ids.color}-e`}>{fieldErrors.backgroundColor}</FieldError>
-            <label className="flex cursor-pointer items-center justify-between gap-3 text-[13px]">
+            <label className="flex cursor-pointer items-center justify-between gap-3 text-sm font-semibold">
               <span>Transparent background</span>
               <Switch.Root
                 checked={transparent}
                 onCheckedChange={setTransparent}
-                className="relative h-5 w-9 rounded-full bg-elev ring-1 ring-line transition-colors data-[state=checked]:bg-accent"
+                className="relative h-7 w-12 rounded-full bg-elev transition-colors data-[state=checked]:bg-grass"
               >
-                <Switch.Thumb className="block size-4 translate-x-0.5 rounded-full bg-white shadow transition-transform data-[state=checked]:translate-x-[18px]" />
+                <Switch.Thumb className="block size-5 translate-x-1 rounded-full bg-paper transition-transform data-[state=checked]:translate-x-6" />
               </Switch.Root>
             </label>
           </div>
@@ -331,7 +326,7 @@ function NewCanvasForm({ atLimit, onDone }: { atLimit: boolean; onDone: () => vo
         <p
           role="alert"
           id={ids.err}
-          className="rounded-control border border-danger/40 bg-danger/10 p-3 text-[13px]"
+          className="rounded-2xl bg-tangerine/20 p-4 text-sm font-medium"
         >
           {serverError ?? "You've reached the limit of 100 canvases. Delete one to create another."}
         </p>

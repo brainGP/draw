@@ -1,0 +1,58 @@
+import "server-only";
+import { ApiError } from "./errors";
+
+/**
+ * Fixed-window rate limiter kept in memory, per server instance.
+ *
+ * This is a guard against runaway clients (for example a thumbnail upload loop), not a
+ * security boundary: on serverless hosts each instance counts separately, so the effective
+ * limit is "limit × instances". A shared store (Redis) is needed for a strict global limit.
+ */
+type Window = { start: number; count: number };
+
+export type RateLimiter = {
+  /** Throws a 429 ApiError when `key` is over its limit. */
+  check(key: string, now?: number): void;
+  reset(): void;
+};
+
+export function createRateLimiter({
+  limit,
+  windowMs,
+  maxKeys = 10_000,
+}: {
+  limit: number;
+  windowMs: number;
+  maxKeys?: number;
+}): RateLimiter {
+  const windows = new Map<string, Window>();
+  return {
+    check(key, now = Date.now()) {
+      let w = windows.get(key);
+      if (!w || now - w.start >= windowMs) {
+        if (!w && windows.size >= maxKeys) {
+          // Drop expired windows; if still full, drop the oldest entry (Map keeps insert order).
+          for (const [k, v] of windows) if (now - v.start >= windowMs) windows.delete(k);
+          if (windows.size >= maxKeys) windows.delete(windows.keys().next().value!);
+        }
+        w = { start: now, count: 0 };
+        windows.set(key, w);
+      }
+      w.count++;
+      if (w.count > limit) {
+        const retryAfter = Math.max(1, Math.ceil((w.start + windowMs - now) / 1000));
+        throw new ApiError(429, "RATE_LIMITED", "Too many requests, try again shortly", {
+          retryAfterSeconds: retryAfter,
+        });
+      }
+    },
+    reset() {
+      windows.clear();
+    },
+  };
+}
+
+/** Thumbnail uploads: the workspace uploads at most one every few seconds while drawing. */
+export const thumbnailUploadLimiter = createRateLimiter({ limit: 30, windowMs: 60_000 });
+/** Project create / duplicate. The 100-project quota is the real cap; this stops tight loops. */
+export const projectCreateLimiter = createRateLimiter({ limit: 30, windowMs: 60_000 });

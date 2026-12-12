@@ -1,0 +1,225 @@
+import { brushSupported, DabGenerator, DabList } from "../brush/dabs";
+import { newId } from "../core/id";
+import { randomSeed } from "../core/prng";
+import type { PreparedBrush, YDocStore } from "../doc/store";
+import type { KnownOp } from "../doc/types";
+import type { Renderer } from "../render/renderer";
+import { StrokeFilter } from "../stroke/filters";
+import { SampleBuffer, SLOT } from "../stroke/samples";
+import {
+  CH_PRESSURE,
+  CH_TILT,
+  CH_TIME,
+  CH_TWIST,
+  encodeSamples,
+  MAX_SAMPLES_PER_OP,
+} from "../stroke/smp1";
+
+/**
+ * The brush tool's stroke session (Engine §4.3): filtered samples → quantized sample buffer →
+ * incremental dab generator → renderer stroke buffer; on end, the filtered samples are
+ * encoded (SMP1), the stroke is merged into the layer tiles and its op(s) are appended in one
+ * local transaction (one undo step).
+ *
+ * Channels are decided per stroke from what the device actually reported (never invented):
+ * `pressure` only for pen strokes whose pressure isn't known to be binary; `tilt`/`twist` only
+ * for pens that reported them; `time` always (event timestamps).
+ *
+ * `move` allocates nothing in steady state (P3): buffers are reused across strokes.
+ */
+export type StrokeChannels = { pressure: boolean; tilt: boolean; twist: boolean };
+
+/** The renderer calls the tool makes (a subset, so the tool can be tested without WebGL). */
+export type StrokeRenderer = Pick<
+  Renderer,
+  "beginLiveStroke" | "liveDabsAdded" | "cancelLiveStroke" | "commitLiveStroke" | "invalidate"
+>;
+
+export type BrushToolOptions = {
+  store: YDocStore;
+  renderer: StrokeRenderer;
+  /** Author id written to `op.by`. */
+  author: string;
+  /** Seed source (tests pass a fixed one). */
+  seed?: () => number;
+};
+
+export type CommitResult = { opIds: string[]; samples: number; dabs: number } | null;
+
+export class BrushTool {
+  brush: PreparedBrush | null = null;
+  color = 0x000000;
+  layerId: string | null = null;
+  private readonly filter = new StrokeFilter();
+  private samples = new SampleBuffer(CH_TIME, 4096);
+  private readonly dabs = new DabList(16384);
+  private gen: DabGenerator | null = null;
+  private seed = 0;
+  private active = false;
+  private channels = CH_TIME;
+  /** Strokes committed / cancelled (stats). */
+  committed = 0;
+  cancelled = 0;
+
+  constructor(private readonly opts: BrushToolOptions) {}
+
+  get drawing() {
+    return this.active;
+  }
+
+  /** Samples committed so far in the current stroke (for tests). */
+  get sampleBuffer(): SampleBuffer {
+    return this.samples;
+  }
+
+  get dabList(): DabList {
+    return this.dabs;
+  }
+
+  /** Whether the current brush can be drawn (M3: round tips without eraser/grain/velocity). */
+  canDraw(): { ok: true } | { ok: false; reason: string } {
+    if (!this.brush) return { ok: false, reason: "no brush" };
+    if (!this.layerId) return { ok: false, reason: "no layer" };
+    if (this.opts.store.readOnly) return { ok: false, reason: "read-only" };
+    const layer = this.opts.store.layer(this.layerId);
+    if (!layer || layer.deleted) return { ok: false, reason: "no layer" };
+    if (layer.locked) return { ok: false, reason: "layer locked" };
+    if (!layer.visible) return { ok: false, reason: "layer hidden" };
+    return brushSupported(this.brush.params);
+  }
+
+  /**
+   * Starts a stroke. `viewScale` is view px per canvas px (stabilizer radius is in screen px).
+   * Returns false (and draws nothing) when the tool can't draw.
+   */
+  begin(ch: StrokeChannels, viewScale: number): boolean {
+    this.cancel();
+    if (!this.canDraw().ok) return false;
+    const mask =
+      CH_TIME |
+      (ch.pressure ? CH_PRESSURE : 0) |
+      (ch.tilt ? CH_TILT : 0) |
+      (ch.twist ? CH_TWIST : 0);
+    if (mask !== this.samples.channels) this.samples = new SampleBuffer(mask, 4096);
+    this.samples.reset();
+    this.channels = mask;
+    this.dabs.clear();
+    // The stroke keeps what it started with: changing brush, colour or layer mid-stroke
+    // (async brush preparation, [ ] keys) must not store a stroke different from the one drawn.
+    this.stroke = { brush: this.brush!, color: this.color, layerId: this.layerId! };
+    const b = this.stroke.brush.params;
+    this.filter.begin({ smoothing: b.smoothing, stabilization: b.stabilization, viewScale });
+    this.seed = (this.opts.seed ?? randomSeed)() >>> 0;
+    this.gen = new DabGenerator(b, this.seed);
+    this.opts.renderer.beginLiveStroke(this.stroke.layerId, b, this.stroke.color, this.dabs);
+    this.active = true;
+    return true;
+  }
+
+  /**
+   * The input slot: [x, y, pressure, tiltX, tiltY, twist, t] (canvas px, 0–1, degrees, ms).
+   * The router writes a sample here and calls `moveInput()`; passing doubles as arguments
+   * would make V8 box them on every event (P3).
+   */
+  readonly input = new Float64Array(SLOT);
+
+  /** Brush, colour and layer captured at begin() for the stroke in progress. */
+  private stroke: { brush: PreparedBrush; color: number; layerId: string } | null = null;
+
+  /** One raw input sample in canvas px. Absent channels are ignored (pass 0). */
+  move(
+    x: number,
+    y: number,
+    pressure: number,
+    tiltX: number,
+    tiltY: number,
+    twist: number,
+    t: number,
+  ) {
+    const v = this.input;
+    v[0] = x;
+    v[1] = y;
+    v[2] = pressure;
+    v[3] = tiltX;
+    v[4] = tiltY;
+    v[5] = twist;
+    v[6] = t;
+    this.moveInput();
+  }
+
+  /** Feeds the sample in `input`. Allocation-free in steady state. */
+  moveInput() {
+    if (!this.active) return;
+    if (this.filter.pushSlot(this.samples, this.input)) {
+      if (this.gen!.advance(this.samples, false, this.dabs) > 0) this.opts.renderer.liveDabsAdded();
+    }
+  }
+
+  /** Ends the stroke: catch-up tail, final dabs, merge and commit. */
+  end(): CommitResult {
+    if (!this.active) return null;
+    this.active = false;
+    this.filter.finish(this.samples);
+    const s = this.samples;
+    if (s.n === 0) {
+      this.opts.renderer.cancelLiveStroke();
+      return null;
+    }
+    this.gen!.advance(s, true, this.dabs);
+    this.opts.renderer.liveDabsAdded();
+    if (this.dabs.n === 0) {
+      this.opts.renderer.cancelLiveStroke();
+      return null;
+    }
+    const { brush, color, layerId } = this.stroke!;
+    const bbox = this.dabs.bbox();
+    const channels = {
+      pressure: !!(this.channels & CH_PRESSURE),
+      tilt: !!(this.channels & CH_TILT),
+      twist: !!(this.channels & CH_TWIST),
+      time: true,
+    };
+    const ops: KnownOp[] = [];
+    let prev: string | undefined;
+    const now = Date.now();
+    for (let from = 0; from < s.n; from += MAX_SAMPLES_PER_OP) {
+      const to = Math.min(s.n, from + MAX_SAMPLES_PER_OP);
+      const id = newId();
+      ops.push({
+        v: 1,
+        id,
+        by: this.opts.author,
+        t: now,
+        k: "stroke",
+        brush: brush.hash,
+        color,
+        seed: this.seed,
+        samples: encodeSamples(s.rawSamples(from, to), channels),
+        bbox,
+        ...(prev ? { cont: prev } : {}),
+      } as KnownOp);
+      prev = id;
+    }
+    const opIds = ops.map((o) => o.id as string);
+    const r = this.opts.renderer;
+    r.commitLiveStroke(opIds);
+    try {
+      this.opts.store.transact("local", (tx) => {
+        for (const op of ops) tx.addOp(layerId, op, { brush });
+      });
+    } catch (err) {
+      r.invalidate(layerId); // tiles already hold the merged stroke: rebuild from the doc
+      throw err;
+    }
+    this.committed++;
+    return { opIds, samples: s.n, dabs: this.dabs.n };
+  }
+
+  /** Discards the current stroke (pointercancel, Escape, tool switch). */
+  cancel() {
+    if (!this.active) return;
+    this.active = false;
+    this.cancelled++;
+    this.opts.renderer.cancelLiveStroke();
+  }
+}

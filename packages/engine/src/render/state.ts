@@ -3,7 +3,8 @@
  * Every state change in the renderer goes through here; after a context restore, `reset()`
  * forgets everything because the new context starts from defaults.
  */
-export type BlendMode = "off" | "over" | "replace";
+export type BlendMode =
+  "off" | "over" | "max" | "replace" | "erase" | "multiply" | "screen" | "add";
 
 type GL = Pick<
   WebGL2RenderingContext,
@@ -24,7 +25,10 @@ type GL = Pick<
   | "ONE"
   | "ONE_MINUS_SRC_ALPHA"
   | "ZERO"
+  | "DST_COLOR"
+  | "ONE_MINUS_SRC_COLOR"
   | "FUNC_ADD"
+  | "MAX"
   | "TEXTURE0"
 >;
 
@@ -106,9 +110,17 @@ export class GLState {
       gl.enable(gl.BLEND);
     }
     this.calls += 2;
-    gl.blendEquation(gl.FUNC_ADD);
-    // Premultiplied "over"; "replace" writes the source (used with blending on for symmetry).
+    // Premultiplied "over"; "max" keeps the larger value per channel (dab accumulate "max",
+    // Engine §4.5); "replace" writes the source (used with blending on for symmetry).
+    // Premultiplied layer blends assume an opaque destination (the below cache and the frame
+    // always are): multiply = s·d + d·(1−sa); screen = s + d − s·d; add = s + d (clamped).
+    // "erase" removes coverage: d·(1−sa) (Engine §4.5, eraser merge).
+    gl.blendEquation(mode === "max" ? gl.MAX : gl.FUNC_ADD);
     if (mode === "over") gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+    else if (mode === "max" || mode === "add") gl.blendFunc(gl.ONE, gl.ONE);
+    else if (mode === "erase") gl.blendFunc(gl.ZERO, gl.ONE_MINUS_SRC_ALPHA);
+    else if (mode === "multiply") gl.blendFunc(gl.DST_COLOR, gl.ONE_MINUS_SRC_ALPHA);
+    else if (mode === "screen") gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_COLOR);
     else gl.blendFunc(gl.ONE, gl.ZERO);
   }
 

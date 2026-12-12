@@ -164,7 +164,12 @@ export function referenceSceneFor(
     layers: store.layers().map((l) => ({
       visible: l.visible,
       opacity: l.opacity,
-      sources: planLayer(store.ops(l.id), (h) => store.blobRef(h)).sources,
+      blend: l.blend,
+      sources: planLayer(
+        store.ops(l.id),
+        (h) => store.blobRef(h),
+        (h) => store.brush(h),
+      ).sources,
     })),
   };
 }

@@ -2,7 +2,7 @@
 
 Related: [Engine](DRAWING_ENGINE_DESIGN.md) · [Document format](DRAWING_DOCUMENT_FORMAT.md) · [Rendering performance](RENDERING_PERFORMANCE.md) · [Workspace UX](DRAWING_WORKSPACE_UX.md) · [Roadmap](IMPLEMENTATION_ROADMAP.md)
 
-> **Status: approved 2026-12-12 (Option A). M0, M1 and M2 are complete; M3–M8 have not started.** M2's "60 fps on T2" exit criterion still needs the T2 reference device; only development-machine timings exist. The pre-Phase 3 hardening (§2) is a separate `fix:` commit. Results: [perf/M0_SPIKE_RESULTS.md](perf/M0_SPIKE_RESULTS.md), [perf/M1_RESULTS.md](perf/M1_RESULTS.md), [perf/M2_RESULTS.md](perf/M2_RESULTS.md).
+> **Status (2026-12-12): M0–M2 complete; M3 implemented with open hardware items; M4, M5 and M7 implemented; M6 implemented except the worker render-host experiment; M8 hardening done for the single-user scope.** Still open, and not claimed: M2's "60 fps on T2" (needs the T2 reference device), M3's real-pen drawing and recorded-trace classification (needs pen hardware), M6's manual iPad and Android sessions, M6's worker render-host experiment (not run), and an automated axe audit (`@axe-core/playwright` isn't installed; no new dependency was added). The M2 tile-budget livelock found in M3 is fixed in M4 (progressive caches). Results: [perf/M0_SPIKE_RESULTS.md](perf/M0_SPIKE_RESULTS.md), [perf/M1_RESULTS.md](perf/M1_RESULTS.md), [perf/M2_RESULTS.md](perf/M2_RESULTS.md), [perf/M3_RESULTS.md](perf/M3_RESULTS.md), [perf/M4_RESULTS.md](perf/M4_RESULTS.md), [perf/M7_RESULTS.md](perf/M7_RESULTS.md).
 
 ## 1. Decisions (approved 2026-12-12)
 
@@ -65,9 +65,9 @@ Repository state:
 | Finding | Blocks | Note |
 |---|---|---|
 | F6 | Phase 10 (deployment) | Deployment checklist item; unaffected by Phase 3. |
-| F8 | **Server side done in M1; workspace wiring in M5** | Option (a) approved. `projects.drawingStartedAt` + `POST /api/projects/[id]/drawing-started` (owner/editor, no body, atomic, idempotent). `PATCH` returns 409 `CANVAS_LOCKED` for size/background once set; duplicates don't copy it. The client notifier (`lib/drawing/drawing-started.ts`) fires after the first *confirmed* local save of artwork, retries, and catches up on open. It's exercised by `/dev/doc` today; the M5 workspace must call `syncDrawingStarted` when it opens a document. |
-| F9 | M7 | Duplicate no longer copies thumbnails (D5, fixed). The local-copy cleanup on purge/sign-out remains M7 work. |
-| F10 | M7 | The placeholder thumbnail generator stays until the engine thumbnail pipeline replaces it. |
+| F8 | **Server side done in M1; workspace wiring in M5** | Option (a) approved. `projects.drawingStartedAt` + `POST /api/projects/[id]/drawing-started` (owner/editor, no body, atomic, idempotent). `PATCH` returns 409 `CANVAS_LOCKED` for size/background once set; duplicates don't copy it. The client notifier (`lib/drawing/drawing-started.ts`) fires after the first *confirmed* local save of artwork, retries, and catches up on open. It's exercised by `/dev/doc` today; the M5 workspace must call `syncDrawingStarted` when it opens a document. **Done in M5** (`components/workspace/workspace-shell.tsx`). |
+| F9 | **Done (M7)** | Duplicate no longer copies thumbnails (D5). "Delete forever" deletes the canvas's `dt-doc:<id>` database in the browser that did it; sign-out offers to remove every local drawing. Other browsers keep their copies until they sign out (no server-side cascade before Phase 6). |
+| F10 | **Done (M7)** | The placeholder generator is gone; thumbnails are rendered by the engine (`Renderer.snapshot(512)`). |
 | F11, F13 | Not Phase 3 | Lobby efficiency and optimistic-update polish; can be done any time. Re-checked for M2: neither touches the renderer, so both stay open. |
 | F12 | Not Phase 3 | Only the “Shared with me” index part remains. Re-checked for M2: not affected. |
 | F14 | Phase 9 | M0 confirmed same-origin module workers only (no `blob:`). The future CSP needs `worker-src 'self'`. |

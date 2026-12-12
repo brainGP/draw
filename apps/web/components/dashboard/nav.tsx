@@ -31,7 +31,7 @@ function useIsActive() {
 function NavList({ onNavigate }: { onNavigate?: () => void }) {
   const isActive = useIsActive();
   return (
-    <nav aria-label="Main" className="flex flex-col gap-0.5">
+    <nav aria-label="Main" className="flex flex-col gap-1">
       {ITEMS.map((item) => {
         const active = isActive(item);
         const Icon = item.icon;
@@ -42,11 +42,11 @@ function NavList({ onNavigate }: { onNavigate?: () => void }) {
             onClick={onNavigate}
             aria-current={active ? "page" : undefined}
             className={cn(
-              "flex h-10 items-center gap-3 rounded-control px-3 text-sm transition-colors",
-              active ? "bg-elev font-medium text-fg" : "text-dim hover:bg-elev/60 hover:text-fg",
+              "flex h-12 items-center gap-3 rounded-full px-4 text-[15px] font-semibold transition-colors",
+              active ? "bg-midnight text-paper" : "text-fg hover:bg-elev",
             )}
           >
-            <Icon size={17} aria-hidden className={active ? "text-accent" : undefined} />
+            <Icon size={18} aria-hidden className={active ? "text-sunshine" : undefined} />
             {item.label}
           </Link>
         );
@@ -63,9 +63,9 @@ function NewCanvasLink({ onNavigate }: { onNavigate?: () => void }) {
         type="button"
         disabled
         title="You've reached the 100-canvas limit. Delete a canvas to create another."
-        className={buttonClasses({ className: "w-full" })}
+        className={buttonClasses({ variant: "sunshine", size: "lg", className: "w-full" })}
       >
-        <Plus size={16} aria-hidden /> New canvas
+        <Plus size={18} aria-hidden /> New canvas
       </button>
     );
   }
@@ -74,16 +74,16 @@ function NewCanvasLink({ onNavigate }: { onNavigate?: () => void }) {
       href="/lobby?new=1"
       scroll={false}
       onClick={onNavigate}
-      className={buttonClasses({ className: "w-full" })}
+      className={buttonClasses({ variant: "sunshine", size: "lg", className: "lift w-full" })}
     >
-      <Plus size={16} aria-hidden /> New canvas
+      <Plus size={18} aria-hidden /> New canvas
     </Link>
   );
 }
 
 export function SidebarNav() {
   return (
-    <div className="flex flex-1 flex-col gap-5 overflow-y-auto px-3 pt-2">
+    <div className="flex flex-1 flex-col gap-6 overflow-y-auto px-4 pt-2">
       <NewCanvasLink />
       <NavList />
     </div>
@@ -98,20 +98,20 @@ export function MobileNav() {
     <D.Root open={open} onOpenChange={setOpen}>
       <D.Trigger
         aria-label="Open navigation"
-        className="flex size-10 items-center justify-center rounded-control text-dim hover:bg-elev hover:text-fg"
+        className="flex size-11 items-center justify-center rounded-full bg-elev text-fg hover:bg-[#dcdcf0]"
       >
         <Menu size={20} />
       </D.Trigger>
       <D.Portal>
-        <D.Overlay className="fixed inset-0 z-50 bg-black/60 data-[state=open]:animate-[fade-in_150ms_ease-out]" />
-        <D.Content className="fixed inset-y-0 left-0 z-50 flex w-[min(84vw,300px)] flex-col border-r border-line bg-panel pt-[env(safe-area-inset-top)] shadow-2xl outline-none data-[state=open]:animate-[fade-in_150ms_ease-out]">
+        <D.Overlay className="fixed inset-0 z-50 bg-midnight/45 data-[state=open]:animate-[fade-in_150ms_ease-out]" />
+        <D.Content className="fixed inset-y-2 left-2 z-50 flex w-[min(84vw,300px)] flex-col rounded-[32px] bg-paper pt-[env(safe-area-inset-top)] outline-none data-[state=open]:animate-[fade-in_150ms_ease-out]">
           <D.Title className="sr-only">Navigation</D.Title>
           <D.Description className="sr-only">Main navigation and quota</D.Description>
-          <div className="flex h-14 items-center justify-between px-4">
+          <div className="flex h-20 items-center justify-between px-5">
             <Brand href="/lobby" />
             <D.Close
               aria-label="Close navigation"
-              className="flex size-10 items-center justify-center rounded-control text-dim hover:bg-elev hover:text-fg"
+              className="flex size-11 items-center justify-center rounded-full bg-elev text-fg hover:bg-[#dcdcf0]"
             >
               <X size={20} />
             </D.Close>
@@ -120,7 +120,7 @@ export function MobileNav() {
             <NewCanvasLink onNavigate={close} />
             <NavList onNavigate={close} />
           </div>
-          <div className="border-t border-line p-4 pb-[max(1rem,env(safe-area-inset-bottom))]">
+          <div className="m-3 rounded-[24px] bg-daylight p-4 pb-[max(1rem,env(safe-area-inset-bottom))]">
             <QuotaMeter />
           </div>
         </D.Content>

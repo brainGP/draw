@@ -12,7 +12,21 @@ export type ProjectAction = "rename" | "duplicate" | "delete" | "restore" | "pur
 
 /* ------------------------------------------------------------------ preview */
 
-/** The canvas at its true aspect ratio, centered on a neutral "pasteboard". */
+/** Soft brand tints for the pasteboard behind a canvas preview, picked stably per project. */
+const PASTEBOARDS = [
+  "bg-sky/35",
+  "bg-grass/35",
+  "bg-bubblegum/35",
+  "bg-sunshine/45",
+  "bg-tangerine/30",
+];
+function pasteboard(id: string) {
+  let h = 0;
+  for (let i = 0; i < id.length; i++) h = (h * 31 + id.charCodeAt(i)) | 0;
+  return PASTEBOARDS[Math.abs(h) % PASTEBOARDS.length];
+}
+
+/** The canvas at its true aspect ratio, centered on a playful tinted "pasteboard". */
 export function ProjectPreview({
   project,
   className,
@@ -28,13 +42,14 @@ export function ProjectPreview({
   return (
     <div
       className={cn(
-        "relative flex aspect-[4/3] items-center justify-center overflow-hidden bg-[radial-gradient(circle_at_50%_40%,#24262b,#17181b)]",
+        "relative flex aspect-[4/3] items-center justify-center overflow-hidden rounded-[24px]",
+        pasteboard(project.id),
         className,
       )}
     >
       <div
         className={cn(
-          "relative overflow-hidden rounded-[3px] shadow-[0_6px_24px_rgba(0,0,0,.45)] ring-1 ring-white/5",
+          "relative overflow-hidden rounded-[6px] ring-2 ring-midnight/10",
           project.backgroundTransparent && "checkerboard",
         )}
         style={{
@@ -71,7 +86,7 @@ export function ProjectMenu({
   triggerClassName?: string;
 }) {
   const item =
-    "flex h-9 cursor-default items-center gap-2.5 rounded-control px-2.5 text-[13px] outline-none data-highlighted:bg-elev";
+    "flex h-11 cursor-default items-center gap-3 rounded-full px-4 text-sm font-semibold outline-none data-highlighted:bg-paper/15";
   const trashed = Boolean(project.deletedAt);
   const isOwner = project.role === "owner";
   return (
@@ -79,7 +94,7 @@ export function ProjectMenu({
       <DropdownMenu.Trigger
         aria-label={`Actions for ${project.name}`}
         className={cn(
-          "flex size-8 items-center justify-center rounded-control text-dim hover:bg-elev hover:text-fg data-[state=open]:bg-elev data-[state=open]:text-fg",
+          "flex size-10 items-center justify-center rounded-full text-dim hover:bg-elev hover:text-fg data-[state=open]:bg-midnight data-[state=open]:text-paper",
           triggerClassName,
         )}
       >
@@ -89,7 +104,7 @@ export function ProjectMenu({
         <DropdownMenu.Content
           align="end"
           sideOffset={6}
-          className="z-50 min-w-48 rounded-panel border border-line bg-panel p-1 shadow-2xl data-[state=open]:animate-[fade-in_120ms_ease-out]"
+          className="z-50 min-w-52 rounded-[24px] bg-midnight p-2 text-paper data-[state=open]:animate-[fade-in_120ms_ease-out]"
         >
           {trashed ? (
             <>
@@ -97,7 +112,7 @@ export function ProjectMenu({
                 <RotateCcw size={15} aria-hidden /> Restore
               </DropdownMenu.Item>
               <DropdownMenu.Item
-                className={cn(item, "text-danger")}
+                className={cn(item, "text-tangerine")}
                 onSelect={() => onAction("purge", project)}
               >
                 <Trash2 size={15} aria-hidden /> Delete forever
@@ -120,9 +135,9 @@ export function ProjectMenu({
               </DropdownMenu.Item>
               {isOwner && (
                 <>
-                  <DropdownMenu.Separator className="my-1 h-px bg-line" />
+                  <DropdownMenu.Separator className="mx-3 my-1 h-px bg-paper/15" />
                   <DropdownMenu.Item
-                    className={cn(item, "text-danger")}
+                    className={cn(item, "text-tangerine")}
                     onSelect={() => onAction("delete", project)}
                   >
                     <Trash2 size={15} aria-hidden /> Delete
@@ -157,7 +172,7 @@ function SharedBadge({ project }: { project: ProjectDTO }) {
         ? "Can edit"
         : "View only";
   return (
-    <span className="inline-flex items-center gap-1 rounded-full bg-accent/15 px-2 py-0.5 text-[11px] font-medium text-accent">
+    <span className="inline-flex items-center gap-1 rounded-full bg-sky px-2.5 py-0.5 text-[12px] font-semibold text-midnight">
       <Users size={11} aria-hidden /> {label}
     </span>
   );
@@ -176,14 +191,14 @@ export function ProjectCard({
   const preview = (
     <ProjectPreview
       project={project}
-      className="transition-transform duration-300 group-hover:scale-[1.02]"
+      className="transition-transform duration-300 group-hover:scale-[1.015]"
     />
   );
   return (
     <article
       data-testid="project-card"
       aria-label={project.name}
-      className="group relative overflow-hidden rounded-panel border border-line bg-panel transition-colors focus-within:border-accent/60 hover:border-dim/60"
+      className="lift group relative overflow-hidden rounded-[32px] bg-paper p-2 focus-within:ring-[3px] focus-within:ring-midnight"
     >
       {trashed ? (
         <div className="opacity-60 grayscale-[40%]">{preview}</div>
@@ -197,20 +212,20 @@ export function ProjectCard({
         </Link>
       )}
       {/* Actions float over the preview: always visible on touch, on hover/focus with a mouse. */}
-      <div className="absolute top-2 right-2 transition-opacity [@media(hover:hover)]:opacity-0 [@media(hover:hover)]:group-focus-within:opacity-100 [@media(hover:hover)]:group-hover:opacity-100 [@media(hover:hover)]:has-[[data-state=open]]:opacity-100">
+      <div className="absolute top-4 right-4 transition-opacity [@media(hover:hover)]:opacity-0 [@media(hover:hover)]:group-focus-within:opacity-100 [@media(hover:hover)]:group-hover:opacity-100 [@media(hover:hover)]:has-[[data-state=open]]:opacity-100">
         <ProjectMenu
           project={project}
           onAction={onAction}
-          triggerClassName="bg-black/55 text-white backdrop-blur hover:bg-black/70 hover:text-white data-[state=open]:bg-black/70 data-[state=open]:text-white"
+          triggerClassName="bg-paper text-midnight hover:bg-paper hover:text-midnight"
         />
       </div>
-      <div className="p-3">
-        <h3 className="truncate text-sm font-medium" title={project.name}>
+      <div className="px-3 pt-3 pb-2">
+        <h3 className="truncate text-lg font-bold" title={project.name}>
           {project.name}
         </h3>
-        <p className="mt-0.5 truncate text-[12px] text-dim">{editedLine(project)}</p>
-        <div className="mt-2 flex items-center gap-1.5">
-          <span className="truncate rounded-full bg-elev px-2 py-0.5 text-[11px] text-dim tabular-nums">
+        <p className="mt-0.5 truncate text-[13px] text-dim">{editedLine(project)}</p>
+        <div className="mt-3 flex items-center gap-1.5">
+          <span className="truncate rounded-full bg-daylight px-2.5 py-0.5 text-[12px] font-semibold tabular-nums">
             {formatDimensions(project.canvasWidth, project.canvasHeight)}
           </span>
           <SharedBadge project={project} />
@@ -244,9 +259,9 @@ export function ProjectRow({
     <li
       data-testid="project-row"
       aria-label={project.name}
-      className="group flex items-center gap-3 border-b border-line px-2 py-2 last:border-b-0 hover:bg-elev/40 sm:gap-4 sm:px-3"
+      className="group flex items-center gap-3 rounded-[24px] px-2 py-2 hover:bg-daylight sm:gap-4 sm:px-3"
     >
-      <div className="w-16 shrink-0 overflow-hidden rounded-control sm:w-20">
+      <div className="w-16 shrink-0 overflow-hidden rounded-[16px] sm:w-20">
         <ProjectPreview project={project} />
       </div>
       <div className="min-w-0 flex-1">

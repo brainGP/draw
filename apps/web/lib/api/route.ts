@@ -29,7 +29,10 @@ export function jsonError(err: ApiError, requestId?: string): Response {
   const body: ApiErrorBody = {
     error: { code: err.code, message: err.message, details: err.details, requestId },
   };
-  return Response.json(body, { status: err.status, headers: { "Cache-Control": "no-store" } });
+  const headers: Record<string, string> = { "Cache-Control": "no-store" };
+  const retry = (err.details as { retryAfterSeconds?: unknown } | undefined)?.retryAfterSeconds;
+  if (err.status === 429 && typeof retry === "number") headers["Retry-After"] = String(retry);
+  return Response.json(body, { status: err.status, headers });
 }
 
 /**

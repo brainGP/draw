@@ -1,6 +1,11 @@
+import type { BlendMode as DocBlendMode } from "../doc/types";
+import { DAB_STRIDE, generateDabs } from "../brush/dabs";
 import type { DocMeta } from "../doc/types";
 import type { DecodedImage } from "../raster/png";
-import type { PatchSource } from "./sources";
+import { concatSamples } from "../stroke/samples";
+import { decodeSamples } from "../stroke/smp1";
+import type { RenderSource, StrokeSource } from "./sources";
+import { polygonPatch } from "./polygon";
 
 /**
  * Background drawing constants shared by the GPU background shader and the CPU reference.
@@ -11,7 +16,13 @@ export const CHECKER = { cssPx: 8, light: 0xffffff, dark: 0xd8d8d8 } as const;
 /** Checker cell size in device px for a DPR (at least 1). */
 export const checkerCell = (dpr: number) => Math.max(1, Math.round(CHECKER.cssPx * dpr));
 
-export type ReferenceLayer = { visible: boolean; opacity: number; sources: PatchSource[] };
+export type ReferenceLayer = {
+  visible: boolean;
+  opacity: number;
+  /** Layer blend (default "normal"); modes the renderer doesn't implement draw as normal. */
+  blend?: DocBlendMode;
+  sources: RenderSource[];
+};
 
 export type ReferenceScene = {
   meta: Pick<DocMeta, "width" | "height" | "background">;
@@ -24,16 +35,99 @@ export type ReferenceScene = {
   dpr: number;
   /** Premultiplied RGBA bytes outside the artboard. */
   pasteboard?: [number, number, number, number];
+  /** The renderer's stroke buffer (RendererStats.strokeFormat). Default "rgba16f". */
+  strokeFormat?: "rgba16f" | "rgba8";
 };
 
 const q = (v: number) => Math.min(255, Math.max(0, Math.round(v * 255)));
 
+const smoothstep = (e0: number, e1: number, x: number) => {
+  const t = Math.min(1, Math.max(0, (x - e0) / (e1 - e0)));
+  return t * t * (3 - 2 * t);
+};
+
+/** The dab shader's 4×4 Bayer matrix (dab.frag). */
+const BAYER = [0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5];
+
+/**
+ * Rasterizes a stroke's dabs into a premultiplied buffer covering the window
+ * [wx, wx+ww) × [wy, wy+wh) (canvas px), as the dab shader does per fragment.
+ *
+ * `rgba8` models the RGBA8 stroke buffer (the fallback when half float isn't renderable): the
+ * shader dithers each dab's alpha by canvas pixel, and the target stores 8 bits per channel
+ * after **every** dab blend, so low-flow strokes accumulate rounding. Without it the buffer is
+ * float, standing in for RGBA16F (whose rounding is far below 1/255).
+ */
+export function referenceStroke(
+  src: StrokeSource,
+  wx: number,
+  wy: number,
+  ww: number,
+  wh: number,
+  rgba8 = false,
+) {
+  const buf = new Float64Array(ww * wh * 4);
+  const dabs = generateDabs(
+    src.brush,
+    src.seed,
+    concatSamples(src.samples.map((b) => decodeSamples(b))),
+  );
+  const cr = ((src.color >> 16) & 255) / 255;
+  const cg = ((src.color >> 8) & 255) / 255;
+  const cb = (src.color & 255) / 255;
+  const max = src.brush.accumulate === "max";
+  const d = dabs.data;
+  for (let i = 0; i < dabs.n; i++) {
+    const o = i * DAB_STRIDE;
+    const [x, y, r, round, ang, alpha, hard] = [
+      d[o],
+      d[o + 1],
+      d[o + 2],
+      d[o + 3],
+      d[o + 4],
+      d[o + 5],
+      d[o + 6],
+    ];
+    const ext = r + 1;
+    const x0 = Math.max(wx, Math.ceil(x - ext - 0.5));
+    const x1 = Math.min(wx + ww - 1, Math.floor(x + ext - 0.5));
+    const y0 = Math.max(wy, Math.ceil(y - ext - 0.5));
+    const y1 = Math.min(wy + wh - 1, Math.floor(y + ext - 0.5));
+    const cos = Math.cos(ang);
+    const sin = Math.sin(ang);
+    const e0 = Math.min(hard * r, r - 1);
+    for (let py = y0; py <= y1; py++) {
+      for (let px = x0; px <= x1; px++) {
+        const dx = px + 0.5 - x;
+        const dy = py + 0.5 - y;
+        const lx = cos * dx + sin * dy;
+        const ly = (-sin * dx + cos * dy) / round;
+        let a = alpha * (1 - smoothstep(e0, r, Math.hypot(lx, ly)));
+        if (a <= 0) continue; // the shader discards these fragments
+        if (rgba8) {
+          const b = BAYER[(py & 3) * 4 + (px & 3)];
+          a = Math.min(1, Math.max(0, a + (b / 16 - 0.46875) / 255));
+        }
+        const k = ((py - wy) * ww + (px - wx)) * 4;
+        const src4 = [cr * a, cg * a, cb * a, a];
+        for (let c = 0; c < 4; c++) {
+          const v = max ? Math.max(buf[k + c], src4[c]) : src4[c] + buf[k + c] * (1 - a);
+          buf[k + c] = rgba8 ? Math.round(Math.min(1, Math.max(0, v)) * 255) / 255 : v;
+        }
+      }
+    }
+  }
+  return buf;
+}
+
 /**
  * CPU reference for the compositor at a pixel-aligned camera: the expected RGBA8 frame
- * (top-left origin, premultiplied), computed the way the GPU pipeline does it: patches are
- * premultiplied and blended "over" into a layer tile with RGBA8 storage after each op, then each
- * visible layer is blended over the background with its opacity. Used by the browser tests; GPU
- * rounding may differ by ≤ 2/255 (Perf §8.6).
+ * (top-left origin, premultiplied), computed the way the GPU pipeline does it. Each layer is
+ * built like its RGBA8 tiles: patches are premultiplied and blended "over"; a stroke's dabs
+ * accumulate in a float stroke buffer which is then merged "over" at the brush opacity, with
+ * RGBA8 storage after each op. Visible layers are then blended over the background with
+ * their opacity. GPU rounding (and the half-float stroke buffer) may differ by ≤ 2/255
+ * (Perf §8.6).
  */
 export function referenceFrame(s: ReferenceScene): Uint8Array {
   const { w: W, h: H } = s.view;
@@ -42,7 +136,64 @@ export function referenceFrame(s: ReferenceScene): Uint8Array {
   const cell = checkerCell(s.dpr);
   const bg = s.meta.background;
   const rgb = (c: number) => [(c >> 16) & 255, (c >> 8) & 255, c & 255];
-  const layerPx = new Float64Array(4);
+  // The visible canvas window.
+  const wx = Math.max(0, -s.offset.x);
+  const wy = Math.max(0, -s.offset.y);
+  const ww = Math.max(0, Math.min(s.meta.width, W - s.offset.x) - wx);
+  const wh = Math.max(0, Math.min(s.meta.height, H - s.offset.y) - wy);
+  const layers: { img: Uint8Array; opacity: number; blend: DocBlendMode }[] = [];
+  const polygonImages = new Map<string, DecodedImage>();
+  for (const layer of s.layers) {
+    if (!layer.visible || ww === 0 || wh === 0) continue;
+    const img = new Uint8Array(ww * wh * 4);
+    for (const src0 of layer.sources) {
+      let src = src0;
+      if (src.kind === "polygon") {
+        // Same CPU rasterization the renderer uploads, folded as a patch.
+        const x0 = Math.max(wx, src.x);
+        const y0 = Math.max(wy, src.y);
+        const pimg = polygonPatch(
+          src,
+          x0,
+          y0,
+          Math.min(wx + ww, src.x + src.w) - x0,
+          Math.min(wy + wh, src.y + src.h) - y0,
+        );
+        if (!pimg) continue;
+        const key = `polygon:${src.opId}`;
+        polygonImages.set(key, pimg);
+        src = { kind: "patch", opId: src.opId, hash: key, x: x0, y: y0, w: pimg.w, h: pimg.h };
+      }
+      if (src.kind === "patch") {
+        const pimg = s.patches.get(src.hash) ?? polygonImages.get(src.hash);
+        if (!pimg) continue;
+        for (let y = Math.max(wy, src.y); y < Math.min(wy + wh, src.y + src.h); y++) {
+          for (let x = Math.max(wx, src.x); x < Math.min(wx + ww, src.x + src.w); x++) {
+            const i = ((y - src.y) * pimg.w + (x - src.x)) * 4;
+            const a = pimg.rgba[i + 3] / 255;
+            const k = ((y - wy) * ww + (x - wx)) * 4;
+            for (let c = 0; c < 4; c++) {
+              const sv = c === 3 ? a : (pimg.rgba[i + c] / 255) * a;
+              img[k + c] = q(sv + (img[k + c] / 255) * (1 - a));
+            }
+          }
+        }
+      } else {
+        const sb = referenceStroke(src, wx, wy, ww, wh, s.strokeFormat === "rgba8");
+        const op = src.brush.opacity;
+        const erase = src.brush.eraser;
+        for (let k = 0; k < img.length; k += 4) {
+          const sa = sb[k + 3] * op;
+          if (sa <= 0) continue;
+          for (let c = 0; c < 4; c++)
+            img[k + c] = erase
+              ? q((img[k + c] / 255) * (1 - sa)) // eraser: d·(1−sa)
+              : q(sb[k + c] * op + (img[k + c] / 255) * (1 - sa));
+        }
+      }
+    }
+    layers.push({ img, opacity: layer.opacity, blend: layer.blend ?? "normal" });
+  }
   for (let y = 0; y < H; y++) {
     for (let x = 0; x < W; x++) {
       const o = (y * W + x) * 4;
@@ -57,31 +208,23 @@ export function referenceFrame(s: ReferenceScene): Uint8Array {
         const dark = (Math.floor(x / cell) + Math.floor(y / cell)) % 2 === 1;
         d = [...rgb(dark ? CHECKER.dark : CHECKER.light), 255];
       } else d = [...rgb(bg.color), 255];
-      for (const layer of s.layers) {
-        if (!layer.visible) continue;
-        // Fold the layer's ops at this pixel, quantizing like an RGBA8 tile.
-        layerPx.fill(0);
-        let any = false;
-        for (const src of layer.sources) {
-          const px = cx - src.x;
-          const py = cy - src.y;
-          if (px < 0 || py < 0 || px >= src.w || py >= src.h) continue;
-          const img = s.patches.get(src.hash);
-          if (!img) continue;
-          const i = (py * img.w + px) * 4;
-          const a = img.rgba[i + 3] / 255;
-          for (let k = 0; k < 4; k++) {
-            const sv = k === 3 ? a : (img.rgba[i + k] / 255) * a;
-            layerPx[k] = q(sv + (layerPx[k] / 255) * (1 - a));
-          }
-          any = true;
-        }
-        if (!any) continue;
-        const op = layer.opacity;
-        const sa = (layerPx[3] / 255) * op;
-        for (let k = 0; k < 4; k++) {
-          const sv = (layerPx[k] / 255) * op;
-          d[k] = q(sv + (d[k] / 255) * (1 - sa));
+      const k = ((cy - wy) * ww + (cx - wx)) * 4;
+      for (const l of layers) {
+        if (l.img[k + 3] === 0 && l.img[k] === 0 && l.img[k + 1] === 0 && l.img[k + 2] === 0)
+          continue;
+        const sa = (l.img[k + 3] / 255) * l.opacity;
+        for (let c = 0; c < 4; c++) {
+          const sv = (l.img[k + c] / 255) * l.opacity; // premultiplied source
+          const dv = d[c] / 255; // the destination is opaque here
+          d[c] = q(
+            l.blend === "multiply"
+              ? sv * dv + dv * (1 - sa)
+              : l.blend === "screen"
+                ? sv + dv - sv * dv
+                : l.blend === "add"
+                  ? Math.min(1, sv + dv)
+                  : sv + dv * (1 - sa),
+          );
         }
       }
       out[o] = d[0];

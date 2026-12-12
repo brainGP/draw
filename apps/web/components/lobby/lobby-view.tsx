@@ -30,6 +30,7 @@ import {
 import { SORT_OPTIONS, type ProjectScope, type SortKey } from "@/lib/projects/constants";
 import type { ProjectDTO } from "@/lib/projects/schemas";
 import { cn } from "@/lib/utils";
+import { StrokeMotif } from "@/components/stroke-motif";
 import { NewCanvasDialog } from "./new-canvas-dialog";
 import { ConfirmDialog, RenameDialog } from "./project-dialogs";
 import { ProjectCard, ProjectRow, type ProjectAction } from "./project-items";
@@ -196,16 +197,22 @@ export function LobbyView({ firstName }: { firstName: string | null }) {
   }, []);
 
   return (
-    <div className="mx-auto w-full max-w-7xl px-4 pt-6 pb-28 sm:px-6 lg:px-8 lg:pt-8 lg:pb-12">
+    <div className="mx-auto w-full max-w-[1440px] px-3 pt-3 pb-28 sm:px-6 lg:px-3 lg:pt-3 lg:pb-12">
       {/* Header */}
       {view === "home" ? (
-        <div className="flex flex-wrap items-end justify-between gap-4">
-          <div>
-            <p className="text-sm text-dim">Your studio</p>
-            <h1 className="mt-1 text-2xl font-semibold tracking-tight sm:text-3xl">
+        <div className="relative flex flex-wrap items-end justify-between gap-4 overflow-hidden rounded-[32px] bg-grass px-6 py-8 sm:px-10 sm:py-10">
+          <StrokeMotif
+            animate={false}
+            className="pointer-events-none absolute -right-20 -bottom-28 w-[460px] max-sm:hidden"
+          />
+          <div className="relative">
+            <p className="inline-flex rounded-full bg-paper px-3 py-1 text-[13px] font-semibold">
+              Your studio
+            </p>
+            <h1 className="mt-4 text-[clamp(2.25rem,5vw,4rem)] leading-[1] font-extrabold tracking-tight">
               {firstName ? `Welcome back, ${firstName}` : "Welcome back"}
             </h1>
-            <p className="mt-1 text-sm text-dim" data-testid="quota-summary">
+            <p className="mt-3 text-[15px] font-semibold" data-testid="quota-summary">
               {quota.data ? `${quota.data.used} of ${quota.data.limit} canvases used` : " "}
             </p>
           </div>
@@ -214,15 +221,22 @@ export function LobbyView({ firstName }: { firstName: string | null }) {
             onClick={() => setNewOpen(true)}
             disabled={atLimit}
             title={atLimit ? "You've reached the 100-canvas limit" : undefined}
-            className="hidden sm:inline-flex lg:hidden"
+            className="relative hidden sm:inline-flex lg:hidden"
           >
             <Plus size={18} aria-hidden /> New canvas
           </Button>
         </div>
       ) : (
-        <div>
-          <h1 className="text-2xl font-semibold tracking-tight">{VIEW_META[view].title}</h1>
-          <p className="mt-1 text-sm text-dim">
+        <div
+          className={cn(
+            "rounded-[32px] px-6 py-8 sm:px-10 sm:py-10",
+            view === "shared" ? "bg-sky" : "bg-bubblegum",
+          )}
+        >
+          <h1 className="text-[clamp(2rem,4.5vw,3.5rem)] leading-[1] font-extrabold tracking-tight">
+            {VIEW_META[view].title}
+          </h1>
+          <p className="mt-3 text-[15px] font-medium">
             {view === "shared"
               ? "Canvases other people have shared with you."
               : "Deleted canvases stay here until you restore them or delete them forever."}
@@ -233,7 +247,7 @@ export function LobbyView({ firstName }: { firstName: string | null }) {
       {/* Recent */}
       {showRecent && recentItems.length > 0 && items.length > 4 && (
         <section aria-labelledby="recent-h" className="mt-8">
-          <h2 id="recent-h" className="mb-3 text-sm font-medium text-dim">
+          <h2 id="recent-h" className="mb-4 px-2 text-2xl font-bold">
             Recently opened
           </h2>
           <div className="grid grid-cols-2 gap-3 md:grid-cols-4 lg:gap-4">
@@ -247,13 +261,13 @@ export function LobbyView({ firstName }: { firstName: string | null }) {
       {/* Toolbar */}
       <section aria-labelledby="all-h" className="mt-8">
         <div className="mb-4 flex flex-wrap items-center gap-2">
-          <h2 id="all-h" className="mr-auto text-sm font-medium text-dim">
+          <h2 id="all-h" className="mr-auto px-2 text-2xl font-bold">
             {view === "home" ? "All canvases" : "Canvases"}
           </h2>
           <div className="relative order-last w-full sm:order-none sm:w-64">
             <Search
               size={15}
-              className="pointer-events-none absolute top-1/2 left-3 -translate-y-1/2 text-dim"
+              className="pointer-events-none absolute top-1/2 left-4 -translate-y-1/2 text-dim"
               aria-hidden
             />
             <input
@@ -264,7 +278,7 @@ export function LobbyView({ firstName }: { firstName: string | null }) {
               placeholder="Search canvases"
               aria-label="Search canvases"
               maxLength={100}
-              className="h-9 w-full rounded-control border border-line bg-panel pr-8 pl-9 text-sm placeholder:text-dim/70 focus:border-accent focus:outline-none [&::-webkit-search-cancel-button]:hidden"
+              className="h-11 w-full rounded-full border-2 border-transparent bg-paper pr-9 pl-10 text-sm placeholder:text-dim focus:border-midnight focus:outline-none [&::-webkit-search-cancel-button]:hidden"
             />
             {search && (
               <button
@@ -284,7 +298,7 @@ export function LobbyView({ firstName }: { firstName: string | null }) {
             id="lobby-sort"
             value={sort}
             onChange={(e) => setSort(e.target.value as SortKey)}
-            className="h-9 rounded-control border border-line bg-panel px-2.5 text-sm text-fg focus:border-accent focus:outline-none"
+            className="h-11 rounded-full border-2 border-transparent bg-paper px-4 text-sm font-semibold text-fg focus:border-midnight focus:outline-none"
           >
             {Object.entries(SORT_OPTIONS).map(([k, label]) => (
               <option key={k} value={k}>
@@ -292,11 +306,7 @@ export function LobbyView({ firstName }: { firstName: string | null }) {
               </option>
             ))}
           </select>
-          <div
-            role="group"
-            aria-label="Layout"
-            className="flex rounded-control border border-line bg-panel p-0.5"
-          >
+          <div role="group" aria-label="Layout" className="flex rounded-full bg-paper p-1">
             {(
               [
                 ["grid", LayoutGrid, "Grid view"],
@@ -310,8 +320,8 @@ export function LobbyView({ firstName }: { firstName: string | null }) {
                 aria-pressed={layout === value}
                 onClick={() => setLayout(value)}
                 className={cn(
-                  "flex size-8 items-center justify-center rounded-[5px] transition-colors",
-                  layout === value ? "bg-elev text-fg" : "text-dim hover:text-fg",
+                  "flex size-9 items-center justify-center rounded-full transition-colors",
+                  layout === value ? "bg-midnight text-paper" : "text-dim hover:text-fg",
                 )}
               >
                 <Icon size={16} />
@@ -350,8 +360,8 @@ export function LobbyView({ firstName }: { firstName: string | null }) {
             ))}
           </div>
         ) : (
-          <div className="overflow-hidden rounded-panel border border-line bg-panel">
-            <div className="hidden items-center gap-4 border-b border-line px-3 py-2 text-[12px] font-medium text-dim sm:flex">
+          <div className="overflow-hidden rounded-[32px] bg-paper p-2">
+            <div className="hidden items-center gap-4 px-3 py-3 text-[12px] font-medium text-dim sm:flex">
               <span className="w-20 shrink-0" />
               <span className="flex-1">Name</span>
               <span className="hidden w-36 md:block">Owner</span>
@@ -391,7 +401,7 @@ export function LobbyView({ firstName }: { firstName: string | null }) {
           onClick={() => setNewOpen(true)}
           disabled={atLimit}
           aria-label="New canvas"
-          className="fixed right-5 bottom-[max(1.25rem,env(safe-area-inset-bottom))] z-20 flex size-14 items-center justify-center rounded-full bg-accent text-white shadow-[0_8px_30px_rgba(91,140,255,.45)] transition-transform active:scale-95 disabled:opacity-50 sm:hidden"
+          className="fixed right-5 bottom-[max(1.25rem,env(safe-area-inset-bottom))] z-20 flex size-16 items-center justify-center rounded-full bg-sunshine text-midnight ring-4 ring-paper transition-transform active:scale-95 disabled:opacity-50 sm:hidden"
         >
           <Plus size={24} />
         </button>
@@ -416,7 +426,7 @@ export function LobbyView({ firstName }: { firstName: string | null }) {
         title={confirm?.kind === "purge" ? "Delete forever?" : "Delete canvas?"}
         description={
           confirm?.kind === "purge"
-            ? `"${confirm.project.name}" will be permanently deleted. This can't be undone.`
+            ? `"${confirm.project.name}" will be permanently deleted, including the artwork saved on this device. This can't be undone.`
             : `"${confirm?.project.name}" will move to Recently deleted. You can restore it from there.`
         }
         confirmLabel={confirm?.kind === "purge" ? "Delete forever" : "Delete"}
@@ -443,12 +453,12 @@ function StateBox({
   action?: React.ReactNode;
 }) {
   return (
-    <div className="flex min-h-72 flex-col items-center justify-center rounded-panel border border-dashed border-line px-6 py-12 text-center">
-      <div className="flex size-12 items-center justify-center rounded-full bg-elev text-dim">
+    <div className="flex min-h-72 flex-col items-center justify-center rounded-[32px] bg-paper px-6 py-14 text-center">
+      <div className="flex size-16 items-center justify-center rounded-full bg-sunshine text-midnight">
         {icon}
       </div>
-      <p className="mt-4 font-medium">{title}</p>
-      <p className="mt-1 max-w-sm text-sm text-dim">{body}</p>
+      <p className="mt-5 font-display text-2xl font-bold">{title}</p>
+      <p className="mt-2 max-w-sm text-[15px] text-dim">{body}</p>
       {action && <div className="mt-5">{action}</div>}
     </div>
   );
@@ -511,7 +521,7 @@ function SkeletonGrid({ layout }: { layout: Layout }) {
     return (
       <div aria-hidden className="space-y-2">
         {Array.from({ length: 6 }, (_, i) => (
-          <div key={i} className="h-16 animate-pulse rounded-control bg-panel" />
+          <div key={i} className="h-16 animate-pulse rounded-[24px] bg-paper" />
         ))}
       </div>
     );
@@ -522,8 +532,8 @@ function SkeletonGrid({ layout }: { layout: Layout }) {
       className="grid grid-cols-2 gap-3 sm:grid-cols-[repeat(auto-fill,minmax(210px,1fr))] lg:gap-4"
     >
       {Array.from({ length: 8 }, (_, i) => (
-        <div key={i} className="overflow-hidden rounded-panel border border-line bg-panel">
-          <div className="aspect-[4/3] animate-pulse bg-elev/60" />
+        <div key={i} className="overflow-hidden rounded-[32px] bg-paper p-2">
+          <div className="aspect-[4/3] animate-pulse rounded-[24px] bg-elev/60" />
           <div className="space-y-2 p-3">
             <div className="h-3.5 w-2/3 animate-pulse rounded bg-elev" />
             <div className="h-3 w-1/2 animate-pulse rounded bg-elev/70" />

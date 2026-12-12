@@ -2,21 +2,34 @@ import {
   isPixelAligned,
   IDENTITY_CAMERA,
   cameraMatrix,
+  viewToCanvas,
   visibleCanvasRect,
   type Camera,
 } from "../camera/camera";
 import type { ViewportSize } from "../camera/viewport";
 import { ENGINE_CONTEXT_ATTRIBUTES } from "../caps/gpu";
+import {
+  brushSupported,
+  DAB_STRIDE,
+  dabTouchesTile,
+  DabList,
+  DAB_MARGIN,
+  generateDabs,
+} from "../brush/dabs";
+import type { BrushParams } from "../brush/params";
 import type { BlobStore } from "../doc/blobs";
 import type { YDocStore } from "../doc/store";
-import type { DocMeta } from "../doc/types";
+import type { BlendMode as DocBlendMode, DocMeta } from "../doc/types";
 import { createProgram } from "./gl";
 import type { DecodedImage } from "../raster/png";
 import { PatchCache } from "./patches";
 import { CHECKER, checkerCell } from "./reference";
 import * as S from "./shaders/index.generated";
-import { planLayer, type LayerPlan, type PatchSource } from "./sources";
-import { GLState } from "./state";
+import { concatSamples } from "../stroke/samples";
+import { decodeSamples } from "../stroke/smp1";
+import { polygonPatch } from "./polygon";
+import { planLayer, type LayerPlan, type RenderSource, type StrokeSource } from "./sources";
+import { GLState, type BlendMode } from "./state";
 import {
   ATLAS_LEVELS,
   eachTile,
@@ -39,6 +52,11 @@ import {
  * - While a layer is "active", a frame is: BELOW cache (background + layers under it), the
  *   active layer's tiles, ABOVE cache (layers over it). The caches are viewport-sized and are
  *   rebuilt only when the camera, the layer stack or a non-active layer's content changes.
+ * - Strokes (M3, Engine §4.5–4.6): dabs accumulate in a 256²-tiled stroke buffer (RGBA16F
+ *   when the GPU can render to it, else RGBA8 + Bayer dither) and are merged into layer tiles
+ *   at the brush opacity. A tile rebuild replays each stroke the same way into a scratch
+ *   stroke tile; the live stroke draws its dabs into the same kind of tiles as they arrive and
+ *   merges them on commit with the same shader, so live ≡ replay.
  * - Runs wherever a WebGL2 context exists (main thread now, a worker host in M6): no DOM use
  *   beyond the canvas element's context events.
  */
@@ -58,6 +76,8 @@ export type RendererOptions = {
   /** Called after each drawn frame (perf HUD, tests). */
   onFrame?: (s: RendererStats) => void;
   contextAttributes?: WebGLContextAttributes;
+  /** Use the RGBA8 + dither stroke buffer even when half float is renderable (tests). */
+  forceRgba8StrokeBuffer?: boolean;
 };
 
 export type RendererStats = {
@@ -81,17 +101,27 @@ export type RendererStats = {
   invalidOps: number;
   /** Tile builds that skipped a patch whose bytes are missing or undecodable. */
   missingBlobs: number;
+  /** Stroke ops whose samples failed to decode (skipped, never altered). */
+  badStrokes: number;
+  /** Stroke-buffer format: "rgba16f", or "rgba8" (+ dither) when half float isn't renderable. */
+  strokeFormat: "rgba16f" | "rgba8" | null;
+  /** Stroke-buffer tiles held by the live stroke. */
+  liveStrokeTiles: number;
+  dabsDrawn: number;
   idle: boolean;
   glState: { calls: number; skipped: number };
 };
+
+type CacheBuild = { layer: number; drawn: Set<string> };
 
 type LayerState = {
   id: string;
   visible: boolean;
   opacity: number;
+  blend: DocBlendMode;
   plan: LayerPlan;
   /** tileKey → sources intersecting that tile, in op order. Tiles not listed are empty. */
-  tileSources: Map<string, PatchSource[]>;
+  tileSources: Map<string, RenderSource[]>;
 };
 
 type Programs = {
@@ -100,6 +130,21 @@ type Programs = {
   bg: { p: WebGLProgram; u: Record<string, WebGLUniformLocation | null> };
   patch: { p: WebGLProgram; u: Record<string, WebGLUniformLocation | null> };
   down: { p: WebGLProgram; u: Record<string, WebGLUniformLocation | null> };
+  dab: { p: WebGLProgram; u: Record<string, WebGLUniformLocation | null> };
+  merge: { p: WebGLProgram; u: Record<string, WebGLUniformLocation | null> };
+};
+
+type StrokeSlot = { page: number; index: number };
+
+/** The stroke being drawn (Engine §4.3): its dabs grow; tiles are drawn at frame time. */
+type LiveStroke = {
+  layerId: string;
+  brush: BrushParams;
+  color: number;
+  dabs: DabList;
+  /** Dabs already drawn into stroke tiles. */
+  drawn: number;
+  tiles: Map<string, StrokeSlot>;
 };
 
 type GpuRes = {
@@ -114,13 +159,35 @@ type GpuRes = {
   scratchFbo: WebGLFramebuffer;
   samplerLinear: WebGLSampler;
   samplerNearest: WebGLSampler;
+  dabVao: WebGLVertexArrayObject;
+  dabBuf: WebGLBuffer;
+  strokeFormat: "rgba16f" | "rgba8";
+  /** Replay scratch stroke tile (1 slice) and the live stroke-buffer pages (64 slices each). */
+  replayStroke: WebGLTexture;
+  strokePages: WebGLTexture[];
+  strokeFbo: WebGLFramebuffer;
   below: { tex: WebGLTexture; fbo: WebGLFramebuffer } | null;
   above: { tex: WebGLTexture; fbo: WebGLFramebuffer } | null;
+  /** The active layer, isolated while a stroke is live (eraser preview, exact opacity). */
+  active: { tex: WebGLTexture; fbo: WebGLFramebuffer } | null;
   cacheSize: [number, number];
 };
 
 const MAX_INSTANCES = 4096;
+/** Dabs per instanced draw (Engine §4.5). */
+const MAX_DABS = 8192;
+/** Decoded dabs kept for tile rebuilds (≈ 32 B each). */
+const DAB_CACHE_LIMIT = 1_000_000;
 const lkey = (layerId: string, tk: string) => `${layerId}|${tk}`;
+/** Layer blend modes the renderer implements; others draw as "normal" (counted in stats). */
+export const SUPPORTED_LAYER_BLENDS: readonly DocBlendMode[] = [
+  "normal",
+  "multiply",
+  "screen",
+  "add",
+];
+const layerBlend = (b: DocBlendMode): BlendMode =>
+  b === "multiply" ? "multiply" : b === "screen" ? "screen" : b === "add" ? "add" : "over";
 const rgb = (c: number): [number, number, number] => [
   ((c >> 16) & 255) / 255,
   ((c >> 8) & 255) / 255,
@@ -144,6 +211,22 @@ export class Renderer {
   private size: ViewportSize = { cssW: 1, cssH: 1, deviceW: 1, deviceH: 1, dpr: 1, capped: false };
   private belowDirty = true;
   private aboveDirty = true;
+  /**
+   * Progress of a cache rebuild kept across frames: layers before `layer` are fully drawn
+   * into the cache, and `drawn` holds the tiles of `layer` already drawn. A rebuild that
+   * runs out of time or GPU tile budget resumes here instead of starting over, so the tile
+   * budget only has to hold one layer's visible tiles (fixes the M2 zoomed-out livelock).
+   */
+  private belowBuild: CacheBuild | null = null;
+  private aboveBuild: CacheBuild | null = null;
+  /** The above cache was skipped (direct drawing) and no longer matches the document. */
+  private aboveStale = false;
+
+  /** Marks both viewport caches for a rebuild from scratch. */
+  private dirtyCaches() {
+    this.belowDirty = this.aboveDirty = true;
+    this.belowBuild = this.aboveBuild = null;
+  }
   private lost = false;
   private _status: RendererStatus = "ready";
   private scheduled: number | null = null;
@@ -162,7 +245,15 @@ export class Renderer {
     cacheRebuilds: 0,
     contextRestores: 0,
     missingBlobs: 0,
+    badStrokes: 0,
+    dabsDrawn: 0,
   };
+  private live: LiveStroke | null = null;
+  /** Set by commitLiveStroke: the ops about to be appended and the tiles already merged. */
+  private expect: { layerId: string; opIds: Set<string>; merged: Set<string> } | null = null;
+  private readonly dabCache = new Map<string, DabList | null>();
+  private dabCacheSize = 0;
+  private readonly dabScratch = new Float32Array(MAX_DABS * DAB_STRIDE);
 
   constructor(
     private readonly canvas: Canvas,
@@ -211,7 +302,7 @@ export class Renderer {
 
   setCamera(c: Camera) {
     this.cam = c;
-    this.belowDirty = this.aboveDirty = true;
+    this.dirtyCaches();
     this.requestFrame();
   }
 
@@ -220,7 +311,7 @@ export class Renderer {
     this.size = size;
     if (this.canvas.width !== size.deviceW) this.canvas.width = size.deviceW;
     if (this.canvas.height !== size.deviceH) this.canvas.height = size.deviceH;
-    this.belowDirty = this.aboveDirty = true;
+    this.dirtyCaches();
     this.requestFrame();
   }
 
@@ -228,7 +319,7 @@ export class Renderer {
   setActiveLayer(id: string | null) {
     if (id === this.activeId) return;
     this.activeId = id;
-    this.belowDirty = this.aboveDirty = true;
+    this.dirtyCaches();
     this.requestFrame();
   }
 
@@ -262,7 +353,7 @@ export class Renderer {
    * with `preserveDrawingBuffer: false`. For tests, the eyedropper and thumbnails.
    */
   readPixels(): { w: number; h: number; data: Uint8Array } {
-    this.belowDirty = this.aboveDirty = true;
+    this.dirtyCaches();
     this.frame(true);
     const gl = this.gl;
     const w = gl.drawingBufferWidth;
@@ -274,6 +365,145 @@ export class Renderer {
     const row = w * 4;
     for (let y = 0; y < h; y++) out.set(raw.subarray((h - 1 - y) * row, (h - y) * row), y * row);
     return { w, h, data: out };
+  }
+
+  /**
+   * Eyedropper: the composited color under a point in CSS px of the canvas element, as
+   * 0xRRGGBB, or null outside the artwork. Samples what's visible (all visible layers and
+   * the background), drawn completely for this call.
+   */
+  pickColor(cssX: number, cssY: number): number | null {
+    if (!this.meta || !this.res || this.lost || this.gl.isContextLost()) return null;
+    const p = viewToCanvas(this.cam, { x: cssX, y: cssY });
+    if (p.x < 0 || p.y < 0 || p.x >= this.meta.width || p.y >= this.meta.height) return null;
+    this.dirtyCaches();
+    this.frame(true);
+    const gl = this.gl;
+    const dx = Math.min(gl.drawingBufferWidth - 1, Math.max(0, Math.floor(cssX * this.size.dpr)));
+    const dy = Math.min(gl.drawingBufferHeight - 1, Math.max(0, Math.floor(cssY * this.size.dpr)));
+    const px = new Uint8Array(4);
+    this.state.bindFramebuffer(null);
+    gl.readPixels(dx, gl.drawingBufferHeight - 1 - dy, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px);
+    return (px[0] << 16) | (px[1] << 8) | px[2];
+  }
+
+  /**
+   * The whole artwork (background included) rendered at most `maxSide` px on its long side,
+   * RGBA8 top-left origin, for thumbnails. Renders with a temporary camera inside this call
+   * and restores the view before returning, so nothing flickers on screen.
+   */
+  snapshot(maxSide: number): { w: number; h: number; data: Uint8Array } | null {
+    if (!this.meta || !this.res || this.lost || this.gl.isContextLost()) return null;
+    const gl = this.gl;
+    const { width, height } = this.meta;
+    const bw = gl.drawingBufferWidth;
+    const bh = gl.drawingBufferHeight;
+    const scale = Math.min(bw / width, bh / height, maxSide / Math.max(width, height));
+    const w = Math.max(1, Math.floor(width * scale));
+    const h = Math.max(1, Math.floor(height * scale));
+    const saved = this.cam;
+    this.cam = { scale: scale / this.size.dpr, rotation: 0, flipX: false, tx: 0, ty: 0 };
+    try {
+      this.dirtyCaches();
+      this.frame(true);
+      const raw = new Uint8Array(w * h * 4);
+      this.state.bindFramebuffer(null);
+      gl.readPixels(0, bh - h, w, h, gl.RGBA, gl.UNSIGNED_BYTE, raw);
+      const out = new Uint8Array(raw.length);
+      const row = w * 4;
+      for (let y = 0; y < h; y++) out.set(raw.subarray((h - 1 - y) * row, (h - y) * row), y * row);
+      return { w, h, data: out };
+    } finally {
+      this.cam = saved;
+      this.dirtyCaches();
+      this.frame(true);
+    }
+  }
+
+  /* ------------------------------------------------------- live strokes */
+
+  /**
+   * Starts a live stroke on `layerId` (which becomes the active layer). `dabs` is owned by the
+   * caller and only grows; call `liveDabsAdded` after appending. Dabs are drawn into stroke
+   * tiles at frame time (frame-aligned), never in the input handler.
+   */
+  beginLiveStroke(layerId: string, brush: BrushParams, color: number, dabs: DabList) {
+    const sup = brushSupported(brush);
+    if (!sup.ok) throw new Error(`brush not supported yet: ${sup.reason}`);
+    this.cancelLiveStroke();
+    this.setActiveLayer(layerId);
+    this.live = { layerId, brush, color, dabs, drawn: 0, tiles: new Map() };
+  }
+
+  liveDabsAdded() {
+    if (this.live && this.live.dabs.n > this.live.drawn) this.requestFrame();
+  }
+
+  /** Discards the live stroke (pointercancel, tool change). Nothing reaches the document. */
+  cancelLiveStroke() {
+    if (!this.live) return;
+    this.live = null;
+    this.trimStrokePages();
+    this.requestFrame();
+  }
+
+  /**
+   * Merges the live stroke into the layer's tiles **before** its ops are appended to the
+   * document, and records which tiles now hold it, so the append doesn't rebuild them. Call
+   * immediately before the transaction that adds `opIds`; if that transaction fails, call
+   * `invalidate(layerId)`.
+   */
+  commitLiveStroke(opIds: readonly string[]) {
+    const live = this.live;
+    if (!live) return;
+    const merged = new Set<string>();
+    const l = this.layers.find((x) => x.id === live.layerId);
+    if (l && this.res && !this.lost && !this.gl.isContextLost() && this.meta) {
+      this.drawLiveDabs(live);
+      const pinned = new Set<string>();
+      for (const [tk, slot] of live.tiles) {
+        const key = lkey(l.id, tk);
+        if (!this.ready.has(key)) {
+          // A tile that held nothing yet can start from empty; others rebuild from the document.
+          if (l.tileSources.has(tk)) continue;
+          const alloc = this.residency.allocate(key, this.frameNo, pinned);
+          if (!alloc) continue;
+          if (alloc.evicted) {
+            this.ready.delete(alloc.evicted);
+            this.mipsReady.delete(alloc.evicted);
+          }
+          this.bindTileTarget(alloc.slot.page, alloc.slot.index);
+          this.state.clearColor(0, 0, 0, 0);
+          this.gl.clear(this.gl.COLOR_BUFFER_BIT);
+          this.ready.add(key);
+        }
+        const slot2 = this.residency.get(key)!;
+        pinned.add(key);
+        this.bindTileTarget(slot2.page, slot2.index);
+        this.mergeStrokeTile(this.strokePage(slot.page), slot.index, live.brush);
+        this.mipsReady.delete(key);
+        merged.add(tk);
+      }
+    }
+    this.expect = { layerId: live.layerId, opIds: new Set(opIds), merged };
+    this.live = null;
+    this.trimStrokePages();
+    this.requestFrame();
+  }
+
+  /** Rebuilds every tile of a layer from the document. */
+  invalidate(layerId: string) {
+    this.expect = null;
+    this.invalidateLayer(layerId);
+  }
+
+  /** Drops every tile of every layer; all are rebuilt from the document (tests, recovery). */
+  rebuildAll() {
+    for (const l of this.layers) this.dropLayerTiles(l.id);
+    this.dabCache.clear();
+    this.dabCacheSize = 0;
+    this.dirtyCaches();
+    this.requestFrame();
   }
 
   stats(): RendererStats {
@@ -304,6 +534,10 @@ export class Renderer {
       unknownOps,
       invalidOps,
       missingBlobs: this.stats_.missingBlobs,
+      badStrokes: this.stats_.badStrokes,
+      strokeFormat: this.res?.strokeFormat ?? null,
+      liveStrokeTiles: this.live?.tiles.size ?? 0,
+      dabsDrawn: this.stats_.dabsDrawn,
       idle: this.isIdle(),
       glState: { calls: this.state.calls, skipped: this.state.skipped },
     };
@@ -335,25 +569,35 @@ export class Renderer {
       if (prev && !metaChanged) {
         prev.visible = v.visible;
         prev.opacity = v.opacity;
+        prev.blend = v.blend;
         next.push(prev);
         old.delete(v.id);
       } else {
         if (prev) this.dropLayerTiles(prev.id);
         old.delete(v.id);
-        next.push(this.buildLayer(v.id, v.visible, v.opacity));
+        next.push(this.buildLayer(v.id, v.visible, v.opacity, v.blend));
       }
     }
     for (const gone of old.keys()) this.dropLayerTiles(gone);
     this.layers = next;
     if (this.activeId && !next.some((l) => l.id === this.activeId)) this.activeId = null;
-    this.belowDirty = this.aboveDirty = true;
+    this.dirtyCaches();
     this.requestFrame();
   }
 
-  private buildLayer(id: string, visible: boolean, opacity: number): LayerState {
+  private buildLayer(
+    id: string,
+    visible: boolean,
+    opacity: number,
+    blend: DocBlendMode,
+  ): LayerState {
     const store = this.opts.store;
-    const plan = planLayer(store.ops(id), (h) => store.blobRef(h));
-    const tileSources = new Map<string, PatchSource[]>();
+    const plan = planLayer(
+      store.ops(id),
+      (h) => store.blobRef(h),
+      (h) => store.brush(h),
+    );
+    const tileSources = new Map<string, RenderSource[]>();
     const W = this.meta?.width ?? 0;
     const H = this.meta?.height ?? 0;
     for (const src of plan.sources) {
@@ -364,17 +608,70 @@ export class Renderer {
         list.push(src);
       }
     }
-    return { id, visible, opacity, plan, tileSources };
+    return { id, visible, opacity, blend, plan, tileSources };
   }
 
   private invalidateLayer(id: string) {
     const i = this.layers.findIndex((l) => l.id === id);
     if (i < 0) return this.syncFromStore();
     const l = this.layers[i];
-    this.dropLayerTiles(id);
-    this.layers[i] = this.buildLayer(id, l.visible, l.opacity);
-    if (id !== this.activeId) this.belowDirty = this.aboveDirty = true;
+    const next = this.buildLayer(id, l.visible, l.opacity, l.blend);
+    const ex = this.expect;
+    this.expect = null;
+    const live =
+      ex && ex.layerId === id && this.isExpectedAppend(l.plan.opIds, next.plan.opIds, ex.opIds)
+        ? ex
+        : null;
+    // Tiered invalidation (Engine §4.8): only tiles touched by sources that were added or
+    // removed are rebuilt, so undo/redo of one stroke costs its own footprint, not the layer.
+    // Every rebuilt tile replays all of its current sources, so order changes are safe too.
+    const dirty = this.changedSources(l.plan.sources, next.plan.sources);
+    if (dirty === null) {
+      this.dropLayerTiles(id);
+    } else {
+      for (const src of dirty) {
+        for (const [tx, ty] of eachTile(tilesInRect(src, this.meta!.width, this.meta!.height))) {
+          const tk = tileKey(tx, ty);
+          // A stroke merged live into this tile is already there (live ≡ replay).
+          if (live && src.kind === "stroke" && live.opIds.has(src.opId) && live.merged.has(tk))
+            continue;
+          const key = lkey(id, tk);
+          if (this.residency.get(key)) this.residency.release(key);
+          this.ready.delete(key);
+          this.mipsReady.delete(key);
+        }
+      }
+    }
+    this.layers[i] = next;
+    if (id !== this.activeId) this.dirtyCaches();
     this.requestFrame();
+  }
+
+  /**
+   * Sources present in only one of the two plans (by identity: op ids + content of the
+   * first op), or null when too much changed for a partial rebuild to be worthwhile.
+   */
+  private changedSources(before: RenderSource[], after: RenderSource[]): RenderSource[] | null {
+    const id = (s: RenderSource) =>
+      s.kind === "stroke"
+        ? `s:${s.opIds.join(",")}`
+        : s.kind === "polygon"
+          ? `g:${s.opId}`
+          : `p:${s.opId}:${s.hash}`;
+    const a = new Map(before.map((s) => [id(s), s]));
+    const b = new Map(after.map((s) => [id(s), s]));
+    const out: RenderSource[] = [];
+    for (const [k, s] of a) if (!b.has(k)) out.push(s);
+    for (const [k, s] of b) if (!a.has(k)) out.push(s);
+    // Bulk changes (load, clear, migrations): a full rebuild is simpler and no slower.
+    return out.length > 256 ? null : out;
+  }
+
+  private isExpectedAppend(before: string[], after: string[], added: Set<string>) {
+    if (after.length !== before.length + added.size) return false;
+    for (let i = 0; i < before.length; i++) if (before[i] !== after[i]) return false;
+    for (let i = before.length; i < after.length; i++) if (!added.has(after[i])) return false;
+    return true;
   }
 
   private dropLayerTiles(id: string) {
@@ -389,7 +686,7 @@ export class Renderer {
 
   private onPatchLoaded() {
     // Tiles waiting on a patch were never marked ready, so the next frame builds them.
-    this.belowDirty = this.aboveDirty = true;
+    this.dirtyCaches();
     this.requestFrame();
   }
 
@@ -413,7 +710,7 @@ export class Renderer {
         "uLod",
         "uOpacity",
       ]),
-      blit: program(S.fullscreenVert, S.blitFrag, ["uSrc"]),
+      blit: program(S.fullscreenVert, S.blitFrag, ["uSrc", "uOpacity"]),
       bg: program(S.backgroundVert, S.backgroundFrag, [
         "uView",
         "uCanvas",
@@ -426,6 +723,8 @@ export class Renderer {
       ]),
       patch: program(S.patchVert, S.patchFrag, ["uDst", "uTile", "uPatch"]),
       down: program(S.fullscreenVert, S.downsampleFrag, ["uSrc", "uLevel", "uSlice"]),
+      dab: program(S.dabVert, S.dabFrag, ["uOrigin", "uTile", "uColor", "uDither"]),
+      merge: program(S.fullscreenVert, S.mergeFrag, ["uStroke", "uSlice", "uOpacity"]),
     };
     const emptyVao = gl.createVertexArray()!;
     const tileVao = gl.createVertexArray()!;
@@ -436,7 +735,38 @@ export class Renderer {
     gl.enableVertexAttribArray(0);
     gl.vertexAttribPointer(0, 4, gl.FLOAT, false, 16, 0);
     gl.vertexAttribDivisor(0, 1);
+    const dabVao = gl.createVertexArray()!;
+    const dabBuf = gl.createBuffer()!;
+    gl.bindVertexArray(dabVao);
+    gl.bindBuffer(gl.ARRAY_BUFFER, dabBuf);
+    gl.bufferData(gl.ARRAY_BUFFER, MAX_DABS * DAB_STRIDE * 4, gl.DYNAMIC_DRAW);
+    for (const loc of [0, 1]) {
+      gl.enableVertexAttribArray(loc);
+      gl.vertexAttribPointer(loc, 4, gl.FLOAT, false, DAB_STRIDE * 4, loc * 16);
+      gl.vertexAttribDivisor(loc, 1);
+    }
     gl.bindVertexArray(null);
+
+    // Stroke buffer format (Engine §4.5): half float when renderable, else RGBA8 + dither.
+    const strokeFbo = gl.createFramebuffer()!;
+    let strokeFormat: "rgba16f" | "rgba8" = "rgba8";
+    let replayStroke: WebGLTexture | null = null;
+    if (
+      !this.opts.forceRgba8StrokeBuffer &&
+      (gl.getExtension("EXT_color_buffer_float") || gl.getExtension("EXT_color_buffer_half_float"))
+    ) {
+      replayStroke = this.makeStrokeArray(gl.RGBA16F, 1);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, strokeFbo);
+      gl.framebufferTextureLayer(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, replayStroke, 0, 0);
+      if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE)
+        strokeFormat = "rgba16f";
+      else {
+        gl.deleteTexture(replayStroke);
+        replayStroke = null;
+      }
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    }
+    replayStroke ??= this.makeStrokeArray(gl.RGBA8, 1);
 
     const tex2d = (w: number, h: number) => {
       const t = gl.createTexture()!;
@@ -476,10 +806,49 @@ export class Renderer {
       scratchFbo,
       samplerLinear: sampler(gl.LINEAR_MIPMAP_LINEAR, gl.LINEAR),
       samplerNearest: sampler(gl.NEAREST, gl.NEAREST),
+      dabVao,
+      dabBuf,
+      strokeFormat,
+      replayStroke,
+      strokePages: [],
+      strokeFbo,
       below: null,
       above: null,
+      active: null,
       cacheSize: [0, 0],
     };
+    this.state.reset();
+  }
+
+  private makeStrokeArray(format: number, slices: number) {
+    const gl = this.gl;
+    const t = gl.createTexture()!;
+    gl.bindTexture(gl.TEXTURE_2D_ARRAY, t);
+    gl.texStorage3D(gl.TEXTURE_2D_ARRAY, 1, format, TILE_SIZE, TILE_SIZE, slices);
+    gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+    gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+    gl.bindTexture(gl.TEXTURE_2D_ARRAY, null);
+    return t;
+  }
+
+  private strokePage(i: number): WebGLTexture {
+    const r = this.res!;
+    while (r.strokePages.length <= i) {
+      const fmt = r.strokeFormat === "rgba16f" ? this.gl.RGBA16F : this.gl.RGBA8;
+      r.strokePages.push(this.makeStrokeArray(fmt, TILES_PER_PAGE));
+      this.state.reset(); // makeStrokeArray binds directly
+    }
+    return r.strokePages[i];
+  }
+
+  /** Keeps one stroke-buffer page between strokes; frees the rest (a page is 16–32 MiB). */
+  private trimStrokePages() {
+    const r = this.res;
+    if (!r || this.live || this.gl.isContextLost()) return;
+    for (const t of r.strokePages.splice(1)) {
+      this.state.forgetTexture(t);
+      this.gl.deleteTexture(t);
+    }
   }
 
   /** Deletes GPU objects (no-op on a lost context, where they're already gone). */
@@ -488,9 +857,19 @@ export class Renderer {
     this.res = null;
     if (!r || this.gl.isContextLost()) return;
     const gl = this.gl;
-    for (const t of [...r.pages, r.staging, r.scratch, r.below?.tex, r.above?.tex])
+    for (const t of [
+      ...r.pages,
+      ...r.strokePages,
+      r.replayStroke,
+      r.staging,
+      r.scratch,
+      r.below?.tex,
+      r.above?.tex,
+    ])
       if (t) gl.deleteTexture(t);
-    for (const f of [r.tileFbo, r.scratchFbo, r.below?.fbo, r.above?.fbo])
+    gl.deleteVertexArray(r.dabVao);
+    gl.deleteBuffer(r.dabBuf);
+    for (const f of [r.tileFbo, r.scratchFbo, r.strokeFbo, r.below?.fbo, r.above?.fbo])
       if (f) gl.deleteFramebuffer(f);
     for (const p of Object.values(r.prog)) gl.deleteProgram(p.p);
     gl.deleteVertexArray(r.emptyVao);
@@ -544,8 +923,9 @@ export class Renderer {
     };
     r.below = make();
     r.above = make();
+    r.active = make();
     r.cacheSize = [w, h];
-    this.belowDirty = this.aboveDirty = true;
+    this.dirtyCaches();
   }
 
   /* --------------------------------------------------------- context loss */
@@ -557,6 +937,11 @@ export class Renderer {
     this.residency.clear();
     this.ready.clear();
     this.mipsReady.clear();
+    if (this.live) {
+      this.live.tiles.clear();
+      this.live.drawn = 0; // the live stroke's dabs are redrawn from the CPU list on restore
+    }
+    this.expect = null;
     this.setStatus("restoring");
   };
 
@@ -565,7 +950,7 @@ export class Renderer {
     this.lost = false;
     this.stats_.contextRestores++;
     this.initGpu();
-    this.belowDirty = this.aboveDirty = true;
+    this.dirtyCaches();
     this.requestFrame(); // status returns to "ready" once a complete frame is drawn
   };
 
@@ -583,6 +968,7 @@ export class Renderer {
       !this.needsMore &&
       !this.belowDirty &&
       !this.aboveDirty &&
+      (!this.live || this.live.drawn >= this.live.dabs.n) &&
       this.patches.loading === 0 &&
       this.scheduled === null
     );
@@ -620,18 +1006,31 @@ export class Renderer {
 
     let complete = true;
     if (this.belowDirty) {
-      const ok = this.composite(r.below!.fbo, below, true, range, deadline);
+      const ok = this.composite(r.below!.fbo, below, true, range, deadline, "belowBuild");
       this.belowDirty = !ok.complete;
       this.needsMore ||= ok.retry;
       this.stats_.cacheRebuilds++;
     }
-    if (this.aboveDirty) {
-      const ok = this.composite(r.above!.fbo, above, false, range, deadline);
+    // The above cache is a transparent buffer, so it can only hold "normal" layers; a
+    // multiply/screen/add layer above the active one must blend with what's under it, so
+    // those layers are then drawn straight onto the frame (correct, just not cached).
+    const aboveDirect = above.some((l) => l.visible && l.opacity > 0 && l.blend !== "normal");
+    if (aboveDirect) {
+      // Not used this frame; rebuilt from scratch when it's needed again.
+      this.aboveDirty = false;
+      this.aboveBuild = null;
+      this.aboveStale = true;
+    } else if (this.aboveDirty || this.aboveStale) {
+      if (this.aboveStale) this.aboveBuild = null;
+      this.aboveStale = false;
+      const ok = this.composite(r.above!.fbo, above, false, range, deadline, "aboveBuild");
       this.aboveDirty = !ok.complete;
       this.needsMore ||= ok.retry;
       this.stats_.cacheRebuilds++;
     }
     complete &&= !this.belowDirty && !this.aboveDirty;
+    const live = this.live && active && this.live.layerId === active.id ? this.live : null;
+    if (live) this.drawLiveDabs(live);
 
     // Present: BELOW (copy) → active layer tiles → ABOVE.
     const { deviceW: W, deviceH: H } = this.size;
@@ -640,14 +1039,41 @@ export class Renderer {
     this.state.setBlend("off");
     this.blit(r.below!.tex);
     if (active && active.visible && active.opacity > 0) {
-      const ok = this.drawLayer(active, range, deadline, null);
-      complete &&= ok.complete;
-      this.needsMore ||= ok.retry;
+      if (live) {
+        // Isolate the active layer (opacity 1, normal), apply the live stroke to it (paint
+        // "over" or eraser "erase"), then composite it at the layer's opacity and blend.
+        // This makes the preview match the committed result exactly.
+        this.state.bindFramebuffer(r.active!.fbo);
+        this.state.viewport(0, 0, W, H);
+        this.state.clearColor(0, 0, 0, 0);
+        this.gl.clear(this.gl.COLOR_BUFFER_BIT);
+        const ok = this.drawLayer(active, range, deadline, r.active!.fbo, true);
+        complete &&= ok.complete;
+        this.needsMore ||= ok.retry;
+        this.drawLivePreview(live, r.active!.fbo);
+        this.state.bindFramebuffer(null);
+        this.state.viewport(0, 0, W, H);
+        this.state.setBlend(layerBlend(active.blend));
+        this.blit(r.active!.tex, active.opacity);
+      } else {
+        const ok = this.drawLayer(active, range, deadline, null);
+        complete &&= ok.complete;
+        this.needsMore ||= ok.retry;
+      }
       this.state.bindFramebuffer(null);
       this.state.viewport(0, 0, W, H);
     }
-    this.state.setBlend("over");
-    this.blit(r.above!.tex);
+    if (aboveDirect) {
+      for (const l of above) {
+        if (!l.visible || l.opacity <= 0) continue;
+        const ok = this.drawLayer(l, range, deadline, null);
+        complete &&= ok.complete;
+        this.needsMore ||= ok.retry;
+      }
+    } else {
+      this.state.setBlend("over");
+      this.blit(r.above!.tex);
+    }
 
     this.stats_.lastFrameMs = performance.now() - t0;
     if (complete && this._status === "restoring") this.setStatus("ready");
@@ -656,10 +1082,11 @@ export class Renderer {
     if (this.isIdle()) for (const w of this.waiters.splice(0)) w();
   }
 
-  private blit(tex: WebGLTexture) {
+  private blit(tex: WebGLTexture, opacity = 1) {
     const r = this.res!;
     const gl = this.gl;
     this.state.useProgram(r.prog.blit.p);
+    gl.uniform1f(r.prog.blit.u.uOpacity, opacity);
     this.state.bindVertexArray(r.emptyVao);
     this.state.bindTexture(0, gl.TEXTURE_2D, tex);
     this.state.bindSampler(0, null);
@@ -668,48 +1095,61 @@ export class Renderer {
     this.stats_.drawCalls++;
   }
 
-  /** Rebuilds a viewport cache. `complete` is false when tiles are still missing. */
+  /**
+   * Builds a viewport cache, resuming the rebuild in `build` if one is in progress.
+   * `complete` is false while tiles are still missing; layers are finished in order, so a
+   * layer is never drawn over an area where the layer below it is still missing.
+   */
   private composite(
     fbo: WebGLFramebuffer,
     layers: LayerState[],
     background: boolean,
     range: TileRange | null,
     deadline: number,
+    build: "belowBuild" | "aboveBuild",
   ) {
     const gl = this.gl;
     const r = this.res!;
     const { deviceW: W, deviceH: H } = this.size;
+    let b = this[build];
     this.state.bindFramebuffer(fbo);
     this.state.viewport(0, 0, W, H);
-    if (background) this.state.clearColor(...this.pasteboard);
-    else this.state.clearColor(0, 0, 0, 0);
-    gl.clear(gl.COLOR_BUFFER_BIT);
-    if (background && this.meta) {
-      const bg = this.meta.background;
-      const p = r.prog.bg;
-      this.state.setBlend("off");
-      this.state.useProgram(p.p);
-      this.state.bindVertexArray(r.emptyVao);
-      gl.uniformMatrix3fv(p.u.uView, false, this.viewMatrix());
-      gl.uniform2f(p.u.uCanvas, this.meta.width, this.meta.height);
-      gl.uniform1i(p.u.uChecker, bg.transparent ? 1 : 0);
-      gl.uniform3f(p.u.uColor, ...rgb(bg.color));
-      gl.uniform3f(p.u.uLight, ...rgb(CHECKER.light));
-      gl.uniform3f(p.u.uDark, ...rgb(CHECKER.dark));
-      gl.uniform1f(p.u.uCell, checkerCell(this.size.dpr));
-      gl.uniform1f(p.u.uViewH, H);
-      gl.drawArrays(gl.TRIANGLES, 0, 6);
-      this.stats_.drawCalls++;
+    if (!b) {
+      b = this[build] = { layer: 0, drawn: new Set() };
+      if (background) this.state.clearColor(...this.pasteboard);
+      else this.state.clearColor(0, 0, 0, 0);
+      gl.clear(gl.COLOR_BUFFER_BIT);
+      if (background && this.meta) {
+        const bg = this.meta.background;
+        const p = r.prog.bg;
+        this.state.setBlend("off");
+        this.state.useProgram(p.p);
+        this.state.bindVertexArray(r.emptyVao);
+        gl.uniformMatrix3fv(p.u.uView, false, this.viewMatrix());
+        gl.uniform2f(p.u.uCanvas, this.meta.width, this.meta.height);
+        gl.uniform1i(p.u.uChecker, bg.transparent ? 1 : 0);
+        gl.uniform3f(p.u.uColor, ...rgb(bg.color));
+        gl.uniform3f(p.u.uLight, ...rgb(CHECKER.light));
+        gl.uniform3f(p.u.uDark, ...rgb(CHECKER.dark));
+        gl.uniform1f(p.u.uCell, checkerCell(this.size.dpr));
+        gl.uniform1f(p.u.uViewH, H);
+        gl.drawArrays(gl.TRIANGLES, 0, 6);
+        this.stats_.drawCalls++;
+      }
     }
-    let complete = true;
     let retry = false;
-    for (const l of layers) {
-      if (!l.visible || l.opacity <= 0) continue;
-      const ok = this.drawLayer(l, range, deadline, fbo);
-      complete &&= ok.complete;
-      retry ||= ok.retry;
+    while (b.layer < layers.length) {
+      const l = layers[b.layer];
+      if (l.visible && l.opacity > 0) {
+        const ok = this.drawLayer(l, range, deadline, fbo, false, b.drawn);
+        retry ||= ok.retry;
+        if (!ok.complete) return { complete: false, retry: true };
+      }
+      b.layer++;
+      b.drawn = new Set();
     }
-    return { complete, retry };
+    this[build] = null;
+    return { complete: true, retry };
   }
 
   /**
@@ -722,6 +1162,9 @@ export class Renderer {
     range: TileRange | null,
     deadline: number,
     target: WebGLFramebuffer | null,
+    isolated = false,
+    /** Tiles already drawn into `target` (cache rebuilds in progress): skipped, then added. */
+    done?: Set<string>,
   ) {
     let complete = true;
     let retry = false;
@@ -731,12 +1174,14 @@ export class Renderer {
     const pinned = new Set<string>();
     let batch: { key: string; tx: number; ty: number }[] = [];
     const flush = () => {
-      this.drawTiles(l, batch, target, lod, effScale);
+      this.drawTiles(l, batch, target, lod, effScale, isolated);
+      if (done) for (const t of batch) done.add(tileKey(t.tx, t.ty));
       batch = [];
       pinned.clear();
     };
     for (const [tx, ty] of eachTile(range)) {
       const tk = tileKey(tx, ty);
+      if (done?.has(tk)) continue;
       const srcs = l.tileSources.get(tk);
       if (!srcs) continue; // empty tile: nothing to draw, nothing allocated
       const key = lkey(l.id, tk);
@@ -775,6 +1220,7 @@ export class Renderer {
     target: WebGLFramebuffer | null,
     lod: number,
     effScale: number,
+    isolated = false,
   ) {
     if (!tiles.length) return;
     const gl = this.gl;
@@ -797,7 +1243,7 @@ export class Renderer {
     const { deviceW: W, deviceH: H } = this.size;
     this.state.bindFramebuffer(target);
     this.state.viewport(0, 0, W, H);
-    this.state.setBlend("over");
+    this.state.setBlend(isolated ? "over" : layerBlend(l.blend));
     const p = r.prog.tile;
     this.state.useProgram(p.p);
     this.state.bindVertexArray(r.tileVao);
@@ -806,7 +1252,7 @@ export class Renderer {
     gl.uniform1f(p.u.uTile, TILE_SIZE);
     gl.uniform1i(p.u.uAtlas, 0);
     gl.uniform1f(p.u.uLod, lod);
-    gl.uniform1f(p.u.uOpacity, l.opacity);
+    gl.uniform1f(p.u.uOpacity, isolated ? 1 : l.opacity);
     const nearest = isPixelAligned(this.cam, this.size.dpr) || effScale >= 4;
     this.state.bindSampler(0, nearest ? r.samplerNearest : r.samplerLinear);
     gl.bindBuffer(gl.ARRAY_BUFFER, r.instanceBuf);
@@ -830,11 +1276,15 @@ export class Renderer {
     key: string,
     tx: number,
     ty: number,
-    srcs: PatchSource[],
+    srcs: RenderSource[],
     pinned: Set<string>,
   ): "ok" | "waiting" | "nospace" {
     const images: (DecodedImage | null)[] = [];
     for (const s of srcs) {
+      if (s.kind !== "patch") {
+        images.push(null);
+        continue;
+      }
       const st = this.patches.get(s.hash);
       if (st.state === "loading") return "waiting";
       images.push(st.state === "ready" ? st.image : null);
@@ -847,24 +1297,55 @@ export class Renderer {
     }
     const gl = this.gl;
     const r = this.res!;
-    const tex = this.page(alloc.slot.page);
-    this.state.bindFramebuffer(r.tileFbo);
-    gl.framebufferTextureLayer(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, tex, 0, alloc.slot.index);
-    this.state.viewport(0, 0, TILE_SIZE, TILE_SIZE);
+    this.bindTileTarget(alloc.slot.page, alloc.slot.index);
     this.state.clearColor(0, 0, 0, 0);
     gl.clear(gl.COLOR_BUFFER_BIT);
-    this.state.setBlend("over");
     const p = r.prog.patch;
-    this.state.useProgram(p.p);
-    this.state.bindVertexArray(r.emptyVao);
-    this.state.bindSampler(1, null);
-    this.state.bindTexture(1, gl.TEXTURE_2D, r.staging);
-    gl.uniform1i(p.u.uPatch, 1);
-    gl.uniform1f(p.u.uTile, TILE_SIZE);
     const ox = tx * TILE_SIZE;
     const oy = ty * TILE_SIZE;
     let missing = 0;
     srcs.forEach((s, i) => {
+      if (s.kind === "stroke") {
+        this.replayStroke(s, tx, ty);
+        this.bindTileTarget(alloc.slot.page, alloc.slot.index);
+        this.mergeStrokeTile(r.replayStroke, 0, s.brush);
+        return;
+      }
+      if (s.kind === "polygon") {
+        // Rasterized on the CPU for this tile's part of the shape (deterministic, ≡ reference).
+        const x0 = Math.max(s.x, ox);
+        const y0 = Math.max(s.y, oy);
+        const x1 = Math.min(s.x + s.w, ox + TILE_SIZE);
+        const y1 = Math.min(s.y + s.h, oy + TILE_SIZE);
+        const img = polygonPatch(s, x0, y0, x1 - x0, y1 - y0);
+        if (!img) return;
+        this.state.bindFramebuffer(r.tileFbo);
+        this.state.viewport(0, 0, TILE_SIZE, TILE_SIZE);
+        this.state.setBlend("over");
+        this.state.useProgram(p.p);
+        this.state.bindVertexArray(r.emptyVao);
+        this.state.bindSampler(1, null);
+        this.state.bindTexture(1, gl.TEXTURE_2D, r.staging);
+        gl.uniform1i(p.u.uPatch, 1);
+        gl.uniform1f(p.u.uTile, TILE_SIZE);
+        gl.pixelStorei(gl.UNPACK_ROW_LENGTH, 0);
+        gl.pixelStorei(gl.UNPACK_SKIP_PIXELS, 0);
+        gl.pixelStorei(gl.UNPACK_SKIP_ROWS, 0);
+        gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, img.w, img.h, gl.RGBA, gl.UNSIGNED_BYTE, img.rgba);
+        gl.uniform4f(p.u.uDst, x0 - ox, y0 - oy, img.w, img.h);
+        gl.drawArrays(gl.TRIANGLES, 0, 6);
+        this.stats_.drawCalls++;
+        return;
+      }
+      this.state.bindFramebuffer(r.tileFbo);
+      this.state.viewport(0, 0, TILE_SIZE, TILE_SIZE);
+      this.state.setBlend("over");
+      this.state.useProgram(p.p);
+      this.state.bindVertexArray(r.emptyVao);
+      this.state.bindSampler(1, null);
+      this.state.bindTexture(1, gl.TEXTURE_2D, r.staging);
+      gl.uniform1i(p.u.uPatch, 1);
+      gl.uniform1f(p.u.uTile, TILE_SIZE);
       const img = images[i];
       if (!img) {
         missing++;
@@ -901,6 +1382,199 @@ export class Renderer {
     this.mipsReady.delete(key);
     this.stats_.tilesRasterized++;
     return "ok";
+  }
+
+  /** Targets one atlas slice (a layer tile) with a 256² viewport. */
+  private bindTileTarget(page: number, slice: number) {
+    const gl = this.gl;
+    this.state.bindFramebuffer(this.res!.tileFbo);
+    gl.framebufferTextureLayer(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, this.page(page), 0, slice);
+    this.state.viewport(0, 0, TILE_SIZE, TILE_SIZE);
+  }
+
+  /** Targets one stroke-buffer slice with a 256² viewport. */
+  private bindStrokeTarget(tex: WebGLTexture, slice: number) {
+    const gl = this.gl;
+    this.state.bindFramebuffer(this.res!.strokeFbo);
+    gl.framebufferTextureLayer(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, tex, 0, slice);
+    this.state.viewport(0, 0, TILE_SIZE, TILE_SIZE);
+  }
+
+  /**
+   * Merges a stroke tile into the bound layer tile at the brush opacity (Engine §4.6):
+   * "over" for paint, "erase" (removes coverage) for eraser brushes.
+   */
+  private mergeStrokeTile(strokeTex: WebGLTexture, slice: number, brush: BrushParams) {
+    const gl = this.gl;
+    const p = this.res!.prog.merge;
+    const opacity = brush.opacity;
+    this.state.setBlend(brush.eraser ? "erase" : "over");
+    this.state.useProgram(p.p);
+    this.state.bindVertexArray(this.res!.emptyVao);
+    this.state.bindSampler(2, null);
+    this.state.bindTexture(2, gl.TEXTURE_2D_ARRAY, strokeTex);
+    gl.uniform1i(p.u.uStroke, 2);
+    gl.uniform1f(p.u.uSlice, slice);
+    gl.uniform1f(p.u.uOpacity, opacity);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+    this.stats_.drawCalls++;
+  }
+
+  /**
+   * Draws dabs `[from, to)` of `dabs` that touch tile (tx, ty) into the bound stroke target,
+   * in order, in batches of ≤ MAX_DABS. Live and replay both draw through here.
+   */
+  private drawDabs(
+    dabs: DabList,
+    from: number,
+    to: number,
+    tx: number,
+    ty: number,
+    brush: BrushParams,
+    color: number,
+  ) {
+    const gl = this.gl;
+    const r = this.res!;
+    const p = r.prog.dab;
+    this.state.setBlend(brush.accumulate === "max" ? "max" : "over");
+    this.state.useProgram(p.p);
+    this.state.bindVertexArray(r.dabVao);
+    gl.uniform2f(p.u.uOrigin, tx * TILE_SIZE, ty * TILE_SIZE);
+    gl.uniform1f(p.u.uTile, TILE_SIZE);
+    gl.uniform3f(p.u.uColor, ...rgb(color));
+    gl.uniform1i(p.u.uDither, r.strokeFormat === "rgba8" ? 1 : 0);
+    gl.bindBuffer(gl.ARRAY_BUFFER, r.dabBuf);
+    const out = this.dabScratch;
+    let k = 0;
+    const flush = () => {
+      if (!k) return;
+      gl.bufferData(gl.ARRAY_BUFFER, MAX_DABS * DAB_STRIDE * 4, gl.DYNAMIC_DRAW); // orphan
+      gl.bufferSubData(gl.ARRAY_BUFFER, 0, out, 0, k * DAB_STRIDE);
+      gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, k);
+      this.stats_.drawCalls++;
+      this.stats_.dabsDrawn += k;
+      k = 0;
+    };
+    const d = dabs.data;
+    for (let i = from; i < to; i++) {
+      if (!dabTouchesTile(d, i, tx, ty, TILE_SIZE)) continue;
+      out.set(d.subarray(i * DAB_STRIDE, (i + 1) * DAB_STRIDE), k * DAB_STRIDE);
+      if (++k === MAX_DABS) flush();
+    }
+    flush();
+  }
+
+  /** Decoded dabs of a stroke source (cached; null when its samples don't decode). */
+  private dabsOf(src: StrokeSource): DabList | null {
+    const hit = this.dabCache.get(src.opId);
+    if (hit !== undefined) {
+      this.dabCache.delete(src.opId); // LRU: re-insert as newest
+      this.dabCache.set(src.opId, hit);
+      return hit;
+    }
+    let dabs: DabList | null = null;
+    try {
+      const samples = concatSamples(src.samples.map((b) => decodeSamples(b)));
+      dabs = generateDabs(src.brush, src.seed, samples);
+    } catch {
+      this.stats_.badStrokes++;
+    }
+    this.dabCache.set(src.opId, dabs);
+    this.dabCacheSize += dabs?.n ?? 0;
+    for (const [k, v] of this.dabCache) {
+      if (this.dabCacheSize <= DAB_CACHE_LIMIT || k === src.opId) break;
+      this.dabCache.delete(k);
+      this.dabCacheSize -= v?.n ?? 0;
+    }
+    return dabs;
+  }
+
+  /** Replays one stroke's dabs for tile (tx, ty) into the cleared replay stroke tile. */
+  private replayStroke(src: StrokeSource, tx: number, ty: number) {
+    const r = this.res!;
+    this.bindStrokeTarget(r.replayStroke, 0);
+    this.state.clearColor(0, 0, 0, 0);
+    this.gl.clear(this.gl.COLOR_BUFFER_BIT);
+    const dabs = this.dabsOf(src);
+    if (dabs) this.drawDabs(dabs, 0, dabs.n, tx, ty, src.brush, src.color);
+  }
+
+  /** Draws the live stroke's new dabs into its stroke tiles, allocating tiles as needed. */
+  private drawLiveDabs(live: LiveStroke) {
+    const to = live.dabs.n;
+    const from = live.drawn;
+    if (to <= from || !this.meta) return;
+    const W = Math.ceil(this.meta.width / TILE_SIZE);
+    const H = Math.ceil(this.meta.height / TILE_SIZE);
+    // Tiles touched by the new dabs (same test as replay: dabTouchesTile).
+    const touched = new Set<string>();
+    const d = live.dabs.data;
+    for (let i = from; i < to; i++) {
+      const o = i * DAB_STRIDE;
+      const ext = d[o + 2] + DAB_MARGIN;
+      const tx0 = Math.max(0, Math.floor((d[o] - ext) / TILE_SIZE));
+      const tx1 = Math.min(W - 1, Math.floor((d[o] + ext) / TILE_SIZE));
+      const ty0 = Math.max(0, Math.floor((d[o + 1] - ext) / TILE_SIZE));
+      const ty1 = Math.min(H - 1, Math.floor((d[o + 1] + ext) / TILE_SIZE));
+      for (let ty = ty0; ty <= ty1; ty++)
+        for (let tx = tx0; tx <= tx1; tx++)
+          if (dabTouchesTile(d, i, tx, ty, TILE_SIZE)) touched.add(tileKey(tx, ty));
+    }
+    for (const tk of touched) {
+      let slot = live.tiles.get(tk);
+      const fresh = !slot;
+      if (!slot) {
+        const n = live.tiles.size;
+        slot = { page: Math.floor(n / TILES_PER_PAGE), index: n % TILES_PER_PAGE };
+        live.tiles.set(tk, slot);
+      }
+      const tex = this.strokePage(slot.page);
+      this.bindStrokeTarget(tex, slot.index);
+      if (fresh) {
+        this.state.clearColor(0, 0, 0, 0);
+        this.gl.clear(this.gl.COLOR_BUFFER_BIT);
+      }
+      const [tx, ty] = tk.split(":").map(Number);
+      this.drawDabs(live.dabs, from, to, tx, ty, live.brush, live.color);
+    }
+    live.drawn = to;
+  }
+
+  /** Applies the live stroke to the isolated active layer: paint "over", eraser "erase". */
+  private drawLivePreview(live: LiveStroke, target: WebGLFramebuffer) {
+    if (!live.tiles.size) return;
+    const gl = this.gl;
+    const r = this.res!;
+    const { deviceW: W, deviceH: H } = this.size;
+    this.state.bindFramebuffer(target);
+    this.state.viewport(0, 0, W, H);
+    this.state.setBlend(live.brush.eraser ? "erase" : "over");
+    const p = r.prog.tile;
+    this.state.useProgram(p.p);
+    this.state.bindVertexArray(r.tileVao);
+    gl.uniformMatrix3fv(p.u.uView, false, this.viewMatrix());
+    gl.uniform2f(p.u.uCanvas, this.meta!.width, this.meta!.height);
+    gl.uniform1f(p.u.uTile, TILE_SIZE);
+    gl.uniform1i(p.u.uAtlas, 0);
+    gl.uniform1f(p.u.uLod, 0);
+    gl.uniform1f(p.u.uOpacity, live.brush.opacity);
+    this.state.bindSampler(0, r.samplerNearest); // stroke pages have no mips
+    gl.bindBuffer(gl.ARRAY_BUFFER, r.instanceBuf);
+    const byPage = new Map<number, number[]>();
+    for (const [tk, slot] of live.tiles) {
+      const [tx, ty] = tk.split(":").map(Number);
+      let list = byPage.get(slot.page);
+      if (!list) byPage.set(slot.page, (list = []));
+      list.push(tx, ty, slot.index, 0);
+    }
+    for (const [page, inst] of byPage) {
+      gl.bufferData(gl.ARRAY_BUFFER, MAX_INSTANCES * 16, gl.DYNAMIC_DRAW);
+      gl.bufferSubData(gl.ARRAY_BUFFER, 0, new Float32Array(inst));
+      this.state.bindTexture(0, gl.TEXTURE_2D_ARRAY, this.strokePage(page));
+      gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, inst.length / 4);
+      this.stats_.drawCalls++;
+    }
+    this.state.bindSampler(0, null);
   }
 
   /** Builds levels 1–8 of one atlas slice by 2×2 box averages (via a scratch target + copy). */

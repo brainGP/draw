@@ -1,0 +1,1029 @@
+import type * as Engine from "@drawtogether/engine";
+import type { ProjectDTO } from "@/lib/projects/schemas";
+
+/**
+ * Studio: the drawing workspace's controller (client only). It owns the engine objects
+ * (document store, local persistence, renderer, brush tool, input router) and exposes a small
+ * immutable state snapshot for React (useSyncExternalStore). React never sits in the pointer
+ * path: input goes straight from the canvas to the engine.
+ *
+ * Honest by construction:
+ *  - saving is local only (LocalPersistence); the UI shows its real status;
+ *  - pen pressure is the device's or nothing (the engine never simulates it);
+ *  - features the engine doesn't implement have no controls here.
+ */
+
+export type ToolId = "brush" | "eraser" | "lasso" | "eyedropper" | "hand";
+export type StudioStatus = "loading" | "ready" | "unsupported" | "error";
+
+export type StudioState = {
+  status: StudioStatus;
+  error: string | null;
+  save: Engine.LocalSaveStatus;
+  /** "restored": artwork found on this device; "empty": first open here. */
+  loadResult: Engine.LoadResult | null;
+  tool: ToolId;
+  brushId: Engine.BrushPresetId;
+  eraserId: Engine.BrushPresetId;
+  /** Size (px) and opacity (0–1) of the current brush or eraser preset. */
+  size: number;
+  opacity: number;
+  color: number;
+  /** The second colour; X swaps it with the primary. */
+  secondaryColor: number;
+  recentColors: number[];
+  /** Top layer first (UI order). */
+  layers: Engine.LayerView[];
+  activeLayerId: string | null;
+  canUndo: boolean;
+  canRedo: boolean;
+  /** Camera scale (canvas px → CSS px). */
+  zoom: number;
+  pressure: "unknown" | "real" | "binary" | "none";
+  penNotice: boolean;
+  readOnly: boolean;
+  /** Why drawing is blocked right now (locked/hidden layer, read-only), or null. */
+  blocked: string | null;
+  spacePan: boolean;
+};
+
+const MAX_RECENT = 10;
+export const MAX_LAYERS = 64;
+/** Neutral pasteboard around the artboard (premultiplied #e9e9f1): calm, never saturated. */
+const PASTEBOARD: [number, number, number, number] = [0.914, 0.914, 0.945, 1];
+
+type Listener = () => void;
+type Opts = {
+  project: ProjectDTO;
+  userId: string;
+  onThumbnail?: (blob: Blob) => Promise<void>;
+};
+
+export type PerfSample = { stats: Engine.RendererStats; fps: number; gpu: string };
+
+export class Studio {
+  private state: StudioState;
+  private readonly listeners = new Set<Listener>();
+  private engine: typeof Engine | null = null;
+  private store: Engine.YDocStore | null = null;
+  private persistence: Engine.LocalPersistence | null = null;
+  private renderer: Engine.Renderer | null = null;
+  private tool: Engine.BrushTool | null = null;
+  private router: Engine.InputRouter | null = null;
+  private canvas: HTMLCanvasElement | null = null;
+  private readonly cleanups: (() => void)[] = [];
+  /** Bumped by every start() and dispose(); stale async work from an earlier run stops. */
+  private gen = 0;
+  private sizes = new Map<Engine.BrushPresetId, number>();
+  private opacities = new Map<Engine.BrushPresetId, number>();
+  private brushSeq = 0;
+  private fitted = false;
+  private penSeen = false;
+  private touches = new Map<number, { x: number; y: number }>();
+  private gesture: {
+    kind: "pan" | "pinch";
+    startCam: Engine.Camera;
+    startDist: number;
+    startMid: { x: number; y: number };
+    startPt: { x: number; y: number };
+  } | null = null;
+  private panPointer: number | null = null;
+  private thumbTimer: ReturnType<typeof setTimeout> | null = null;
+  private thumbDirty = false;
+  private perfEnabled = false;
+  private perfSample: PerfSample | null = null;
+  private readonly perfListeners = new Set<Listener>();
+  private perfWindow = { t: 0, frames: 0, fps: 0 };
+
+  constructor(private readonly opts: Opts) {
+    const viewer = opts.project.role === "viewer";
+    this.state = {
+      status: "loading",
+      error: null,
+      save: "loading",
+      loadResult: null,
+      tool: viewer ? "hand" : "brush",
+      brushId: "ink",
+      eraserId: "eraser",
+      size: 8,
+      opacity: 1,
+      color: 0x101014,
+      secondaryColor: 0xffffff,
+      recentColors: [],
+      layers: [],
+      activeLayerId: null,
+      canUndo: false,
+      canRedo: false,
+      zoom: 1,
+      pressure: "unknown",
+      penNotice: false,
+      readOnly: viewer,
+      blocked: viewer ? "View only" : null,
+      spacePan: false,
+    };
+  }
+
+  /* ------------------------------------------------------------ React glue */
+
+  subscribe = (l: Listener) => {
+    this.listeners.add(l);
+    return () => this.listeners.delete(l);
+  };
+  getState = () => this.state;
+  private set(patch: Partial<StudioState>) {
+    this.state = { ...this.state, ...patch };
+    for (const l of this.listeners) l();
+  }
+
+  /* -------------------------------------------------------------- startup */
+
+  async start(canvas: HTMLCanvasElement) {
+    // React may mount, clean up and mount again (Strict Mode in development): each start is a
+    // fresh run, and anything still pending from an earlier run checks `live()` and stops.
+    const gen = ++this.gen;
+    const live = () => gen === this.gen;
+    this.state = { ...this.state, status: "loading", error: null };
+    this.canvas = canvas;
+    const { project, userId } = this.opts;
+    try {
+      const engine = await import("@drawtogether/engine");
+      if (!live()) return;
+      this.engine = engine;
+      for (const p of engine.BRUSH_PRESETS) {
+        this.sizes.set(p.id, p.params.size);
+        this.opacities.set(p.id, p.params.opacity);
+      }
+
+      // A restart (hot reload, remount) must not read this canvas from IndexedDB before the
+      // previous run has written its last strokes, or they'd be missing until a reload.
+      await this.disposing;
+      if (!live()) return;
+      const store = engine.createDocStore();
+      this.store = store;
+      const persistence = new engine.LocalPersistence(store.doc, project.id);
+      this.persistence = persistence;
+      this.cleanups.push(persistence.onStatus((s) => this.set({ save: s })));
+      const loadResult = await persistence.loaded;
+      if (!live()) return;
+      store.initialize(
+        {
+          width: project.canvasWidth,
+          height: project.canvasHeight,
+          background: {
+            color: parseInt(project.backgroundColor.slice(1), 16),
+            transparent: project.backgroundTransparent,
+          },
+          createdAt: Date.now(),
+        },
+        { name: "Layer 1", createdBy: userId },
+      );
+
+      let renderer: Engine.Renderer;
+      try {
+        const blobs = new engine.IndexedDbBlobStore();
+        this.cleanups.push(() => blobs.close());
+        renderer = new engine.Renderer(canvas, {
+          store,
+          blobs,
+          tileBudget:
+            this.debugTileBudget ??
+            engine.tierTileBudget(navigator.maxTouchPoints > 0 ? "T3" : "T2"),
+          pasteboard: PASTEBOARD,
+          onFrame: this.perfEnabled ? (s) => this.onPerfFrame(s, gpuName(canvas)) : undefined,
+        });
+      } catch (err) {
+        this.set({
+          status: "unsupported",
+          save: persistence.status,
+          loadResult,
+          error: err instanceof Error ? err.message : String(err),
+        });
+        return;
+      }
+      this.renderer = renderer;
+      this.cleanups.push(() => renderer.destroy());
+      this.cleanups.push(
+        engine.observeViewport(canvas, (s) => {
+          renderer.resize(s);
+          if (!this.fitted && s.cssW > 0 && s.cssH > 0) {
+            this.fitted = true;
+            this.fit();
+          } else if (this.fittedView) this.fit();
+        }),
+      );
+
+      const tool = new engine.BrushTool({ store, renderer, author: userId });
+      this.tool = tool;
+      tool.color = this.state.color;
+      const router = new engine.InputRouter(canvas, {
+        renderer,
+        tool,
+        accept: (e) => this.acceptDraw(e),
+        onPenEvent: (e) => {
+          if (e === "pressure-binary") this.set({ penNotice: true, pressure: "binary" });
+          if (e === "pressure-real") this.set({ pressure: "real" });
+        },
+        onStroke: (r) => {
+          if (r.committed) {
+            this.strokeCounts.committed++;
+            this.rememberColor();
+          } else {
+            this.strokeCounts.cancelled++;
+            if (process.env.NODE_ENV !== "production")
+              console.warn("DrawTogether: a stroke was discarded (cancel or refused)", r);
+          }
+        },
+        onError: (err) => console.error("drawing error", err),
+      });
+      this.router = router;
+      this.cleanups.push(() => router.destroy());
+
+      const refresh = () => this.refreshDoc();
+      this.cleanups.push(
+        store.on("layersChanged", refresh),
+        store.on("opsChanged", () => {
+          refresh();
+          this.thumbDirty = true;
+        }),
+        store.on("metaChanged", refresh),
+      );
+      this.cleanups.push(
+        persistence.onSaved(() => {
+          if (this.thumbDirty) this.scheduleThumbnail(4_000);
+        }),
+      );
+      this.bindGestures(canvas);
+      this.bindKeys();
+      const top = store.layers().at(-1)?.id ?? null;
+      this.setActiveLayer(top);
+      await this.applyBrush();
+      if (!live()) return;
+      this.set({ status: "ready", loadResult, save: persistence.status });
+      refresh();
+      // First open of a canvas without a thumbnail: upload one (background, or artwork
+      // restored on this device) so the lobby card shows it.
+      if (!project.thumbnailUrl) {
+        this.thumbDirty = true;
+        this.scheduleThumbnail(800);
+      }
+    } catch (err) {
+      console.error(err);
+      this.set({ status: "error", error: err instanceof Error ? err.message : String(err) });
+    }
+  }
+
+  /** Flushes local saves and releases everything. */
+  /** The last dispose's final save; the next start waits for it. */
+  private disposing: Promise<void> = Promise.resolve();
+
+  dispose(): Promise<void> {
+    const done = this.disposeRun();
+    this.disposing = done.catch(() => {});
+    return done;
+  }
+
+  private async disposeRun() {
+    this.gen++;
+    // Take everything this run owns synchronously, so a restart that begins while the
+    // awaits below are pending can't have its new resources released here.
+    const cleanups = this.cleanups.splice(0).reverse();
+    const persistence = this.persistence;
+    const store = this.store;
+    this.persistence = null;
+    this.store = null;
+    if (this.thumbTimer) clearTimeout(this.thumbTimer);
+    this.thumbTimer = null;
+    // snapshot() runs synchronously at the start of uploadThumbnail, before the renderer goes.
+    const thumb = this.thumbDirty ? this.uploadThumbnail().catch(() => {}) : null;
+    for (const c of cleanups) {
+      try {
+        c();
+      } catch {
+        /* keep releasing the rest */
+      }
+    }
+    this.renderer = null;
+    this.tool = null;
+    this.router = null;
+    this.touches.clear();
+    this.gesture = null;
+    this.panPointer = null;
+    this.fitted = false;
+    await thumb;
+    await persistence?.flush().catch(() => false);
+    await persistence?.destroy().catch(() => {});
+    store?.destroy();
+  }
+
+  /** Persistence, store, renderer and tool, for the drawing-started notifier and tests. */
+  get internals() {
+    return {
+      engine: this.engine,
+      store: this.store,
+      persistence: this.persistence,
+      renderer: this.renderer,
+    };
+  }
+
+  /* ------------------------------------------------------------ document */
+
+  private refreshDoc() {
+    const store = this.store;
+    if (!store) return;
+    const layers = store.layers().slice().reverse();
+    let active = this.state.activeLayerId;
+    if (!active || !layers.some((l) => l.id === active)) {
+      active = layers[0]?.id ?? null;
+      this.setActiveLayer(active, false);
+    }
+    this.set({
+      layers,
+      activeLayerId: active,
+      canUndo: !this.state.readOnly && store.canUndo(),
+      canRedo: !this.state.readOnly && store.canRedo(),
+      readOnly: this.opts.project.role === "viewer" || store.readOnly,
+      blocked: this.blockReason(active),
+    });
+  }
+
+  private blockReason(layerId: string | null): string | null {
+    if (this.opts.project.role === "viewer") return "View only";
+    if (this.store?.readOnly)
+      return "This canvas was saved by a newer version of DrawTogether and opens read-only";
+    if (!layerId) return "Add a layer to draw";
+    const l = this.store?.layer(layerId);
+    if (l?.locked) return "This layer is locked";
+    if (l && !l.visible) return "This layer is hidden";
+    return null;
+  }
+
+  setActiveLayer(id: string | null, notify = true) {
+    if (this.tool) this.tool.layerId = id;
+    this.renderer?.setActiveLayer(id);
+    if (notify) this.set({ activeLayerId: id, blocked: this.blockReason(id) });
+  }
+
+  private tx(fn: (tx: Engine.DocTx) => void) {
+    if (!this.store || this.state.readOnly) return;
+    try {
+      this.store.transact("local", fn);
+    } catch (err) {
+      console.error("edit failed", err);
+    }
+  }
+
+  addLayer() {
+    const store = this.store;
+    if (!store || this.state.layers.length >= MAX_LAYERS) return;
+    const bottomUp = store.layers();
+    const at = bottomUp.findIndex((l) => l.id === this.state.activeLayerId);
+    let id: string | null = null;
+    const n = bottomUp.length + 1;
+    this.tx((tx) => {
+      id = tx.addLayer(
+        { name: `Layer ${n}`, createdBy: this.opts.userId },
+        at < 0 ? bottomUp.length : at + 1,
+      );
+    });
+    if (id) this.setActiveLayer(id);
+    this.refreshDoc();
+  }
+
+  /** Copies a layer (its op records, under new ids) just above it. One undo step. */
+  duplicateLayer(id: string) {
+    const store = this.store;
+    const engine = this.engine;
+    if (!store || !engine || this.state.layers.length >= MAX_LAYERS) return;
+    const src = store.layer(id);
+    if (!src) return;
+    const bottomUp = store.layers();
+    const at = bottomUp.findIndex((l) => l.id === id);
+    let copy: string | null = null;
+    this.tx((tx) => {
+      copy = tx.addLayer(
+        {
+          name: `${src.name} copy`.slice(0, 64),
+          createdBy: this.opts.userId,
+        },
+        at + 1,
+      );
+      tx.updateLayer(copy, { visible: src.visible, opacity: src.opacity, blend: src.blend });
+      const ids = new Map<string, string>();
+      for (const op of store.ops(id) as Engine.KnownOp[]) {
+        const nid = engine.newId();
+        ids.set(op.id, nid);
+        const cont = "cont" in op && op.cont ? ids.get(op.cont) : undefined;
+        tx.addOp(copy, { ...op, id: nid, ...(cont ? { cont } : {}) } as Engine.KnownOp);
+      }
+    });
+    if (copy) this.setActiveLayer(copy);
+    this.refreshDoc();
+  }
+
+  deleteLayer(id: string) {
+    if (this.state.layers.length <= 1) return;
+    this.tx((tx) => tx.deleteLayer(id));
+    this.refreshDoc();
+  }
+
+  /** Moves a layer up (toward the top) or down in the stack. */
+  moveLayer(id: string, dir: 1 | -1) {
+    const bottomUp = this.store?.layers() ?? [];
+    const i = bottomUp.findIndex((l) => l.id === id);
+    const to = i + dir;
+    if (i < 0 || to < 0 || to >= bottomUp.length) return;
+    this.tx((tx) => tx.moveLayer(id, to));
+    this.refreshDoc();
+  }
+
+  updateLayer(id: string, patch: Engine.LayerPatch) {
+    this.tx((tx) => tx.updateLayer(id, patch));
+    this.refreshDoc();
+  }
+
+  undo() {
+    if (this.state.readOnly) return;
+    this.router?.cancel();
+    this.cancelLasso();
+    this.store?.undo();
+    this.refreshDoc();
+  }
+
+  redo() {
+    if (this.state.readOnly) return;
+    this.router?.cancel();
+    this.cancelLasso();
+    this.store?.redo();
+    this.refreshDoc();
+  }
+
+  /* --------------------------------------------------------------- tools */
+
+  setTool(tool: ToolId) {
+    if (this.state.readOnly && tool !== "hand") return;
+    this.router?.cancel();
+    this.cancelLasso();
+    const preset = tool === "eraser" ? this.state.eraserId : this.state.brushId;
+    this.set({
+      tool,
+      size: this.sizes.get(preset) ?? this.state.size,
+      opacity: this.opacities.get(preset) ?? this.state.opacity,
+    });
+    void this.applyBrush();
+  }
+
+  setPreset(id: Engine.BrushPresetId) {
+    const p = this.engine?.BRUSH_PRESETS.find((b) => b.id === id);
+    if (!p) return;
+    const tool: ToolId = p.kind === "erase" ? "eraser" : "brush";
+    this.set({
+      tool,
+      ...(p.kind === "erase" ? { eraserId: id } : { brushId: id }),
+      size: this.sizes.get(id) ?? p.params.size,
+      opacity: this.opacities.get(id) ?? p.params.opacity,
+    });
+    void this.applyBrush();
+  }
+
+  setSize(px: number) {
+    const size = Math.min(500, Math.max(1, Math.round(px * 2) / 2));
+    this.sizes.set(this.currentPreset(), size);
+    this.set({ size });
+    void this.applyBrush();
+  }
+
+  setOpacity(v: number) {
+    const opacity = Math.min(1, Math.max(0.01, Math.round(v * 100) / 100));
+    this.opacities.set(this.currentPreset(), opacity);
+    this.set({ opacity });
+    void this.applyBrush();
+  }
+
+  setSecondaryColor(color: number) {
+    this.set({ secondaryColor: color });
+  }
+
+  /** Swaps primary and secondary (X). */
+  swapColors() {
+    const { color, secondaryColor } = this.state;
+    if (this.tool) this.tool.color = secondaryColor;
+    this.set({ color: secondaryColor, secondaryColor: color });
+  }
+
+  setColor(color: number) {
+    if (this.tool) this.tool.color = color;
+    this.set({ color });
+  }
+
+  private currentPreset(): Engine.BrushPresetId {
+    return this.state.tool === "eraser" ? this.state.eraserId : this.state.brushId;
+  }
+
+  private rememberColor() {
+    const c = this.state.color;
+    if (this.state.tool === "eraser") return;
+    const recent = [c, ...this.state.recentColors.filter((x) => x !== c)].slice(0, MAX_RECENT);
+    this.set({ recentColors: recent });
+  }
+
+  /** Prepares the current preset with the chosen size/opacity and hands it to the tool. */
+  private async applyBrush() {
+    const engine = this.engine;
+    if (!engine || !this.tool) return;
+    const presetId = this.currentPreset();
+    const preset = engine.brushPreset(presetId);
+    const seq = ++this.brushSeq;
+    const prepared = await engine.prepareBrush({
+      ...preset.params,
+      size: this.sizes.get(presetId) ?? preset.params.size,
+      opacity: this.opacities.get(presetId) ?? preset.params.opacity,
+    });
+    if (seq !== this.brushSeq || !this.tool) return;
+    this.tool.brush = prepared;
+  }
+
+  /* -------------------------------------------------------------- camera */
+
+  /** Screen space covered by floating UI (CSS px); "fit" keeps the artboard clear of it. */
+  private insets = { top: 0, right: 0, bottom: 0, left: 0 };
+  setInsets(i: { top: number; right: number; bottom: number; left: number }) {
+    const changed = Object.entries(i).some(([k, v]) => this.insets[k as keyof typeof i] !== v);
+    this.insets = i;
+    // Re-fit while the user hasn't moved the view since the last fit.
+    if (changed && this.fittedView) this.fit();
+  }
+  private fittedView = false;
+
+  fit() {
+    const r = this.renderer;
+    const m = this.store?.meta;
+    if (!r || !m || !this.engine) return;
+    const v = r.viewport;
+    const { top, right, bottom, left } = this.insets;
+    const w = v.cssW - left - right;
+    const h = v.cssH - top - bottom;
+    const box =
+      w > 120 && h > 120 ? { w, h, x: left, y: top } : { w: v.cssW, h: v.cssH, x: 0, y: 0 };
+    const cam = this.engine.fitCamera({ w: box.w, h: box.h }, { w: m.width, h: m.height }, 24);
+    this.setCamera(this.engine.panBy(cam, box.x, box.y), true);
+    this.fittedView = true;
+  }
+
+  zoomBy(dir: 1 | -1, at?: { x: number; y: number }) {
+    const r = this.renderer;
+    if (!r || !this.engine) return;
+    const v = r.viewport;
+    const p = at ?? { x: v.cssW / 2, y: v.cssH / 2 };
+    this.setCamera(this.engine.zoomAt(r.camera, p, this.engine.stepZoom(r.camera.scale, dir)));
+  }
+
+  /** Zooms to `scale` CSS px per canvas px around the view's middle (zoom menu). */
+  zoomTo(scale: number) {
+    const r = this.renderer;
+    if (!r || !this.engine) return;
+    const v = r.viewport;
+    this.setCamera(this.engine.zoomAt(r.camera, { x: v.cssW / 2, y: v.cssH / 2 }, scale));
+  }
+
+  /** 100%: one canvas pixel per device pixel, centered on the view's middle. */
+  actualSize() {
+    const r = this.renderer;
+    if (!r || !this.engine) return;
+    const v = r.viewport;
+    this.setCamera(this.engine.zoomAt(r.camera, { x: v.cssW / 2, y: v.cssH / 2 }, 1 / v.dpr));
+  }
+
+  private setCamera(c: Engine.Camera, fromFit = false) {
+    if (!fromFit) this.fittedView = false;
+    this.renderer?.setCamera(c);
+    if (Math.abs(c.scale - this.state.zoom) > 1e-6) this.set({ zoom: c.scale });
+  }
+
+  /* ------------------------------------------------- gestures and input */
+
+  /** InputRouter asks before each pointerdown starts a stroke. */
+  private acceptDraw(e: PointerEvent): boolean {
+    if (e.pointerType === "pen") this.penSeen = true;
+    if (this.state.readOnly || this.state.blocked) return false;
+    if (this.state.tool !== "brush" && this.state.tool !== "eraser") return false;
+    if (this.state.spacePan || this.gesture) return false;
+    // Palm rejection: once a pen has been used, touch is for gestures only.
+    if (e.pointerType === "touch" && (this.penSeen || this.touches.size > 1)) return false;
+    return true;
+  }
+
+  private local(e: { clientX: number; clientY: number }) {
+    const r = this.canvas!.getBoundingClientRect();
+    return { x: e.clientX - r.left, y: e.clientY - r.top };
+  }
+
+  private bindGestures(canvas: HTMLCanvasElement) {
+    const down = (e: PointerEvent) => {
+      if (e.pointerType === "touch") this.touches.set(e.pointerId, this.local(e));
+      // Two fingers: cancel any stroke the first finger started and pinch instead.
+      if (e.pointerType === "touch" && this.touches.size === 2) {
+        this.router?.cancel();
+        this.beginPinch();
+        return;
+      }
+      const panning =
+        this.state.tool === "hand" ||
+        this.state.spacePan ||
+        e.button === 1 ||
+        (e.pointerType === "touch" && this.penSeen);
+      if (panning && this.panPointer === null && !this.gesture) {
+        this.panPointer = e.pointerId;
+        this.gesture = {
+          kind: "pan",
+          startCam: this.renderer!.camera,
+          startDist: 0,
+          startMid: { x: 0, y: 0 },
+          startPt: this.local(e),
+        };
+        try {
+          canvas.setPointerCapture(e.pointerId);
+        } catch {
+          /* synthetic */
+        }
+        e.preventDefault();
+        return;
+      }
+      if (this.state.tool === "lasso" && (e.button === 0 || e.pointerType !== "mouse")) {
+        this.beginLasso(e);
+        return;
+      }
+      if (this.state.tool === "eyedropper" && e.button === 0) {
+        const p = this.local(e);
+        const c = this.renderer?.pickColor(p.x, p.y);
+        if (c !== null && c !== undefined) {
+          // Alt/Option-click picks the secondary colour and stays on the eyedropper.
+          if (e.altKey) this.setSecondaryColor(c);
+          else {
+            this.setColor(c);
+            this.setTool("brush");
+          }
+        }
+        e.preventDefault();
+      }
+    };
+    const move = (e: PointerEvent) => {
+      if (e.pointerType === "touch" && this.touches.has(e.pointerId))
+        this.touches.set(e.pointerId, this.local(e));
+      if (this.lasso && e.pointerId === this.lasso.pointerId) {
+        const list = typeof e.getCoalescedEvents === "function" ? e.getCoalescedEvents() : [];
+        for (const ev of list.length ? list : [e]) this.addLassoPoint(ev);
+        this.drawLassoOverlay();
+        return;
+      }
+      const g = this.gesture;
+      if (!g || !this.engine) return;
+      if (g.kind === "pan" && e.pointerId === this.panPointer) {
+        const p = this.local(e);
+        this.setCamera(this.engine.panBy(g.startCam, p.x - g.startPt.x, p.y - g.startPt.y));
+      } else if (g.kind === "pinch" && this.touches.size >= 2) {
+        const [a, b] = [...this.touches.values()];
+        const dist = Math.hypot(a.x - b.x, a.y - b.y) || 1;
+        const mid = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
+        const scale = this.engine.clampScale((g.startCam.scale * dist) / g.startDist);
+        const zoomed = this.engine.zoomAt(g.startCam, g.startMid, scale);
+        this.setCamera(this.engine.panBy(zoomed, mid.x - g.startMid.x, mid.y - g.startMid.y));
+      }
+    };
+    const up = (e: PointerEvent) => {
+      this.touches.delete(e.pointerId);
+      if (this.lasso && e.pointerId === this.lasso.pointerId) {
+        if (e.type === "pointerup") this.addLassoPoint(e);
+        this.endLasso(e.type === "pointerup");
+      }
+      if (this.gesture?.kind === "pinch" && this.touches.size < 2) this.gesture = null;
+      if (e.pointerId === this.panPointer) {
+        this.panPointer = null;
+        this.gesture = null;
+      }
+    };
+    const wheel = (e: WheelEvent) => {
+      e.preventDefault();
+      const r = this.renderer;
+      if (!r || !this.engine) return;
+      const p = this.local(e);
+      if (e.ctrlKey || e.metaKey) {
+        // Trackpad pinch (ctrlKey) or ⌘/Ctrl + wheel: smooth zoom at the cursor.
+        const scale = this.engine.clampScale(r.camera.scale * Math.exp(-e.deltaY * 0.01));
+        this.setCamera(this.engine.zoomAt(r.camera, p, scale));
+      } else {
+        const k = e.deltaMode === 1 ? 16 : 1;
+        this.setCamera(this.engine.panBy(r.camera, -e.deltaX * k, -e.deltaY * k));
+      }
+    };
+    canvas.addEventListener("pointerdown", down);
+    canvas.addEventListener("pointermove", move);
+    canvas.addEventListener("pointerup", up);
+    canvas.addEventListener("pointercancel", up);
+    canvas.addEventListener("wheel", wheel, { passive: false });
+    this.cleanups.push(() => {
+      canvas.removeEventListener("pointerdown", down);
+      canvas.removeEventListener("pointermove", move);
+      canvas.removeEventListener("pointerup", up);
+      canvas.removeEventListener("pointercancel", up);
+      canvas.removeEventListener("wheel", wheel);
+    });
+  }
+
+  private beginPinch() {
+    this.cancelLasso();
+    const [a, b] = [...this.touches.values()];
+    this.panPointer = null;
+    this.gesture = {
+      kind: "pinch",
+      startCam: this.renderer!.camera,
+      startDist: Math.hypot(a.x - b.x, a.y - b.y) || 1,
+      startMid: { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 },
+      startPt: a,
+    };
+  }
+
+  private bindKeys() {
+    // Shortcuts stay live on sliders, buttons and checkboxes; only text entry blocks them.
+    const TEXT = new Set(["text", "search", "email", "number", "url", "password", "tel"]);
+    const typing = (t: EventTarget | null) =>
+      t instanceof HTMLElement &&
+      (t.isContentEditable ||
+        t.tagName === "TEXTAREA" ||
+        t.tagName === "SELECT" ||
+        (t instanceof HTMLInputElement && TEXT.has(t.type)));
+    const keydown = (e: KeyboardEvent) => {
+      if (typing(e.target)) return;
+      const mod = e.metaKey || e.ctrlKey;
+      const k = e.key.toLowerCase();
+      if (mod && k === "z") {
+        e.preventDefault();
+        if (e.shiftKey) this.redo();
+        else this.undo();
+      } else if (mod && k === "y") {
+        e.preventDefault();
+        this.redo();
+      } else if (mod && (k === "=" || k === "+")) {
+        e.preventDefault();
+        this.zoomBy(1);
+      } else if (mod && k === "-") {
+        e.preventDefault();
+        this.zoomBy(-1);
+      } else if (mod && k === "0") {
+        e.preventDefault();
+        this.fit();
+      } else if (mod && k === "1") {
+        e.preventDefault();
+        this.actualSize();
+      } else if (mod || e.altKey) {
+        return;
+      } else if (k === " ") {
+        if (!e.repeat) this.set({ spacePan: true });
+        e.preventDefault();
+      } else if (k === "b") this.setTool("brush");
+      else if (k === "e") this.setTool("eraser");
+      else if (k === "i") this.setTool("eyedropper");
+      else if (k === "l") this.setTool("lasso");
+      else if (k === "h") this.setTool("hand");
+      else if (k === "x") this.swapColors();
+      else if (k === "[") this.setSize(this.state.size / 1.15);
+      else if (k === "]") this.setSize(this.state.size * 1.15);
+      else if (k === "escape") {
+        this.router?.cancel();
+        this.cancelLasso();
+      }
+    };
+    const keyup = (e: KeyboardEvent) => {
+      if (e.key === " ") this.set({ spacePan: false });
+    };
+    const blur = () => this.set({ spacePan: false });
+    window.addEventListener("keydown", keydown);
+    window.addEventListener("keyup", keyup);
+    window.addEventListener("blur", blur);
+    this.cleanups.push(() => {
+      window.removeEventListener("keydown", keydown);
+      window.removeEventListener("keyup", keyup);
+      window.removeEventListener("blur", blur);
+    });
+  }
+
+  /* --------------------------------------------------------------- lasso */
+
+  /** The lasso fill in progress: canvas-px points, drawn on the 2D overlay until release. */
+  private lasso: { pointerId: number; pts: number[] } | null = null;
+  private overlay: HTMLCanvasElement | null = null;
+  private overlayRaf = 0;
+
+  /** The 2D canvas laid over the artwork for tool previews (lasso outline). */
+  setOverlay(canvas: HTMLCanvasElement | null) {
+    this.overlay = canvas;
+  }
+
+  private beginLasso(e: PointerEvent) {
+    if (this.state.readOnly || this.state.blocked || this.gesture || this.state.spacePan) return;
+    // Palm rejection, as for brushes: after a pen, touch only navigates.
+    if (e.pointerType === "touch" && (this.penSeen || this.touches.size > 1)) return;
+    this.lasso = { pointerId: e.pointerId, pts: [] };
+    try {
+      this.canvas?.setPointerCapture(e.pointerId);
+    } catch {
+      /* synthetic */
+    }
+    e.preventDefault();
+    this.addLassoPoint(e);
+  }
+
+  private addLassoPoint(e: { clientX: number; clientY: number }) {
+    const r = this.renderer;
+    if (!this.lasso || !r || !this.engine) return;
+    const p = this.engine.viewToCanvas(r.camera, this.local(e));
+    const pts = this.lasso.pts;
+    const n = pts.length;
+    if (n >= 2 && Math.abs(pts[n - 2] - p.x) < 0.25 && Math.abs(pts[n - 1] - p.y) < 0.25) return;
+    if (n / 2 >= 10_000) return;
+    pts.push(p.x, p.y);
+  }
+
+  private drawLassoOverlay() {
+    if (this.overlayRaf) return;
+    this.overlayRaf = requestAnimationFrame(() => {
+      this.overlayRaf = 0;
+      const c = this.overlay;
+      const r = this.renderer;
+      if (!c || !r || !this.engine) return;
+      const dpr = window.devicePixelRatio || 1;
+      const w = Math.round(c.clientWidth * dpr);
+      const h = Math.round(c.clientHeight * dpr);
+      if (c.width !== w || c.height !== h) {
+        c.width = w;
+        c.height = h;
+      }
+      const ctx = c.getContext("2d");
+      if (!ctx) return;
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      ctx.clearRect(0, 0, w, h);
+      const pts = this.lasso?.pts;
+      if (!pts || pts.length < 4) return;
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.beginPath();
+      for (let i = 0; i < pts.length; i += 2) {
+        const v = this.engine.canvasToView(r.camera, { x: pts[i], y: pts[i + 1] });
+        if (i === 0) ctx.moveTo(v.x, v.y);
+        else ctx.lineTo(v.x, v.y);
+      }
+      ctx.closePath();
+      const col = this.state.color;
+      ctx.fillStyle = `rgba(${(col >> 16) & 255}, ${(col >> 8) & 255}, ${col & 255}, 0.45)`;
+      ctx.fill("nonzero");
+      ctx.lineWidth = 1.5;
+      ctx.setLineDash([6, 4]);
+      ctx.strokeStyle = "#101014";
+      ctx.stroke();
+      ctx.lineDashOffset = 6;
+      ctx.strokeStyle = "#ffffff";
+      ctx.stroke();
+    });
+  }
+
+  private clearOverlay() {
+    if (this.overlayRaf) cancelAnimationFrame(this.overlayRaf);
+    this.overlayRaf = 0;
+    const c = this.overlay;
+    c?.getContext("2d")?.clearRect(0, 0, c.width, c.height);
+  }
+
+  cancelLasso() {
+    if (!this.lasso) return;
+    this.lasso = null;
+    this.clearOverlay();
+  }
+
+  /** Release: fills the traced area on the selected layer as one undoable step. */
+  private endLasso(commit: boolean) {
+    const lasso = this.lasso;
+    this.lasso = null;
+    this.clearOverlay();
+    if (!commit || !lasso || !this.engine || !this.store) return;
+    const layerId = this.state.activeLayerId;
+    if (!layerId || this.blockReason(layerId)) return;
+    const op = this.engine.lassoFillOp(lasso.pts, this.state.color, this.opts.userId);
+    if (!op) return;
+    this.tx((tx) => tx.addOp(layerId, op));
+    this.strokeCounts.committed++;
+    this.rememberColor();
+    this.refreshDoc();
+  }
+
+  /* ------------------------------------------------------------ perf HUD */
+
+  /** `?perf=1`: collect renderer stats for the HUD. Call before start(). */
+  enablePerf() {
+    this.perfEnabled = true;
+  }
+
+  /* ---------------------------------------------------- test handle (?e2e=1) */
+
+  private strokeCounts = { committed: 0, cancelled: 0 };
+  private debugTileBudget: number | undefined;
+
+  /**
+   * `?e2e=1`: exposes `window.__dtStudio` for Playwright (stroke counts, document op count,
+   * live-vs-rebuild frame comparison). Read-only views of this tab's own data; nothing here
+   * reaches the server. `budget` forces a small tile budget to exercise eviction.
+   */
+  enableTestHandle(budget?: number) {
+    this.debugTileBudget = budget;
+    (window as unknown as { __dtStudio?: unknown }).__dtStudio = {
+      counts: () => ({ ...this.strokeCounts }),
+      opCount: () =>
+        (this.store?.layers() ?? []).reduce((n, l) => n + (this.store?.ops(l.id).length ?? 0), 0),
+      stats: () => this.renderer?.stats() ?? null,
+      whenIdle: () => this.renderer?.whenIdle(),
+      frameSum: async () => {
+        const r = this.renderer;
+        if (!r) return null;
+        await r.whenIdle();
+        const d = r.readPixels().data;
+        let sum = 0;
+        for (let i = 0; i < d.length; i++) sum = (sum * 31 + d[i]) % 1_000_000_007;
+        return sum;
+      },
+      liveVsRebuild: async () => {
+        const r = this.renderer;
+        const engine = this.engine;
+        if (!r || !engine) return null;
+        await r.whenIdle();
+        const live = r.readPixels().data;
+        r.rebuildAll();
+        await r.whenIdle();
+        const rebuilt = r.readPixels().data;
+        return engine.diffFrames(live, rebuilt, 0);
+      },
+      thumbnailNow: () => this.renderer?.snapshot(512) !== null,
+    };
+  }
+
+  subscribePerf = (l: Listener) => {
+    this.perfListeners.add(l);
+    return () => this.perfListeners.delete(l);
+  };
+  getPerf = () => this.perfSample;
+
+  /** Throttled to ~4 updates a second so the HUD itself doesn't cost frames. */
+  private onPerfFrame(stats: Engine.RendererStats, gpu: string) {
+    const now = performance.now();
+    const w = this.perfWindow;
+    if (!w.t) w.t = now;
+    w.frames++;
+    if (now - w.t < 250) return;
+    w.fps = (w.frames * 1000) / (now - w.t);
+    w.t = now;
+    w.frames = 0;
+    this.perfSample = { stats, fps: w.fps, gpu };
+    for (const l of this.perfListeners) l();
+  }
+
+  /* ---------------------------------------------------------- thumbnails */
+
+  private scheduleThumbnail(ms: number) {
+    if (this.state.readOnly || !this.opts.onThumbnail) return;
+    if (this.thumbTimer) clearTimeout(this.thumbTimer);
+    this.thumbTimer = setTimeout(() => {
+      this.thumbTimer = null;
+      // Never render a thumbnail mid-stroke; try again shortly.
+      if (this.tool?.drawing) return this.scheduleThumbnail(1_000);
+      void this.uploadThumbnail().catch((err) => console.warn("thumbnail upload failed", err));
+    }, ms);
+  }
+
+  /** Renders the artwork at ≤ 512 px and uploads it (WebP, PNG fallback). */
+  private async uploadThumbnail() {
+    const snap = this.renderer?.snapshot(512);
+    if (!snap || !this.opts.onThumbnail || this.state.readOnly) return;
+    this.thumbDirty = false;
+    const c = document.createElement("canvas");
+    c.width = snap.w;
+    c.height = snap.h;
+    const ctx = c.getContext("2d");
+    if (!ctx) return;
+    // The frame is opaque (background or checkerboard drawn), so premultiplied = straight.
+    ctx.putImageData(new ImageData(new Uint8ClampedArray(snap.data), snap.w, snap.h), 0, 0);
+    const webp = await new Promise<Blob | null>((r) => c.toBlob(r, "image/webp", 0.85));
+    const blob =
+      webp?.type === "image/webp"
+        ? webp
+        : await new Promise<Blob | null>((r) => c.toBlob(r, "image/png"));
+    if (blob) await this.opts.onThumbnail(blob);
+  }
+}
+
+let gpuCache: string | null = null;
+/** Unmasked GPU name when the browser exposes it (perf HUD only). */
+function gpuName(canvas: HTMLCanvasElement): string {
+  if (gpuCache !== null) return gpuCache;
+  const gl = canvas.getContext("webgl2");
+  const ext = gl?.getExtension("WEBGL_debug_renderer_info");
+  gpuCache = gl
+    ? String(gl.getParameter(ext ? ext.UNMASKED_RENDERER_WEBGL : gl.RENDERER))
+    : "unknown";
+  return gpuCache;
+}

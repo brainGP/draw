@@ -1,53 +1,51 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useRef } from "react";
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { useQueryClient } from "@tanstack/react-query";
+import type * as Engine from "@drawtogether/engine";
+import { DropdownMenu, Popover } from "radix-ui";
 import {
+  AlertTriangle,
   ArrowLeft,
   Brush,
-  Circle,
   Eraser,
   Hand,
-  PaintBucket,
+  Lasso,
+  Layers,
+  Loader2,
+  Maximize,
   Pipette,
-  Square,
-  Type,
+  Redo2,
+  SlidersHorizontal,
+  Undo2,
+  X,
+  ZoomIn,
+  ZoomOut,
 } from "lucide-react";
+import { createDrawingStartedNotifier, syncDrawingStarted } from "@/lib/drawing/drawing-started";
+import { Studio, type StudioState, type ToolId } from "@/lib/drawing/studio";
 import { formatDimensions } from "@/lib/format";
 import { projectKeys, projectsApi } from "@/lib/projects/client";
 import { ProjectResponse, type ProjectDTO } from "@/lib/projects/schemas";
 import { cn } from "@/lib/utils";
+import { BrushCursor } from "./brush-cursor";
+import {
+  BrushMenu,
+  ColorPair,
+  ColorPanel,
+  LayersPanel,
+  menuContent,
+  menuItem,
+  OpacitySlider,
+  PanelSlab,
+  SizeSlider,
+} from "./panels";
 
-const TOOLS = [Brush, Eraser, Pipette, PaintBucket, Square, Circle, Type, Hand];
 const ROLE_LABEL = { owner: "Owner", editor: "Can edit", viewer: "View only" } as const;
 
-/**
- * Renders a 512px thumbnail of the canvas as it currently looks (background only until the
- * drawing engine exists) and uploads it through the thumbnail API → GridFS.
- */
-async function uploadThumbnail(project: ProjectDTO) {
-  const max = 512;
-  const scale = Math.min(1, max / Math.max(project.canvasWidth, project.canvasHeight));
-  const w = Math.max(1, Math.round(project.canvasWidth * scale));
-  const h = Math.max(1, Math.round(project.canvasHeight * scale));
-  const canvas = document.createElement("canvas");
-  canvas.width = w;
-  canvas.height = h;
-  const ctx = canvas.getContext("2d");
-  if (!ctx) return;
-  if (!project.backgroundTransparent) {
-    ctx.fillStyle = project.backgroundColor;
-    ctx.fillRect(0, 0, w, h);
-  }
-  const blob = await new Promise<Blob | null>((r) => canvas.toBlob(r, "image/webp", 0.85));
-  // Browsers without WebP encoding fall back to PNG; the server accepts both.
-  const body =
-    blob?.type === "image/webp"
-      ? blob
-      : await new Promise<Blob | null>((r) => canvas.toBlob(r, "image/png"));
-  if (!body) return;
-  const res = await fetch(`/api/projects/${project.id}/thumbnail`, {
+async function uploadThumbnail(projectId: string, body: Blob) {
+  const res = await fetch(`/api/projects/${projectId}/thumbnail`, {
     method: "PUT",
     headers: { "content-type": body.type },
     body,
@@ -57,85 +55,670 @@ async function uploadThumbnail(project: ProjectDTO) {
   ProjectResponse.parse(await res.json());
 }
 
-export function WorkspaceShell({ project }: { project: ProjectDTO }) {
+const TOOLS: { id: ToolId; label: string; key: string; icon: typeof Brush }[] = [
+  { id: "brush", label: "Brush", key: "B", icon: Brush },
+  { id: "eraser", label: "Eraser", key: "E", icon: Eraser },
+  { id: "lasso", label: "Lasso fill", key: "L", icon: Lasso },
+  { id: "eyedropper", label: "Eyedropper", key: "I", icon: Pipette },
+  { id: "hand", label: "Move view", key: "H", icon: Hand },
+];
+
+type Sheet = "brush" | "color" | "layers" | null;
+
+/**
+ * The drawing workspace: a calm studio around the WebGL canvas.
+ * - Phones (< 768 px): top bar, a brush strip and a bottom dock; colour, layers and brush
+ *   settings open as sheets.
+ * - Tablets (768–1023 px): left tool rail, floating options pill, panels on demand.
+ * - Desktops (≥ 1024 px): the same, with the Colour and Layers column always shown.
+ */
+export function WorkspaceShell({ project, userId }: { project: ProjectDTO; userId: string }) {
   const qc = useQueryClient();
-  const did = useRef(false);
+  const canvasRef = useRef<HTMLCanvasElement>(null);
+  const overlayRef = useRef<HTMLCanvasElement>(null);
+  const [studio] = useState(
+    () =>
+      new Studio({
+        project,
+        userId,
+        onThumbnail: async (blob) => {
+          await uploadThumbnail(project.id, blob);
+          await qc.invalidateQueries({ queryKey: projectKeys.all });
+        },
+      }),
+  );
+  const state = useSyncExternalStore(studio.subscribe, studio.getState, studio.getState);
+  const [presets, setPresets] = useState<readonly Engine.BrushPreset[]>([]);
+  const [sheet, setSheet] = useState<Sheet>(null);
+  // Tablets (768–1023 px) start with panels tucked away; ≥ 1024 px always shows them.
+  const [panelsOpen, setPanelsOpen] = useState(false);
+  const brushy = state.tool === "brush" || state.tool === "eraser";
+
+  // Tell "fit" which screen areas the floating UI covers.
+  useEffect(() => {
+    const update = () => {
+      const w = window.innerWidth;
+      if (w < 768) studio.setInsets({ top: 68, right: 8, bottom: 124, left: 8 });
+      else
+        studio.setInsets({
+          top: 68,
+          right: w >= 1024 || panelsOpen ? (w >= 1600 ? 360 : 320) : 12,
+          bottom: 72,
+          left: 72,
+        });
+    };
+    update();
+    window.addEventListener("resize", update);
+    return () => window.removeEventListener("resize", update);
+  }, [studio, panelsOpen]);
 
   useEffect(() => {
-    if (did.current) return; // StrictMode double-invoke guard
-    did.current = true;
-    const tasks: Promise<unknown>[] = [projectsApi.markOpened(project.id)];
-    if (!project.thumbnailUrl && project.role !== "viewer") tasks.push(uploadThumbnail(project));
-    Promise.allSettled(tasks).then(() => qc.invalidateQueries({ queryKey: projectKeys.all }));
-  }, [project, qc]);
+    const canvas = canvasRef.current!;
+    let notifierCleanup: (() => void) | null = null;
+    const notifier = createDrawingStartedNotifier({
+      alreadyStarted: project.drawingStartedAt !== null,
+      send: () => projectsApi.markDrawingStarted(project.id),
+    });
+    const params = new URLSearchParams(window.location.search);
+    if (params.get("perf") === "1") studio.enablePerf();
+    if (params.get("e2e") === "1") {
+      const budget = Number(params.get("budget"));
+      studio.enableTestHandle(budget > 0 ? budget : undefined);
+    }
+    let cancelled = false;
+    studio.setOverlay(overlayRef.current);
+    void studio.start(canvas).then(async () => {
+      // A newer mount (React Strict Mode remounts in development) owns the studio now.
+      if (cancelled) return;
+      const { engine, store, persistence } = studio.internals;
+      if (engine) setPresets(engine.BRUSH_PRESETS);
+      if (store && persistence) {
+        notifierCleanup = syncDrawingStarted(persistence, store, notifier, {
+          canEdit: project.role !== "viewer",
+        });
+      }
+    });
+    void projectsApi
+      .markOpened(project.id)
+      .catch(() => {})
+      .then(() => qc.invalidateQueries({ queryKey: projectKeys.all }));
+    // Leaving the page: flush the local save first (the browser may still cut it short).
+    const flush = () => void studio.internals.persistence?.flush();
+    window.addEventListener("pagehide", flush);
+    return () => {
+      cancelled = true;
+      window.removeEventListener("pagehide", flush);
+      notifierCleanup?.();
+      notifier.dispose();
+      void studio.dispose();
+    };
+    // One studio per page; it restarts cleanly if React remounts this component.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
-  const ratio = project.canvasWidth / project.canvasHeight;
+  const toolLabel = useMemo(() => TOOLS.find((t) => t.id === state.tool)?.label, [state.tool]);
 
   return (
-    <div className="flex h-dvh flex-col bg-app">
-      <header className="flex h-12 shrink-0 items-center gap-2 border-b border-line bg-panel px-2 sm:px-3">
+    <div
+      className="fixed inset-0 overflow-hidden bg-[#e9e9f1] text-fg select-none"
+      data-testid="workspace"
+      data-status={state.status}
+      data-tool={state.tool}
+    >
+      <canvas
+        ref={canvasRef}
+        data-testid="artboard"
+        aria-label={`${project.name}: drawing canvas, ${project.canvasWidth} by ${project.canvasHeight} pixels. Current tool: ${toolLabel}.`}
+        role="img"
+        className={cn(
+          "absolute inset-0 h-full w-full touch-none",
+          state.tool === "hand" || state.spacePan
+            ? "cursor-grab active:cursor-grabbing"
+            : state.blocked && brushy
+              ? "cursor-not-allowed"
+              : "cursor-crosshair",
+        )}
+      />
+      {/* Tool previews (lasso outline) drawn above the artwork; never receives input. */}
+      <canvas
+        ref={overlayRef}
+        aria-hidden
+        className="pointer-events-none absolute inset-0 z-[4] h-full w-full"
+      />
+      <BrushCursor studio={studio} canvasRef={canvasRef} />
+      {/* Save state for tests and tooling; problems are shown by the notices below. */}
+      <span hidden data-testid="save-status" data-state={state.save} />
+
+      <TopBar studio={studio} state={state} project={project} />
+
+      {/* Tool rail: tablet and desktop */}
+      <nav
+        aria-label="Tools"
+        className="absolute top-1/2 left-3 z-10 hidden -translate-y-1/2 flex-col items-center gap-1 rounded-full bg-paper p-1.5 md:flex [@media(max-height:560px)]:top-[76px] [@media(max-height:560px)]:translate-y-0 [@media(max-height:560px)]:gap-0"
+      >
+        {TOOLS.map((t) => (
+          <ToolButton key={t.id} studio={studio} state={state} tool={t} />
+        ))}
+        <div className="my-1 h-px w-6 bg-midnight/10" aria-hidden />
+        <Popover.Root>
+          <Popover.Anchor asChild>
+            <div className="p-0.5">
+              <ColorPair
+                state={state}
+                studio={studio}
+                onOpen={() => document.getElementById("color-popover-trigger")?.click()}
+              />
+            </div>
+          </Popover.Anchor>
+          <Popover.Trigger id="color-popover-trigger" className="sr-only" tabIndex={-1}>
+            Pick a colour
+          </Popover.Trigger>
+          <Popover.Portal>
+            <Popover.Content
+              side="right"
+              align="center"
+              sideOffset={12}
+              collisionPadding={12}
+              aria-label="Colour picker"
+              className="z-40 w-[288px] rounded-[28px] bg-paper p-4 outline-none data-[state=open]:animate-[toast-in_120ms_ease-out]"
+            >
+              <ColorPanel studio={studio} state={state} bare />
+            </Popover.Content>
+          </Popover.Portal>
+        </Popover.Root>
+      </nav>
+
+      {/* Options for the current tool: tablet and desktop */}
+      <div className="pointer-events-none absolute inset-x-[84px] bottom-3 z-10 hidden justify-center min-[1600px]:right-[372px] md:flex lg:right-[332px]">
+        <ToolOptions studio={studio} state={state} presets={presets} />
+      </div>
+
+      {/* Panels: right column on large screens (collapsible on tablets) */}
+      <aside
+        aria-label="Panels"
+        className={cn(
+          "absolute top-20 right-3 bottom-3 z-10 hidden w-[300px] flex-col gap-3 overflow-y-auto overscroll-contain pb-1 min-[1600px]:w-[340px] lg:flex",
+          panelsOpen && "md:flex",
+        )}
+      >
+        <ColorPanel studio={studio} state={state} />
+        <LayersPanel studio={studio} state={state} />
+      </aside>
+      <button
+        type="button"
+        onClick={() => setPanelsOpen((v) => !v)}
+        aria-expanded={panelsOpen}
+        aria-label={panelsOpen ? "Hide panels" : "Show panels"}
+        className="absolute right-3 bottom-3 z-20 hidden size-12 items-center justify-center rounded-full bg-midnight text-paper md:flex lg:hidden"
+      >
+        {panelsOpen ? <X size={20} /> : <SlidersHorizontal size={20} />}
+      </button>
+
+      <Notices state={state} project={project} />
+      <PerfHud studio={studio} />
+
+      {/* Phone: brush strip + bottom dock + sheets */}
+      <div className="absolute inset-x-2 bottom-[max(0.5rem,env(safe-area-inset-bottom))] z-20 flex flex-col gap-2 md:hidden">
+        {brushy && !state.readOnly && (
+          <div
+            data-testid="brush-strip"
+            className="flex items-center gap-2 rounded-full bg-paper p-1.5 pr-2"
+          >
+            <BrushMenu studio={studio} state={state} presets={presets} />
+            <SizeSlider studio={studio} state={state} compact />
+            <button
+              type="button"
+              aria-label="Brush settings"
+              onClick={() => setSheet("brush")}
+              className="flex size-9 shrink-0 items-center justify-center rounded-full hover:bg-daylight"
+            >
+              <SlidersHorizontal size={16} />
+            </button>
+          </div>
+        )}
+        <nav
+          aria-label="Tools"
+          className="flex items-center justify-between gap-0.5 rounded-full bg-paper p-1.5"
+        >
+          {TOOLS.map((t) => (
+            <ToolButton key={t.id} studio={studio} state={state} tool={t} compact />
+          ))}
+          <div className="h-6 w-px shrink-0 bg-midnight/10" aria-hidden />
+          <ColorPair state={state} studio={studio} size="sm" onOpen={() => setSheet("color")} />
+          <DockButton
+            label="Layers"
+            onClick={() => setSheet("layers")}
+            icon={<Layers size={18} />}
+          />
+        </nav>
+      </div>
+      {sheet && (
+        <div
+          className="absolute inset-0 z-30 md:hidden"
+          role="dialog"
+          aria-modal="true"
+          aria-label={sheetTitle(sheet)}
+        >
+          <button
+            type="button"
+            aria-label="Close"
+            className="absolute inset-0 bg-midnight/30"
+            onClick={() => setSheet(null)}
+          />
+          <div className="absolute inset-x-0 bottom-0 max-h-[80dvh] overflow-y-auto rounded-t-[32px] bg-daylight p-2 pb-[max(0.5rem,env(safe-area-inset-bottom))]">
+            <div className="flex justify-end p-1">
+              <button
+                type="button"
+                aria-label="Close"
+                onClick={() => setSheet(null)}
+                className="flex size-10 items-center justify-center rounded-full bg-paper"
+              >
+                <X size={18} />
+              </button>
+            </div>
+            {sheet === "brush" && (
+              <PanelSlab title="Brush">
+                <div className="space-y-4">
+                  <BrushMenu studio={studio} state={state} presets={presets} />
+                  <SizeSlider studio={studio} state={state} />
+                  <OpacitySlider studio={studio} state={state} />
+                </div>
+              </PanelSlab>
+            )}
+            {sheet === "color" && <ColorPanel studio={studio} state={state} />}
+            {sheet === "layers" && <LayersPanel studio={studio} state={state} />}
+          </div>
+        </div>
+      )}
+
+      {state.status === "loading" && (
+        <div className="absolute inset-0 z-40 flex items-center justify-center bg-[#e9e9f1]">
+          <p className="flex items-center gap-3 rounded-full bg-paper px-5 py-3 text-sm font-semibold">
+            <Loader2 size={18} className="animate-spin" aria-hidden /> Opening your canvas…
+          </p>
+        </div>
+      )}
+      {(state.status === "unsupported" || state.status === "error") && (
+        <div className="absolute inset-0 z-40 flex items-center justify-center bg-[#e9e9f1] p-4">
+          <div role="alert" className="max-w-md rounded-[32px] bg-paper p-8 text-center">
+            <AlertTriangle size={28} className="mx-auto text-tangerine" aria-hidden />
+            <h2 className="mt-4 text-2xl font-bold">
+              {state.status === "unsupported"
+                ? "This browser can't draw here"
+                : "Something went wrong opening this canvas"}
+            </h2>
+            <p className="mt-2 text-[15px] text-dim">
+              {state.status === "unsupported"
+                ? "DrawTogether needs WebGL 2. Try an up-to-date Chrome, Edge, Firefox or Safari, or turn on hardware acceleration."
+                : "Your artwork on this device hasn't been changed. Reload the page to try again."}
+            </p>
+            <Link
+              href="/lobby"
+              className="mt-6 inline-flex h-11 items-center rounded-full bg-midnight px-5 text-sm font-semibold text-paper"
+            >
+              Back to your canvases
+            </Link>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+const sheetTitle = (s: NonNullable<Sheet>) =>
+  s === "brush" ? "Brush" : s === "color" ? "Colour" : "Layers";
+
+/* --------------------------------------------------------------- tool options */
+
+function ToolOptions({
+  studio,
+  state,
+  presets,
+}: {
+  studio: Studio;
+  state: StudioState;
+  presets: readonly Engine.BrushPreset[];
+}) {
+  const brushy = state.tool === "brush" || state.tool === "eraser";
+  const hint =
+    state.tool === "lasso"
+      ? "Draw around an area to fill it with the current colour"
+      : state.tool === "eyedropper"
+        ? "Click to pick a colour · Alt+click for the second colour"
+        : state.tool === "hand"
+          ? "Drag to move the view · pinch or ⌘+scroll to zoom"
+          : null;
+  if (state.readOnly) return null;
+  return (
+    <div
+      data-testid="tool-options"
+      className="pointer-events-auto flex h-14 w-full max-w-[560px] min-w-0 items-center gap-3 rounded-full bg-paper p-2 pr-4"
+    >
+      {state.tool === "lasso" && <ColorPair state={state} studio={studio} size="sm" />}
+      {brushy ? (
+        <>
+          <BrushMenu studio={studio} state={state} presets={presets} />
+          <SizeSlider studio={studio} state={state} compact />
+          <OpacitySlider studio={studio} state={state} compact />
+        </>
+      ) : (
+        <p className="truncate px-3 text-[13px] font-semibold text-dim">{hint}</p>
+      )}
+    </div>
+  );
+}
+
+/* ---------------------------------------------------------------- top bar */
+
+function TopBar({
+  studio,
+  state,
+  project,
+}: {
+  studio: Studio;
+  state: StudioState;
+  project: ProjectDTO;
+}) {
+  return (
+    <header className="pointer-events-none absolute inset-x-3 top-3 z-20 flex items-start justify-between gap-2">
+      <div className="pointer-events-auto flex min-w-0 items-center gap-1 rounded-full bg-paper p-1.5 pr-4">
         <Link
           href="/lobby"
           aria-label="Back to lobby"
-          className="flex size-9 items-center justify-center rounded-control text-dim hover:bg-elev hover:text-fg"
+          className="flex size-10 shrink-0 items-center justify-center rounded-full bg-daylight hover:bg-elev"
         >
           <ArrowLeft size={18} />
         </Link>
-        <div className="min-w-0 flex-1">
-          <h1 className="truncate text-sm font-medium" data-testid="workspace-title">
+        <div className="ml-1 min-w-0">
+          <h1
+            className="truncate text-[15px] leading-tight font-bold max-sm:max-w-[42vw]"
+            data-testid="workspace-title"
+          >
             {project.name}
           </h1>
-        </div>
-        <span className="hidden rounded-full bg-elev px-2.5 py-1 text-[12px] text-dim tabular-nums sm:inline">
-          {formatDimensions(project.canvasWidth, project.canvasHeight)} px
-        </span>
-        <span className="rounded-full bg-accent/15 px-2.5 py-1 text-[12px] font-medium text-accent">
-          {ROLE_LABEL[project.role]}
-        </span>
-      </header>
-
-      <div className="flex min-h-0 flex-1">
-        <nav
-          aria-label="Tools (coming soon)"
-          className="hidden w-12 shrink-0 flex-col items-center gap-1 border-r border-line bg-panel py-2 md:flex"
-        >
-          {TOOLS.map((Icon, i) => (
-            <span
-              key={i}
-              aria-hidden
-              className="flex size-9 items-center justify-center rounded-control text-dim/40"
-            >
-              <Icon size={18} />
-            </span>
-          ))}
-        </nav>
-
-        <main className="relative flex min-w-0 flex-1 items-center justify-center overflow-hidden p-6 sm:p-10">
-          <div
-            data-testid="artboard"
-            role="img"
-            aria-label={`${project.name}, ${project.canvasWidth} by ${project.canvasHeight} pixels, ${
-              project.backgroundTransparent ? "transparent" : project.backgroundColor
-            } background`}
-            className={cn(
-              "max-h-full max-w-full shadow-[0_20px_60px_rgba(0,0,0,.55)] ring-1 ring-white/5",
-              project.backgroundTransparent && "checkerboard",
-            )}
-            style={{
-              aspectRatio: `${project.canvasWidth} / ${project.canvasHeight}`,
-              width: ratio >= 1 ? "min(100%, calc((100dvh - 10rem) * " + ratio + "))" : "auto",
-              height: ratio < 1 ? "min(100%, calc(100dvh - 10rem))" : "auto",
-              backgroundColor: project.backgroundTransparent ? undefined : project.backgroundColor,
-            }}
-          />
-          <p
-            role="status"
-            className="absolute bottom-4 left-1/2 w-[min(92%,28rem)] -translate-x-1/2 rounded-panel border border-line bg-panel/95 px-4 py-2.5 text-center text-[13px] text-dim shadow-xl backdrop-blur"
-          >
-            Your canvas is ready. Brushes and drawing tools arrive in the next update.
+          <p className="truncate text-[12px] text-dim tabular-nums max-sm:hidden">
+            {formatDimensions(project.canvasWidth, project.canvasHeight)} px ·{" "}
+            <span>{ROLE_LABEL[project.role]}</span>
           </p>
-        </main>
+        </div>
       </div>
+
+      <div className="pointer-events-auto flex shrink-0 items-center gap-0.5 rounded-full bg-paper p-1.5">
+        <BarButton
+          label="Undo (⌘Z)"
+          onClick={() => studio.undo()}
+          disabled={!state.canUndo}
+          icon={<Undo2 size={18} />}
+        />
+        <BarButton
+          label="Redo (⇧⌘Z)"
+          onClick={() => studio.redo()}
+          disabled={!state.canRedo}
+          icon={<Redo2 size={18} />}
+        />
+        <div className="mx-0.5 h-6 w-px bg-midnight/10" aria-hidden />
+        <ZoomMenu studio={studio} state={state} />
+        <BarButton
+          label="Fit to screen (⌘0)"
+          onClick={() => studio.fit()}
+          icon={<Maximize size={18} />}
+          className="max-[359px]:hidden"
+        />
+      </div>
+    </header>
+  );
+}
+
+function ZoomMenu({ studio, state }: { studio: Studio; state: StudioState }) {
+  const presets = [0.25, 0.5, 1, 2, 4];
+  return (
+    <DropdownMenu.Root>
+      <DropdownMenu.Trigger
+        title="Zoom"
+        data-testid="zoom-level"
+        className="h-10 min-w-14 rounded-full px-2.5 text-[13px] font-semibold tabular-nums hover:bg-daylight"
+      >
+        {Math.round(state.zoom * 100)}%
+      </DropdownMenu.Trigger>
+      <DropdownMenu.Portal>
+        <DropdownMenu.Content align="end" sideOffset={8} className={menuContent}>
+          <DropdownMenu.Item
+            className={menuItem}
+            onSelect={(e) => {
+              e.preventDefault();
+              studio.zoomBy(1);
+            }}
+          >
+            <ZoomIn size={15} aria-hidden /> <span className="flex-1">Zoom in</span>
+            <kbd className="text-paper/60">⌘+</kbd>
+          </DropdownMenu.Item>
+          <DropdownMenu.Item
+            className={menuItem}
+            onSelect={(e) => {
+              e.preventDefault();
+              studio.zoomBy(-1);
+            }}
+          >
+            <ZoomOut size={15} aria-hidden /> <span className="flex-1">Zoom out</span>
+            <kbd className="text-paper/60">⌘−</kbd>
+          </DropdownMenu.Item>
+          <DropdownMenu.Separator className="mx-2 my-1 h-px bg-paper/15" />
+          <DropdownMenu.Item className={menuItem} onSelect={() => studio.fit()}>
+            <span className="flex-1">Fit to screen</span>
+            <kbd className="text-paper/60">⌘0</kbd>
+          </DropdownMenu.Item>
+          <DropdownMenu.Item className={menuItem} onSelect={() => studio.actualSize()}>
+            <span className="flex-1">Actual pixels</span>
+            <kbd className="text-paper/60">⌘1</kbd>
+          </DropdownMenu.Item>
+          <DropdownMenu.Separator className="mx-2 my-1 h-px bg-paper/15" />
+          {presets.map((z) => (
+            <DropdownMenu.Item key={z} className={menuItem} onSelect={() => studio.zoomTo(z)}>
+              {z * 100}%
+            </DropdownMenu.Item>
+          ))}
+        </DropdownMenu.Content>
+      </DropdownMenu.Portal>
+    </DropdownMenu.Root>
+  );
+}
+
+function BarButton({
+  label,
+  onClick,
+  icon,
+  disabled,
+  className,
+}: {
+  label: string;
+  onClick: () => void;
+  icon: React.ReactNode;
+  disabled?: boolean;
+  className?: string;
+}) {
+  return (
+    <button
+      type="button"
+      aria-label={label}
+      title={label}
+      onClick={onClick}
+      disabled={disabled}
+      className={cn(
+        "flex size-10 items-center justify-center rounded-full hover:bg-daylight disabled:opacity-30",
+        className,
+      )}
+    >
+      {icon}
+    </button>
+  );
+}
+
+/* ------------------------------------------------------------------ tools */
+
+function ToolButton({
+  studio,
+  state,
+  tool,
+  compact,
+}: {
+  studio: Studio;
+  state: StudioState;
+  tool: (typeof TOOLS)[number];
+  compact?: boolean;
+}) {
+  const active = state.tool === tool.id;
+  const Icon = tool.icon;
+  const disabled = state.readOnly && tool.id !== "hand";
+  return (
+    <button
+      type="button"
+      aria-label={`${tool.label} (${tool.key})`}
+      title={`${tool.label} (${tool.key})`}
+      aria-pressed={active}
+      disabled={disabled}
+      onClick={() => studio.setTool(tool.id)}
+      className={cn(
+        "flex shrink-0 items-center justify-center rounded-full transition-colors disabled:opacity-30",
+        compact ? "size-10 max-[359px]:size-9" : "size-11 [@media(max-height:560px)]:size-9",
+        active ? "bg-midnight text-sunshine" : "hover:bg-daylight",
+      )}
+    >
+      <Icon size={20} />
+    </button>
+  );
+}
+
+function DockButton({
+  label,
+  onClick,
+  icon,
+}: {
+  label: string;
+  onClick: () => void;
+  icon: React.ReactNode;
+}) {
+  return (
+    <button
+      type="button"
+      aria-label={label}
+      onClick={onClick}
+      className="flex size-10 shrink-0 items-center justify-center rounded-full hover:bg-daylight max-[359px]:size-9"
+    >
+      {icon}
+    </button>
+  );
+}
+
+/* ---------------------------------------------------------------- notices */
+
+/** Above this, drawing and opening get noticeably slower on phones and older laptops. */
+const LARGE_CANVAS_PIXELS = 16_777_216; // 4096 × 4096
+
+function Notices({ state, project }: { state: StudioState; project: ProjectDTO }) {
+  const [penDismissed, setPenDismissed] = useState(false);
+  const [largeDismissed, setLargeDismissed] = useState(false);
+  const items: { key: string; text: string; tone: "info" | "warn"; dismiss?: () => void }[] = [];
+  if (state.status === "ready" && state.save === "memory-only")
+    items.push({
+      key: "mem",
+      tone: "warn",
+      text: "This browser can't store drawings, so nothing you draw here is saved. Use a regular (non-private) window.",
+    });
+  if (state.status === "ready" && state.save === "error")
+    items.push({
+      key: "err",
+      tone: "warn",
+      text: "Couldn't save on this device. Free some storage space; your drawing stays open while you do.",
+    });
+  if (
+    state.status === "ready" &&
+    !largeDismissed &&
+    project.canvasWidth * project.canvasHeight > LARGE_CANVAS_PIXELS
+  )
+    items.push({
+      key: "large",
+      tone: "info",
+      text: "Large canvas: zooming out and undoing can be slower on phones and older computers.",
+      dismiss: () => setLargeDismissed(true),
+    });
+  if (state.penNotice && !penDismissed)
+    items.push({
+      key: "pen",
+      tone: "info",
+      text: "Pen pressure unavailable: this pen or browser doesn't report pressure, so lines keep an even width.",
+      dismiss: () => setPenDismissed(true),
+    });
+  if (
+    state.status === "ready" &&
+    state.blocked &&
+    state.tool !== "hand" &&
+    state.tool !== "eyedropper"
+  )
+    items.push({ key: "blocked", tone: "info", text: blockedText(state.blocked) });
+  if (!items.length) return null;
+  return (
+    <div className="pointer-events-none absolute inset-x-3 bottom-[132px] z-20 flex flex-col items-center gap-2 md:bottom-20">
+      {items.map((n) => (
+        <p
+          key={n.key}
+          role={n.tone === "warn" ? "alert" : "status"}
+          className={cn(
+            "pointer-events-auto flex max-w-lg items-center gap-3 rounded-full py-2.5 pr-2.5 pl-5 text-[13px] font-semibold",
+            n.tone === "warn" ? "bg-tangerine text-midnight" : "bg-midnight text-paper",
+          )}
+        >
+          <span className="py-0.5">{n.text}</span>
+          {n.dismiss && (
+            <button
+              type="button"
+              aria-label="Dismiss"
+              onClick={n.dismiss}
+              className="flex size-7 shrink-0 items-center justify-center rounded-full bg-paper/15"
+            >
+              <X size={14} />
+            </button>
+          )}
+        </p>
+      ))}
+    </div>
+  );
+}
+
+const blockedText = (reason: string) =>
+  reason === "View only"
+    ? "View only: you can look around, but not draw on this canvas."
+    : `${reason}. Pick another layer or change it in the Layers panel.`;
+
+/* --------------------------------------------------------------- perf HUD */
+
+/** `?perf=1`: live renderer numbers for testing on real devices. Read-only, no controls. */
+function PerfHud({ studio }: { studio: Studio }) {
+  const sample = useSyncExternalStore(studio.subscribePerf, studio.getPerf, studio.getPerf);
+  if (!sample) return null;
+  const s = sample.stats;
+  const rows: [string, string][] = [
+    ["frames drawn/s", sample.fps.toFixed(0)],
+    ["last frame CPU", `${s.lastFrameMs.toFixed(1)} ms`],
+    ["tiles", `${s.tilesResident} / ${s.tileBudget}`],
+    ["evictions", String(s.evictions)],
+    ["cache rebuilds", String(s.cacheRebuilds)],
+    ["stroke buffer", s.strokeFormat ?? "none"],
+    ["idle", s.idle ? "yes" : "no"],
+    ["status", s.status],
+  ];
+  return (
+    <div
+      data-testid="perf-hud"
+      aria-label="Performance numbers"
+      className="pointer-events-none absolute top-20 left-3 z-30 rounded-2xl bg-midnight/85 px-3 py-2 font-mono text-[11px] leading-5 text-paper md:left-20"
+    >
+      <p className="max-w-56 truncate text-paper/70">{sample.gpu}</p>
+      {rows.map(([k, v]) => (
+        <p key={k} className="flex justify-between gap-4">
+          <span className="text-paper/70">{k}</span>
+          <span>{v}</span>
+        </p>
+      ))}
     </div>
   );
 }

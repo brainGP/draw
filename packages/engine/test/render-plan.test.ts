@@ -9,9 +9,13 @@ import { newStore, strokeOp, TEST_BRUSH, USER } from "./fixtures/doc";
 
 const HASH = "a".repeat(64);
 
-describe("render plan (what M2 can draw)", () => {
-  it("draws fill patches; strokes, shapes, text, raster and clipped ops are pending; unknown/invalid skipped", async () => {
+describe("render plan (what the renderer can draw)", () => {
+  it("draws fills, round-tip strokes and erasers; texture tips, shapes and clips are pending; unknown/invalid skipped", async () => {
     const brush = await prepareBrush(TEST_BRUSH);
+    const textured = await prepareBrush({
+      ...TEST_BRUSH,
+      tip: { shape: "texture", textureId: "chalk", roundness: 1, angle: 0 },
+    });
     const base = {
       v: 1 as const,
       by: USER,
@@ -26,9 +30,14 @@ describe("render plan (what M2 can draw)", () => {
       at: [5, -3] as [number, number],
       params: { tolerance: 0, contiguous: true, sampleAll: false, gap: 0, aa: false, color: 0 },
     };
+    const s1 = strokeOp(brush, { bbox: [10, 20, 30, 40] });
+    const s2 = strokeOp(brush, { cont: s1.id, bbox: [35, 5, 10, 10] }); // continuation
     const plan = planLayer(
       [
-        strokeOp(brush),
+        s1,
+        s2,
+        strokeOp(textured),
+        strokeOp({ hash: "x".repeat(22), params: TEST_BRUSH }), // brush not in the document
         fill,
         { ...fill, id: newId(), clip: HASH },
         { ...fill, id: newId(), patch: "b".repeat(64) }, // no BlobRef
@@ -38,12 +47,28 @@ describe("render plan (what M2 can draw)", () => {
       ],
       (h) =>
         h === HASH ? { mime: "image/png", w: 30, h: 20, bytes: 100, kind: "patch" } : undefined,
+      (h) => (h === brush.hash ? brush.params : h === textured.hash ? textured.params : undefined),
     );
     expect(plan.sources).toEqual([
+      {
+        kind: "stroke",
+        opId: s1.id,
+        opIds: [s1.id, s2.id],
+        samples: [s1.samples, s2.samples],
+        brush: brush.params,
+        brushHash: brush.hash,
+        color: s1.color,
+        seed: s1.seed,
+        x: 10,
+        y: 5,
+        w: 35,
+        h: 55,
+      },
       { kind: "patch", opId: fill.id, hash: HASH, x: 5, y: -3, w: 30, h: 20 },
     ]);
-    expect(plan.pending).toEqual({ stroke: 1, clip: 1 });
-    expect(plan.missingRef).toBe(1);
+    expect(plan.opIds).toHaveLength(10);
+    expect(plan.pending).toEqual({ "texture tips (later)": 1, clip: 1 });
+    expect(plan.missingRef).toBe(2);
     expect(plan.unknown).toBe(2);
     expect(plan.invalid).toBe(1);
   });

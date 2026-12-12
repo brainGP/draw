@@ -26,12 +26,12 @@ export default defineConfig({
     // cross-browser workspace E2E arrives with the workspace UI in M5.
     {
       name: "firefox",
-      testMatch: /engine-(probe|doc|render)\.spec\.ts/,
+      testMatch: /(engine-(probe|doc|render|draw|m4)|strokes-stress)\.spec\.ts/,
       use: { ...devices["Desktop Firefox"] },
     },
     {
       name: "webkit",
-      testMatch: /engine-(probe|doc|render)\.spec\.ts/,
+      testMatch: /(engine-(probe|doc|render|draw|m4)|strokes-stress)\.spec\.ts/,
       use: { ...devices["Desktop Safari"] },
     },
   ],

@@ -11,8 +11,8 @@ export function QuotaMeter() {
   const full = used >= limit;
   return (
     <div>
-      <div className="mb-1.5 flex items-baseline justify-between text-[12px]">
-        <span className="text-dim">Canvases</span>
+      <div className="mb-2 flex items-baseline justify-between text-[13px] font-semibold">
+        <span>Canvases</span>
         <span
           className={cn("tabular-nums", full ? "text-danger" : "text-fg")}
           data-testid="quota-label"
@@ -26,12 +26,12 @@ export function QuotaMeter() {
         aria-valuemin={0}
         aria-valuemax={limit}
         aria-valuenow={used}
-        className="h-1.5 overflow-hidden rounded-full bg-elev"
+        className="h-3 overflow-hidden rounded-full bg-paper"
       >
         <div
           className={cn(
             "h-full rounded-full transition-[width] duration-300",
-            full ? "bg-danger" : "bg-accent",
+            full ? "bg-tangerine" : "bg-grass",
           )}
           style={{ width: `${pct}%` }}
         />

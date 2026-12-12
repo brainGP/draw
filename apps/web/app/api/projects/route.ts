@@ -1,4 +1,5 @@
 import { readJson, withRoute } from "@/lib/api/route";
+import { projectCreateLimiter } from "@/lib/api/rate-limit";
 import { createProject, listProjects } from "@/lib/projects/service";
 
 const noStore = { "Cache-Control": "private, no-store" };
@@ -11,6 +12,7 @@ export const GET = withRoute({}, async ({ req, user }) => {
 
 /** POST /api/projects: create a canvas (enforces the per-user limit). */
 export const POST = withRoute({}, async ({ req, user }) => {
+  projectCreateLimiter.check(user!.id);
   const project = await createProject(user!.id, await readJson(req));
   return Response.json({ project }, { status: 201, headers: noStore });
 });

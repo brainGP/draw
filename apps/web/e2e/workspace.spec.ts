@@ -1,0 +1,452 @@
+import type { Page } from "@playwright/test";
+import { expect, test } from "./fixtures";
+
+/**
+ * M5/M6 workspace workflows through the real UI (mouse input, the production build, an
+ * isolated in-memory database). Drawing results are checked with the app's own eyedropper,
+ * which samples the composited canvas.
+ */
+
+async function openCanvas(page: Page, url: string) {
+  await page.goto(url);
+  await expect(page.getByTestId("workspace")).toHaveAttribute("data-status", "ready", {
+    timeout: 45_000,
+  });
+}
+
+/** Canvas-space helper: the artboard is fitted on open, so use fractions of its box. */
+async function canvasBox(page: Page) {
+  return (await page.getByTestId("artboard").boundingBox())!;
+}
+
+async function drawLine(page: Page, from: [number, number], to: [number, number], steps = 24) {
+  await page.mouse.move(from[0], from[1]);
+  await page.mouse.down();
+  for (let i = 1; i <= steps; i++) {
+    await page.mouse.move(
+      from[0] + ((to[0] - from[0]) * i) / steps,
+      from[1] + ((to[1] - from[1]) * i) / steps,
+    );
+  }
+  await page.mouse.up();
+}
+
+/** Picks the colour at a point with the eyedropper; returns the hex shown on the rail. */
+async function sample(page: Page, x: number, y: number) {
+  await page.keyboard.press("i");
+  await page.mouse.click(x, y);
+  const dot = page.getByRole("button", { name: /^Current colour #/ }).first();
+  const label = (await dot.getAttribute("aria-label"))!;
+  return label.replace("Current colour ", "");
+}
+
+async function setHex(page: Page, value: string) {
+  const input = page.getByLabel("Hex").first();
+  await input.fill(value);
+  await input.blur();
+}
+
+test.describe("workspace (desktop)", () => {
+  test.use({ viewport: { width: 1440, height: 900 } });
+
+  test("draw → add layer → reorder → hide → undo, then reload restores the artwork from this device", async ({
+    page,
+    makeUser,
+    signIn,
+    seedProject,
+  }) => {
+    const ada = await makeUser("Ada");
+    const id = await seedProject(ada, {
+      name: "Studio test",
+      canvasWidth: 800,
+      canvasHeight: 600,
+      backgroundColor: "#ffffff",
+    });
+    await signIn(page, ada);
+    await openCanvas(page, `/canvas/${id}`);
+    await expect(page.getByTestId("save-status")).toHaveAttribute("data-state", "saved", {
+      timeout: 15_000,
+    });
+
+    const b = await canvasBox(page);
+    // The fitted artboard sits centered; draw well inside it.
+    const cx = b.x + b.width / 2;
+    const cy = b.y + b.height / 2;
+
+    // Ink pen, big and opaque, in a known colour.
+    await page.getByTestId("brush-menu").filter({ visible: true }).click();
+    await page.getByRole("menuitem", { name: "Ink pen" }).click();
+    await setHex(page, "#ff7040");
+    const size = page.getByRole("slider", { name: /Size/ });
+    await size.fill(String(Math.sqrt(60)));
+    await drawLine(page, [cx - 150, cy], [cx + 150, cy]);
+    expect(await sample(page, cx, cy)).toBe("#ff7040");
+
+    // New layer above, paint a different colour across the first stroke.
+    await page.getByRole("button", { name: "Add layer" }).click();
+    await expect(page.getByTestId("layer-row")).toHaveCount(2);
+    await expect(page.getByTestId("layer-row").first()).toHaveAttribute("data-selected", "true");
+    await page.keyboard.press("b");
+    await setHex(page, "#59acff");
+    await drawLine(page, [cx, cy - 120], [cx, cy + 120]);
+    expect(await sample(page, cx, cy)).toBe("#59acff");
+
+    // Move the new layer below Layer 1: the orange stroke is on top at the crossing.
+    await page.getByRole("button", { name: "Move Layer 2 down" }).click();
+    await expect(page.getByTestId("layer-row").first()).toContainText("Layer 1");
+    expect(await sample(page, cx, cy)).toBe("#ff7040");
+
+    // Hide Layer 1: the blue stroke shows again.
+    await page.getByRole("button", { name: "Hide Layer 1" }).click();
+    expect(await sample(page, cx, cy)).toBe("#59acff");
+    // Drawing on a hidden layer is refused, with an explanation.
+    await page.getByRole("button", { name: "Layer 1", exact: true }).click();
+    await page.keyboard.press("b");
+    await expect(page.getByText(/This layer is hidden/)).toBeVisible();
+
+    // Undo the hide (⌘/Ctrl+Z): orange on top again.
+    await page.keyboard.press("ControlOrMeta+z");
+    await expect(page.getByRole("button", { name: "Hide Layer 1" })).toBeVisible();
+    expect(await sample(page, cx, cy)).toBe("#ff7040");
+
+    // Eraser over the crossing on Layer 1 reveals the blue below.
+    await page.keyboard.press("e");
+    await page.getByRole("slider", { name: /Size/ }).fill(String(Math.sqrt(80)));
+    await drawLine(page, [cx - 20, cy], [cx + 20, cy], 8);
+    expect(await sample(page, cx, cy)).toBe("#59acff");
+
+    // Everything is saved locally; reload restores it from IndexedDB.
+    await expect(page.getByTestId("save-status")).toHaveAttribute("data-state", "saved", {
+      timeout: 15_000,
+    });
+    await page.reload();
+    await openCanvas(page, `/canvas/${id}`);
+    await expect(page.getByTestId("layer-row")).toHaveCount(2);
+    const b2 = await canvasBox(page);
+    expect(await sample(page, b2.x + b2.width / 2, b2.y + b2.height / 2)).toBe("#59acff");
+    expect(await sample(page, b2.x + b2.width / 2 - 120, b2.y + b2.height / 2)).toBe("#ff7040");
+  });
+
+  test("viewers can look around but every drawing control is disabled", async ({
+    page,
+    makeUser,
+    signIn,
+    seedProject,
+    db,
+  }) => {
+    const owner = await makeUser("Olga");
+    const vi = await makeUser("Vi");
+    const id = await seedProject(owner, { name: "Shared piece" });
+    await db.collection("projects").updateOne({ _id: id }, {
+      $push: {
+        collaborators: { userId: vi.id, role: "viewer", addedBy: owner.id, addedAt: new Date() },
+      },
+    } as never);
+    await signIn(page, vi);
+    await openCanvas(page, `/canvas/${id}`);
+    await expect(page.getByText("View only", { exact: false }).first()).toBeVisible();
+    await expect(page.getByRole("button", { name: "Brush (B)" }).first()).toBeDisabled();
+    await expect(page.getByRole("button", { name: "Add layer" })).toBeDisabled();
+    await expect(page.getByRole("button", { name: /^Undo/ })).toBeDisabled();
+  });
+});
+
+test.describe("studio controls (Phase 2)", () => {
+  test.use({ viewport: { width: 1440, height: 900 } });
+
+  test("brush ring follows the pointer at brush size × zoom; colours swap; layers duplicate", async ({
+    page,
+    makeUser,
+    signIn,
+    seedProject,
+  }) => {
+    const ada = await makeUser("Ada");
+    const id = await seedProject(ada, { name: "Controls", canvasWidth: 800, canvasHeight: 600 });
+    await signIn(page, ada);
+    await openCanvas(page, `/canvas/${id}`);
+    const b = await canvasBox(page);
+    const ring = page.getByTestId("brush-cursor");
+
+    // Ring diameter = brush size × zoom, at several zoom levels.
+    for (const zoom of ["50%", "100%", "200%"]) {
+      await page.getByTestId("zoom-level").click();
+      await page.getByRole("menuitem", { name: zoom, exact: true }).click();
+      await page.mouse.move(b.x + b.width / 2, b.y + b.height / 2);
+      await expect(ring).toHaveCSS("opacity", "1");
+      const scale = parseInt(zoom) / 100;
+      const size = Number(
+        (await page.getByRole("slider", { name: /Size/ }).getAttribute("aria-valuetext"))!.replace(
+          " px",
+          "",
+        ),
+      );
+      const w = await ring.evaluate((el) => el.getBoundingClientRect().width);
+      expect(Math.abs(w - size * scale)).toBeLessThan(1.5);
+    }
+    // ] grows the brush and the ring with it; the system cursor is hidden under the ring.
+    const before = await ring.evaluate((el) => el.getBoundingClientRect().width);
+    await page.keyboard.press("BracketRight");
+    await page.mouse.move(b.x + b.width / 2 + 3, b.y + b.height / 2);
+    await expect
+      .poll(() => ring.evaluate((el) => el.getBoundingClientRect().width))
+      .toBeGreaterThan(before);
+    await expect(page.getByTestId("artboard")).toHaveAttribute("data-brush-cursor", "ring");
+    // The eraser ring is dashed; the hand tool has no ring.
+    await page.keyboard.press("e");
+    await page.mouse.move(b.x + b.width / 2 + 6, b.y + b.height / 2);
+    await expect(ring).toHaveAttribute("data-kind", "eraser");
+    await page.keyboard.press("h");
+    await page.mouse.move(b.x + b.width / 2 + 9, b.y + b.height / 2);
+    await expect(ring).toHaveCSS("opacity", "0");
+
+    // Primary/secondary: pick a colour, swap with X, swap back with the back disc.
+    await page.keyboard.press("b");
+    await setHex(page, "#ff8cbc");
+    const primary = () =>
+      page
+        .getByRole("button", { name: /^Current colour #/ })
+        .first()
+        .getAttribute("aria-label");
+    expect(await primary()).toBe("Current colour #ff8cbc");
+    await page.mouse.move(b.x + 5, b.y + 5);
+    await page.keyboard.press("x");
+    expect(await primary()).toBe("Current colour #ffffff");
+    await page
+      .getByRole("button", { name: /^Secondary colour #ff8cbc/ })
+      .first()
+      .click();
+    expect(await primary()).toBe("Current colour #ff8cbc");
+
+    // The colour square changes the colour by keyboard too.
+    const square = page.getByTestId("sv-square").first();
+    await square.focus();
+    await page.keyboard.press("ArrowDown");
+    expect(await primary()).not.toBe("Current colour #ff8cbc");
+
+    // Draw, duplicate the layer from its menu, then undo the duplicate in one step.
+    await drawLine(
+      page,
+      [b.x + b.width * 0.3, b.y + b.height / 2],
+      [b.x + b.width * 0.7, b.y + b.height / 2],
+    );
+    await page.getByRole("button", { name: "More for Layer 1" }).click();
+    await page.getByRole("menuitem", { name: "Duplicate" }).click();
+    await expect(page.getByTestId("layer-row")).toHaveCount(2);
+    await expect(page.getByTestId("layer-row").first()).toContainText("Layer 1 copy");
+    await page.keyboard.press("ControlOrMeta+z");
+    await expect(page.getByTestId("layer-row")).toHaveCount(1);
+
+    // Blend mode is a dropdown.
+    await page.getByTestId("blend-select").click();
+    await page.getByRole("option", { name: "Multiply" }).click();
+    await expect(page.getByTestId("blend-select")).toContainText("Multiply");
+  });
+});
+
+test.describe("lasso fill (Phase 3)", () => {
+  test.use({ viewport: { width: 1280, height: 800 } });
+
+  test("draw around an area to fill it; undo removes it; locked layers refuse", async ({
+    page,
+    makeUser,
+    signIn,
+    seedProject,
+  }) => {
+    const ada = await makeUser("Ada");
+    const id = await seedProject(ada, {
+      name: "Lasso",
+      canvasWidth: 800,
+      canvasHeight: 600,
+      backgroundColor: "#ffffff",
+    });
+    await signIn(page, ada);
+    await openCanvas(page, `/canvas/${id}?e2e=1`);
+    const b = await canvasBox(page);
+    const cx = b.x + b.width / 2;
+    const cy = b.y + b.height / 2;
+    await setHex(page, "#62d962");
+    await page.keyboard.press("l");
+    await expect(page.getByTestId("workspace")).toHaveAttribute("data-tool", "lasso");
+    await expect(page.getByTestId("tool-options")).toContainText("Draw around an area");
+
+    // Trace a rough circle around the centre and release.
+    await page.mouse.move(cx + 120, cy);
+    await page.mouse.down();
+    for (let i = 1; i <= 48; i++) {
+      const a = (i / 48) * Math.PI * 2;
+      await page.mouse.move(cx + Math.cos(a) * 120, cy + Math.sin(a) * 90);
+    }
+    await page.mouse.up();
+    expect(await sample(page, cx, cy)).toBe("#62d962");
+    expect(await sample(page, cx + 200, cy)).toBe("#ffffff");
+    const diff = await page.evaluate(() =>
+      (
+        window as unknown as { __dtStudio: { liveVsRebuild(): Promise<{ bad: number }> } }
+      ).__dtStudio.liveVsRebuild(),
+    );
+    expect(diff.bad).toBe(0);
+
+    // One undo step removes the whole fill.
+    await page.keyboard.press("ControlOrMeta+z");
+    expect(await sample(page, cx, cy)).toBe("#ffffff");
+
+    // A locked layer refuses the fill and says why.
+    await page.getByRole("button", { name: "More for Layer 1" }).click();
+    await page.getByRole("menuitem", { name: "Lock" }).click();
+    await page.keyboard.press("l");
+    await expect(page.getByText(/This layer is locked/)).toBeVisible();
+    await page.mouse.move(cx + 60, cy);
+    await page.mouse.down();
+    for (let i = 1; i <= 16; i++) {
+      const a = (i / 16) * Math.PI * 2;
+      await page.mouse.move(cx + Math.cos(a) * 60, cy + Math.sin(a) * 60);
+    }
+    await page.mouse.up();
+    expect(await sample(page, cx, cy)).toBe("#ffffff");
+  });
+});
+
+test.describe("local data (M7)", () => {
+  test.use({ viewport: { width: 1280, height: 800 } });
+
+  const localDocs = (page: Page) =>
+    page.evaluate(async () =>
+      (await indexedDB.databases()).map((d) => d.name ?? "").filter((n) => n.startsWith("dt-doc:")),
+    );
+
+  test("deleting a canvas forever also deletes its artwork from this device (F9)", async ({
+    page,
+    makeUser,
+    signIn,
+    seedProject,
+  }) => {
+    const ada = await makeUser("Ada");
+    const keep = await seedProject(ada, { name: "Keeper" });
+    const gone = await seedProject(ada, { name: "Old draft" });
+    await signIn(page, ada);
+    for (const id of [keep, gone]) {
+      await openCanvas(page, `/canvas/${id}`);
+      const b = await canvasBox(page);
+      await drawLine(
+        page,
+        [b.x + b.width * 0.3, b.y + b.height / 2],
+        [b.x + b.width * 0.7, b.y + b.height / 2],
+      );
+      await expect(page.getByTestId("save-status")).toHaveAttribute("data-state", "saved", {
+        timeout: 15_000,
+      });
+    }
+    await page.goto("/lobby");
+    expect((await localDocs(page)).sort()).toEqual([`dt-doc:${keep}`, `dt-doc:${gone}`].sort());
+
+    await page.getByRole("button", { name: "Actions for Old draft" }).click();
+    await page.getByRole("menuitem", { name: "Delete" }).click();
+    await page
+      .getByRole("dialog", { name: "Delete canvas?" })
+      .getByRole("button", { name: "Delete" })
+      .click();
+    // Moving to Recently deleted keeps the artwork (it can be restored).
+    expect(await localDocs(page)).toContain(`dt-doc:${gone}`);
+    await page.goto("/lobby?view=trash");
+    await page.getByRole("button", { name: "Actions for Old draft" }).click();
+    await page.getByRole("menuitem", { name: "Delete forever" }).click();
+    await page
+      .getByRole("dialog", { name: "Delete forever?" })
+      .getByRole("button", { name: "Delete forever" })
+      .click();
+    await expect.poll(() => localDocs(page)).toEqual([`dt-doc:${keep}`]);
+  });
+
+  test("sign-out asks, and can remove every drawing from this device", async ({
+    page,
+    makeUser,
+    signIn,
+    seedProject,
+  }) => {
+    const ada = await makeUser("Ada");
+    const id = await seedProject(ada, { name: "Private sketch" });
+    await signIn(page, ada);
+    await openCanvas(page, `/canvas/${id}`);
+    const b = await canvasBox(page);
+    await drawLine(
+      page,
+      [b.x + b.width * 0.3, b.y + b.height / 2],
+      [b.x + b.width * 0.7, b.y + b.height / 2],
+    );
+    await expect(page.getByTestId("save-status")).toHaveAttribute("data-state", "saved", {
+      timeout: 15_000,
+    });
+    await page.goto("/settings");
+    await page.getByRole("button", { name: "Sign out", exact: true }).click();
+    const dialog = page.getByRole("dialog", { name: "Sign out" });
+    await expect(dialog).toContainText("1 drawing saved in this browser");
+    await dialog.getByRole("button", { name: "Cancel" }).click();
+    await expect(dialog).toBeHidden();
+    expect(await localDocs(page)).toEqual([`dt-doc:${id}`]);
+
+    await page.getByRole("button", { name: "Sign out", exact: true }).click();
+    await dialog
+      .getByRole("button", { name: "Sign out and remove drawings from this device" })
+      .click();
+    await expect(page).toHaveURL(/\/$/);
+    expect(await localDocs(page)).toEqual([]);
+    // The session is gone too.
+    await page.goto("/lobby");
+    await expect(page).toHaveURL(/\/login/);
+  });
+
+  test("?perf=1 shows the renderer HUD; without it there is none", async ({
+    page,
+    makeUser,
+    signIn,
+    seedProject,
+  }) => {
+    const ada = await makeUser("Ada");
+    const id = await seedProject(ada, { name: "Perf", canvasWidth: 5000, canvasHeight: 5000 });
+    await signIn(page, ada);
+    await openCanvas(page, `/canvas/${id}`);
+    await expect(page.getByText(/^Large canvas:/)).toBeVisible();
+    await expect(page.getByTestId("perf-hud")).toHaveCount(0);
+    await openCanvas(page, `/canvas/${id}?perf=1`);
+    await expect(page.getByTestId("perf-hud")).toContainText("tiles");
+  });
+});
+
+test.describe("workspace (phone)", () => {
+  test.use({ viewport: { width: 390, height: 844 }, hasTouch: true });
+
+  test("bottom dock, sheets and drawing fit a phone screen", async ({
+    page,
+    makeUser,
+    signIn,
+    seedProject,
+  }) => {
+    const ada = await makeUser("Ada");
+    const id = await seedProject(ada, {
+      name: "Pocket sketch",
+      canvasWidth: 1080,
+      canvasHeight: 1920,
+    });
+    await signIn(page, ada);
+    await openCanvas(page, `/canvas/${id}`);
+    expect(
+      await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth),
+    ).toBe(true);
+    const dock = page.getByRole("navigation", { name: "Tools" }).last();
+    await expect(dock).toBeInViewport();
+    await dock.getByRole("button", { name: "Layers" }).click();
+    const sheet = page.getByRole("dialog", { name: "Layers" });
+    await expect(sheet.getByTestId("layer-row")).toHaveCount(1);
+    await sheet.getByRole("button", { name: "Add layer" }).click();
+    await expect(sheet.getByTestId("layer-row")).toHaveCount(2);
+    await sheet.getByRole("button", { name: "Close" }).last().click();
+    await expect(sheet).toBeHidden();
+    const b = await canvasBox(page);
+    await drawLine(
+      page,
+      [b.x + b.width * 0.3, b.y + b.height * 0.5],
+      [b.x + b.width * 0.7, b.y + b.height * 0.5],
+    );
+    await expect(page.getByRole("button", { name: /^Undo/ })).toBeEnabled();
+  });
+});

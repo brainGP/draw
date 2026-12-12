@@ -8,6 +8,7 @@ import {
   type InfiniteData,
 } from "@tanstack/react-query";
 import { z } from "zod";
+import { deleteLocalDrawing } from "@/lib/drawing/local-data";
 import { apiFetch } from "@/lib/api/api-fetch";
 import type { ApiSortKey, ProjectScope } from "./constants";
 import {
@@ -153,6 +154,8 @@ export function usePurgeProject() {
   return useMutation({
     mutationFn: (id: string) => projectsApi.purge(id),
     onMutate: (id) => patchLists(qc, (items) => items.filter((p) => p.id !== id)),
+    // F9: the artwork of a purged canvas lives in this browser; delete that copy too.
+    onSuccess: (_r, id) => deleteLocalDrawing(id),
     onError: (_e, _v, rollback) => rollback?.(),
     onSettled: invalidate,
   });

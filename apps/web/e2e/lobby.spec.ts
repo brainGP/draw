@@ -41,8 +41,17 @@ test.describe("lobby workflows", () => {
 
     await expect(page).toHaveURL(/\/canvas\/[a-f0-9]{24}$/);
     await expect(page.getByTestId("workspace-title")).toHaveText("Moonlit harbor");
-    await expect(page.getByTestId("artboard")).toHaveCSS("background-color", "rgb(244, 239, 230)");
+    await expect(page.getByTestId("workspace")).toHaveAttribute("data-status", "ready", {
+      timeout: 30_000,
+    });
     await expect(page.getByText("Owner", { exact: true })).toBeVisible();
+    // The canvas background is the chosen colour: sample it with the eyedropper.
+    await page.getByRole("button", { name: "Eyedropper (I)" }).first().click();
+    const box = (await page.getByTestId("artboard").boundingBox())!;
+    await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+    await expect(
+      page.getByRole("button", { name: "Current colour #f4efe6" }).first(),
+    ).toBeVisible();
 
     await page.getByRole("link", { name: "Back to lobby" }).click();
     const card = page.getByTestId("project-card").filter({ hasText: "Moonlit harbor" });

@@ -1,17 +1,22 @@
 import type { ComponentProps } from "react";
 import { cn } from "@/lib/utils";
 
+/** Pills (DESIGN.md). Text on a colour fill is always Midnight; white only on Midnight. */
 const variants = {
-  primary: "bg-accent text-white hover:bg-accent-strong",
-  secondary: "border border-line bg-elev text-fg hover:border-dim",
+  primary: "bg-midnight text-paper hover:bg-[#2a2a33]",
+  secondary: "bg-elev text-fg hover:bg-[#dcdcf0]",
   ghost: "text-dim hover:bg-elev hover:text-fg",
-  danger: "border border-danger/40 text-danger hover:bg-danger/10",
+  danger: "bg-danger/10 text-danger hover:bg-danger/15",
+  sky: "bg-sky text-midnight hover:brightness-105",
+  grass: "bg-grass text-midnight hover:brightness-105",
+  bubblegum: "bg-bubblegum text-midnight hover:brightness-105",
+  sunshine: "bg-sunshine text-midnight hover:brightness-105",
 } as const;
 
 const sizes = {
-  sm: "h-8 px-3 text-[13px]",
-  md: "h-10 px-4 text-sm",
-  lg: "h-12 px-5 text-[15px]",
+  sm: "h-9 px-4 text-[13px]",
+  md: "h-11 px-5 text-sm",
+  lg: "h-14 px-7 text-base",
 } as const;
 
 export type ButtonProps = ComponentProps<"button"> & {
@@ -25,8 +30,8 @@ export function buttonClasses({
   className,
 }: Pick<ButtonProps, "variant" | "size" | "className"> = {}) {
   return cn(
-    "inline-flex items-center justify-center gap-2 rounded-control font-medium whitespace-nowrap",
-    "transition-colors duration-150 disabled:pointer-events-none disabled:opacity-50",
+    "inline-flex items-center justify-center gap-2 rounded-full font-semibold whitespace-nowrap",
+    "transition-[background-color,filter,transform] duration-150 active:scale-[0.97] disabled:pointer-events-none disabled:opacity-50",
     variants[variant],
     sizes[size],
     className,

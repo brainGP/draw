@@ -1,0 +1,283 @@
+import { Session } from "node:inspector/promises";
+import { describe, expect, it, vi } from "vitest";
+import { DAB_STRIDE, generateDabs, type DabList } from "../src/brush/dabs";
+import { prepareBrush } from "../src/doc/store";
+import type { StrokeOp } from "../src/doc/types";
+import { planLayer, type StrokeSource } from "../src/render/sources";
+import { concatSamples } from "../src/stroke/samples";
+import { decodeSamples, MAX_SAMPLES_PER_OP } from "../src/stroke/smp1";
+import { BrushTool, type StrokeRenderer } from "../src/tools/brush-tool";
+import { newStore, TEST_BRUSH, USER } from "./fixtures/doc";
+import { trace } from "./fixtures/traces";
+
+/** Records the renderer calls the tool makes (the GPU side is covered by Playwright). */
+class FakeRenderer implements StrokeRenderer {
+  log: string[] = [];
+  dabs: DabList | null = null;
+  added = 0;
+  beginLiveStroke(layerId: string, _b: unknown, _c: number, dabs: DabList) {
+    this.dabs = dabs;
+    this.log.push(`begin ${layerId}`);
+  }
+  liveDabsAdded() {
+    this.added++;
+  }
+  cancelLiveStroke() {
+    this.log.push("cancel");
+  }
+  commitLiveStroke(opIds: readonly string[]) {
+    this.log.push(`commit ${opIds.length}`);
+  }
+  invalidate(layerId: string) {
+    this.log.push(`invalidate ${layerId}`);
+  }
+}
+
+async function setup(params = TEST_BRUSH) {
+  const store = newStore();
+  const renderer = new FakeRenderer();
+  const tool = new BrushTool({ store, renderer, author: USER, seed: () => 1234 });
+  tool.brush = await prepareBrush(params);
+  tool.layerId = "L1";
+  tool.color = 0x3366cc;
+  return { store, renderer, tool };
+}
+
+const PEN = { pressure: true, tilt: true, twist: false };
+const MOUSE = { pressure: false, tilt: false, twist: false };
+
+function draw(tool: BrushTool, n: number, ch = PEN) {
+  expect(tool.begin(ch, 1)).toBe(true);
+  for (const s of trace(n, { pressure: true, tilt: true, time: true, seed: 9 }))
+    tool.move(s.x, s.y, s.pressure!, s.tiltX!, s.tiltY!, 0, s.t!);
+  return tool.end();
+}
+
+const bytes = (d: DabList) => new Uint8Array(d.data.buffer, 0, d.n * DAB_STRIDE * 4).slice();
+
+describe("BrushTool commit", () => {
+  it("commits one stroke op in one undo step, merged by the renderer first", async () => {
+    const { store, renderer, tool } = await setup();
+    const r = draw(tool, 150);
+    expect(r?.opIds).toHaveLength(1);
+    expect(renderer.log).toEqual(["begin L1", "commit 1"]);
+    const ops = store.ops("L1") as StrokeOp[];
+    expect(ops).toHaveLength(1);
+    expect(ops[0]).toMatchObject({ k: "stroke", by: USER, color: 0x3366cc, seed: 1234 });
+    expect(store.canUndo()).toBe(true);
+    store.undo();
+    expect(store.ops("L1")).toHaveLength(0);
+  });
+
+  it("keeps the brush, colour and layer it started with when they change mid-stroke", async () => {
+    // Regression: the studio prepares brushes asynchronously and [ ] resize mid-stroke; the
+    // stored op must describe the stroke that was drawn, or a later tile rebuild changes it
+    // (an ink line stored as an eraser vanished).
+    const { store, tool } = await setup();
+    const started = tool.brush!;
+    const eraser = await prepareBrush({ ...TEST_BRUSH, size: 31, eraser: true });
+    expect(tool.begin(PEN, 1)).toBe(true);
+    let i = 0;
+    for (const s of trace(120, { pressure: true, tilt: true, time: true, seed: 9 })) {
+      if (i++ === 60) {
+        tool.brush = eraser;
+        tool.color = 0xff0000;
+        tool.layerId = "nope";
+      }
+      tool.move(s.x, s.y, s.pressure!, s.tiltX!, s.tiltY!, 0, s.t!);
+    }
+    expect(tool.end()?.opIds).toHaveLength(1);
+    const op = (store.ops("L1") as StrokeOp[])[0];
+    expect(op.brush).toBe(started.hash);
+    expect(op.color).toBe(0x3366cc);
+  });
+
+  it("live ≡ replay: the committed op regenerates exactly the dabs drawn live", async () => {
+    const { store, renderer, tool } = await setup();
+    draw(tool, 300);
+    const liveDabs = bytes(renderer.dabs!);
+    const plan = planLayer(
+      store.ops("L1"),
+      () => undefined,
+      (h) => store.brush(h),
+    );
+    const src = plan.sources[0] as StrokeSource;
+    const replay = generateDabs(src.brush, src.seed, concatSamples(src.samples.map(decodeSamples)));
+    expect(Buffer.compare(bytes(replay), liveDabs)).toBe(0);
+    // The op bbox covers every dab.
+    const [x, y, w, h] = (store.ops("L1")[0] as StrokeOp).bbox;
+    expect([x, y, x + w, y + h]).toEqual([
+      Math.floor(replay.minX),
+      Math.floor(replay.minY),
+      Math.ceil(replay.maxX),
+      Math.ceil(replay.maxY),
+    ]);
+  });
+
+  it("strokes past 65 535 samples split into continuation ops that replay as one", async () => {
+    const { store, renderer, tool } = await setup({ ...TEST_BRUSH, spacing: 2, size: 2 });
+    tool.begin(MOUSE, 1);
+    const n = MAX_SAMPLES_PER_OP + 10;
+    for (let i = 0; i < n; i++)
+      tool.move((i % 2000) * 0.5, Math.floor(i / 2000) * 3, 0.5, 0, 0, 0, i * 4);
+    const r = tool.end()!;
+    expect(r.opIds).toHaveLength(2);
+    const ops = store.ops("L1") as StrokeOp[];
+    expect(ops[1].cont).toBe(ops[0].id);
+    const src = planLayer(
+      ops,
+      () => undefined,
+      (h) => store.brush(h),
+    ).sources;
+    expect(src).toHaveLength(1);
+    const s = src[0] as StrokeSource;
+    const replay = generateDabs(s.brush, s.seed, concatSamples(s.samples.map(decodeSamples)));
+    expect(Buffer.compare(bytes(replay), bytes(renderer.dabs!))).toBe(0);
+  });
+
+  it("mouse strokes carry no pressure channel (pressure is never simulated)", async () => {
+    const { store, tool } = await setup();
+    draw(tool, 50, MOUSE);
+    const d = decodeSamples((store.ops("L1")[0] as StrokeOp).samples);
+    expect(d.pressure).toBeUndefined();
+    expect(d.tiltX).toBeUndefined();
+    expect(d.dt).toBeDefined();
+  });
+
+  it("cancel commits nothing", async () => {
+    const { store, renderer, tool } = await setup();
+    tool.begin(PEN, 1);
+    tool.move(1, 1, 0.5, 0, 0, 0, 1);
+    tool.move(9, 9, 0.5, 0, 0, 0, 9);
+    tool.cancel();
+    expect(tool.end()).toBeNull();
+    expect(store.ops("L1")).toHaveLength(0);
+    expect(renderer.log).toEqual(["begin L1", "cancel"]);
+  });
+
+  it("refuses to draw with brushes the renderer can't draw, without a layer, or read-only", async () => {
+    const { tool, store } = await setup({
+      ...TEST_BRUSH,
+      grain: { textureId: "g", scale: 1, depth: 0.5 },
+    });
+    expect(tool.begin(PEN, 1)).toBe(false);
+    tool.brush = await prepareBrush(TEST_BRUSH);
+    tool.layerId = null;
+    expect(tool.begin(PEN, 1)).toBe(false);
+    tool.layerId = "L1";
+    store.transact("local", (tx) => tx.updateLayer("L1", { locked: true }));
+    expect(tool.canDraw()).toEqual({ ok: false, reason: "layer locked" });
+    store.transact("local", (tx) => tx.updateLayer("L1", { locked: false, visible: false }));
+    expect(tool.canDraw()).toEqual({ ok: false, reason: "layer hidden" });
+    store.transact("local", (tx) => tx.updateLayer("L1", { visible: true }));
+    expect(tool.begin(PEN, 1)).toBe(true);
+    tool.cancel();
+    store.doc.getMap("meta").set("schemaVersion", 999); // a newer document opens read-only
+    expect(store.readOnly).toBe(true);
+    expect(tool.begin(PEN, 1)).toBe(false);
+  });
+
+  it("a failed commit makes the renderer rebuild the layer", async () => {
+    const { store, tool, renderer } = await setup();
+    expect(tool.begin(PEN, 1)).toBe(true);
+    for (const p of trace(20, { pressure: true, tilt: true, time: true, seed: 9 }))
+      tool.move(p.x, p.y, p.pressure!, p.tiltX!, p.tiltY!, 0, p.t!);
+    // The document rejects the commit (e.g. storage or validation failure).
+    const spy = vi.spyOn(store, "transact").mockImplementation(() => {
+      throw new Error("rejected");
+    });
+    expect(() => tool.end()).toThrow("rejected");
+    spy.mockRestore();
+    expect(renderer.log.at(-1)).toBe("invalidate L1");
+  });
+});
+
+describe("P3: pointermove handler work (filter → samples → dabs)", () => {
+  type Frame = { functionName: string; url: string; lineNumber: number };
+  type Node = { callFrame: Frame; selfSize: number; children: Node[] };
+
+  /**
+   * Bytes allocated with an engine source frame (src/stroke, src/brush, src/tools, src/input)
+   * on the stack, from V8's sampling heap profiler, including objects already collected. Test
+   * and runner allocations (vitest's own bookkeeping) are excluded by construction.
+   */
+  async function engineAllocations(run: () => void) {
+    const session = new Session();
+    session.connect();
+    await session.post("HeapProfiler.enable");
+    await session.post("HeapProfiler.startSampling", {
+      samplingInterval: 64,
+      includeObjectsCollectedByMajorGC: true,
+      includeObjectsCollectedByMinorGC: true,
+    } as never);
+    run();
+    const { profile } = (await session.post("HeapProfiler.stopSampling")) as {
+      profile: { head: Node };
+    };
+    session.disconnect();
+    const ours = /\/src\/(stroke|brush|tools|input|core)\//;
+    const hits: string[] = [];
+    let bytes = 0;
+    const walk = (n: Node, inEngine: string | null) => {
+      const here = ours.test(n.callFrame.url)
+        ? `${n.callFrame.functionName}@${n.callFrame.url.split("/src/")[1]}:${n.callFrame.lineNumber}`
+        : inEngine;
+      if (here && n.selfSize > 0) {
+        bytes += n.selfSize;
+        hits.push(`${here} ${n.selfSize} B`);
+      }
+      for (const c of n.children) walk(c, here);
+    };
+    walk(profile.head, null);
+    return { bytes, hits };
+  }
+
+  it("allocates nothing per event in steady state and stays far under 1 ms per event", async () => {
+    const { tool } = await setup({
+      ...TEST_BRUSH,
+      size: 200,
+      spacing: 0.05,
+      smoothing: 0.5,
+      stabilization: 0.3,
+    });
+    const N = 30_000;
+    const pts = trace(N, { pressure: true, tilt: true, time: true, seed: 4 });
+    const X = new Float64Array(pts.map((p) => p.x));
+    const Y = new Float64Array(pts.map((p) => p.y));
+    const P = new Float64Array(pts.map((p) => p.pressure!));
+    const T = new Float64Array(pts.map((p) => p.t!));
+    const v = tool.input;
+    // What the router does per coalesced sample: fill the input slot, call moveInput().
+    const event = (i: number) => {
+      v[0] = X[i];
+      v[1] = Y[i];
+      v[2] = P[i];
+      v[3] = 20;
+      v[4] = -10;
+      v[6] = T[i];
+      tool.moveInput();
+    };
+    const stroke = (from: number, to: number) => {
+      for (let i = from; i < to; i++) event(i);
+    };
+    // Warm up: JIT tiers, and the one-time growth of the reusable sample/dab buffers.
+    for (let r = 0; r < 3; r++) {
+      tool.begin(PEN, 1);
+      stroke(0, N);
+      tool.cancel();
+    }
+    tool.begin(PEN, 1);
+    stroke(0, 1000);
+    const t0 = performance.now();
+    const { bytes, hits } = await engineAllocations(() => stroke(1000, N));
+    const msPerEvent = (performance.now() - t0) / (N - 1000);
+    tool.cancel();
+    console.log(
+      `P3: ${msPerEvent.toFixed(4)} ms/event (incl. profiler overhead); ` +
+        `${bytes} B sampled in engine frames over ${N - 1000} events`,
+    );
+    expect(msPerEvent).toBeLessThan(1);
+    expect(hits).toEqual([]);
+    expect(bytes).toBe(0);
+  });
+});
