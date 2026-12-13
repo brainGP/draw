@@ -65,6 +65,8 @@ export function ProjectPreview({
   className?: string;
   bare?: boolean;
 }) {
+  if (project.group && project.group.length > 1)
+    return <GroupPreview project={project} className={className} bare={bare} />;
   const ratio = project.canvasWidth / project.canvasHeight;
   // Fit inside a 4:3 frame (with padding unless bare), preserving the canvas aspect ratio.
   const frame = 4 / 3;
@@ -109,6 +111,94 @@ export function ProjectPreview({
           />
         )}
       </div>
+    </div>
+  );
+}
+
+/**
+ * A side-by-side room's drawings, all of them, in one 4:3 frame: laid out in the rows and
+ * columns that show each one biggest, yours first, each with its artist's colour. A chip
+ * says how many drew.
+ */
+function GroupPreview({
+  project,
+  className,
+  bare,
+}: {
+  project: ProjectDTO;
+  className?: string;
+  bare: boolean;
+}) {
+  const members = project.group!;
+  const shown = members.slice(0, 9);
+  const ratio = project.canvasWidth / project.canvasHeight;
+  // Pick the grid where each drawing is largest inside the frame (4 × 3 units, minus gaps).
+  const frameW = 4;
+  const frameH = 3;
+  const gap = 0.12;
+  let best = { cols: 1, rows: shown.length, w: 0, h: 0 };
+  for (let cols = 1; cols <= shown.length; cols++) {
+    const rows = Math.ceil(shown.length / cols);
+    const cellW = (frameW * (bare ? 1 : 0.88) - gap * (cols - 1)) / cols;
+    const cellH = (frameH * (bare ? 1 : 0.84) - gap * (rows - 1)) / rows;
+    const w = Math.min(cellW, cellH * ratio);
+    if (w > best.w) best = { cols, rows, w, h: w / ratio };
+  }
+  const pct = (v: number, of: number) => `${(v / of) * 100}%`;
+  return (
+    <div
+      className={cn(
+        "relative flex aspect-[4/3] items-center justify-center overflow-hidden",
+        bare ? "rounded-none" : ["rounded-panel", pasteboard(project.id)],
+        className,
+      )}
+      data-testid="group-preview"
+    >
+      <div
+        className="grid justify-center"
+        style={{
+          gridTemplateColumns: `repeat(${best.cols}, ${pct(best.w, frameW)})`,
+          gap: `${pct(gap, frameH)} ${pct(gap, frameW)}`,
+          width: "100%",
+          alignContent: "center",
+          height: "100%",
+          gridAutoRows: pct(best.h, frameH),
+        }}
+      >
+        {shown.map((m) => (
+          <div
+            key={m.id}
+            className={cn(
+              "relative overflow-hidden rounded-[6px]",
+              m.mine ? "ring-[3px] ring-midnight" : "ring-2 ring-midnight/10",
+              project.backgroundTransparent && "checkerboard",
+            )}
+            style={{
+              backgroundColor: project.backgroundTransparent ? undefined : project.backgroundColor,
+            }}
+            title={m.mine ? `${m.name} (you)` : m.name}
+          >
+            {m.thumbnailUrl && (
+              // eslint-disable-next-line @next/next/no-img-element -- private API image
+              <img
+                src={m.thumbnailUrl}
+                alt=""
+                loading="lazy"
+                decoding="async"
+                className="absolute inset-0 h-full w-full object-cover"
+              />
+            )}
+            <span
+              aria-hidden
+              className="absolute right-1 bottom-1 size-2.5 rounded-full ring-2 ring-paper"
+              style={{ background: m.color }}
+            />
+          </div>
+        ))}
+      </div>
+      <span className="absolute top-2 left-2 rounded-full bg-paper px-2 py-0.5 text-[11px] font-bold">
+        Side by side · {members.length}
+      </span>
     </div>
   );
 }

@@ -534,3 +534,14 @@ State: the engine owns its document and tool state and exposes `subscribe/getSna
 - **Phone sheets** (Brush, Colour, Layers in the workspace) use the shared `components/ui/bottom-sheet.tsx`.
   - They slide up and slide away.
   - They close with ×, a tap outside, Escape, or a drag down from the grab bar or top row, like the dialogs on the canvases page (the same `sheetDrag`).
+
+## Side-by-side drawings stay together (2026-12-14)
+
+- **On the canvases page** your canvas from a side-by-side room is one card showing everyone's drawing from that room. They're laid out in whichever rows and columns show each one biggest, yours first (outlined), each with its artist's colour, with a "Side by side · 3" chip. The others' canvases don't get cards of their own (see "Only your canvases" above).
+- **Opening it** shows your canvas with everyone else's beside it, as they were laid out while drawing together. The view first fits all of them (and so does Fit to screen).
+  - You can only draw on yours; theirs are to look at. Each friend sees the same group from their own card and can only change their own.
+  - While the room still exists the others update live; after it expires they show as last saved.
+- **How:**
+  - Room canvases now keep their room's mode (`Project.roomMode`, no index). Canvases made before this take it from the room while the room still exists.
+  - The group is found through the canvases shared with you (the existing collaborator index) and sent as `ProjectDTO.group`.
+  - The canvas page lays it out with the room's `SurfaceCanvases`, which now also works without a live room connection.

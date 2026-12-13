@@ -144,6 +144,47 @@ describe("read, list, search, sort, paginate", () => {
     await expectApiError(getProject(ada, "not-an-id"), 404);
   });
 
+  it("groups a side-by-side room's drawings on your own canvas, even after the room expired", async () => {
+    const ada = await makeUser("Ada");
+    const bob = await makeUser("Bob");
+    const cy = await makeUser("Cy");
+    const roomId = new Types.ObjectId();
+    const mine = await createProject(ada, input("Ada's"));
+    const bobs = await createProject(bob, input("Bob's"));
+    const cys = await createProject(cy, input("Cy's"));
+    for (const id of [mine.id, bobs.id, cys.id])
+      await Project.updateOne({ _id: id }, { $set: { roomId, roomMode: "side-by-side" } });
+    await share(bobs.id, ada, "viewer");
+    await share(cys.id, ada, "viewer");
+    await share(mine.id, bob, "viewer");
+
+    const items = (await listProjects(ada, {})).items;
+    expect(items.map((p) => p.name)).toEqual(["Ada's"]); // one card
+    const group = items[0].group!;
+    expect(group.map((m) => [m.name, m.mine])).toEqual([
+      ["Ada", true],
+      ["Bob", false],
+      ["Cy", false],
+    ]);
+    expect(group.every((m) => m.color.startsWith("#"))).toBe(true);
+    // Opening it carries the group too; theirs stay view-only.
+    expect((await getProject(ada, mine.id)).group).toHaveLength(3);
+    expect((await getProject(ada, bobs.id)).role).toBe("viewer");
+    expect((await getProject(ada, bobs.id)).group).toBeNull();
+    // Bob sees his own group from his side (he can see Ada's, not Cy's).
+    const bobGroup = (await listProjects(bob, {})).items[0].group!;
+    expect(bobGroup.map((m) => m.name)).toEqual(["Bob", "Ada"]);
+
+    // Other room kinds (a battle) stay a single canvas.
+    const battle = new Types.ObjectId();
+    const b1 = await createProject(ada, input("Ada battle"));
+    const b2 = await createProject(bob, input("Bob battle"));
+    for (const id of [b1.id, b2.id])
+      await Project.updateOne({ _id: id }, { $set: { roomId: battle } });
+    await share(b2.id, ada, "viewer");
+    expect((await getProject(ada, b1.id)).group).toBeNull();
+  });
+
   it("keeps friends' room drawings you only watched out of All canvases", async () => {
     const ada = await makeUser("Ada");
     const bob = await makeUser("Bob");

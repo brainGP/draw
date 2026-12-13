@@ -8,6 +8,8 @@ import { CanvasDoc } from "@/models/CanvasDoc";
 import { CanvasUpdate } from "@/models/CanvasUpdate";
 import { ProjectOpen } from "@/models/ProjectOpen";
 import { User } from "@/models/User";
+import { Room } from "@/models/Room";
+import { PARTICIPANT_COLORS } from "@/lib/rooms/constants";
 import { can, roleFor, type ProjectAction } from "./authz";
 import { MAX_PROJECTS_PER_USER, NAME_MAX, THUMBNAIL_MAX_BYTES } from "./constants";
 import { decodeCursor, encodeCursor } from "./cursor";
@@ -147,6 +149,7 @@ function toDTO(
     deletedAt: p.deletedAt ? p.deletedAt.toISOString() : null,
     drawingStartedAt: p.drawingStartedAt ? p.drawingStartedAt.toISOString() : null,
     roomId: p.roomId ? p.roomId.toString() : null,
+    group: null,
   };
 }
 
@@ -163,15 +166,102 @@ async function openedByUser(userId: string, projectIds: Types.ObjectId[]): Promi
 }
 
 async function toDTOs(projects: LeanProject[], userId: string, opened?: OpenedMap) {
-  const [people, openedMap] = await Promise.all([
+  const [people, openedMap, groups] = await Promise.all([
     peopleById(projects.flatMap((p) => [p.ownerId, p.lastEditedBy])),
     opened ??
       openedByUser(
         userId,
         projects.map((p) => p._id),
       ),
+    sideBySideGroups(projects, userId),
   ]);
-  return projects.map((p) => toDTO(p, userId, people, openedMap));
+  return projects.map((p) => ({
+    ...toDTO(p, userId, people, openedMap),
+    group: groups.get(p._id.toString()) ?? null,
+  }));
+}
+
+type GroupMember = NonNullable<ProjectDTO["group"]>[number];
+
+/**
+ * For each of your own canvases from a side-by-side room: everyone's drawing from that room
+ * that you can see (yours first, then by when they were made). Found through the canvases
+ * shared with you (the collaborator index), so it works after the room has expired; the
+ * room, while it exists, gives each person their colour.
+ */
+async function sideBySideGroups(
+  projects: LeanProject[],
+  userId: string,
+): Promise<Map<string, GroupMember[]>> {
+  const out = new Map<string, GroupMember[]>();
+  const me = new Types.ObjectId(userId);
+  const own = projects.filter((p) => p.roomId && p.ownerId.equals(me) && !p.deletedAt);
+  if (own.length === 0) return out;
+  const roomIds = [...new Set(own.map((p) => p.roomId!.toString()))].map(
+    (id) => new Types.ObjectId(id),
+  );
+  const rooms = await Room.find({ _id: trusted({ $in: roomIds }) })
+    .select({ mode: 1, participants: 1 })
+    .lean<
+      {
+        _id: Types.ObjectId;
+        mode: string;
+        participants: { userId: Types.ObjectId; color: string; name: string }[];
+      }[]
+    >();
+  const roomById = new Map(rooms.map((r) => [r._id.toString(), r]));
+  const sbs = own.filter(
+    (p) => (p.roomMode ?? roomById.get(p.roomId!.toString())?.mode ?? null) === "side-by-side",
+  );
+  if (sbs.length === 0) return out;
+  const others = await Project.find({
+    "collaborators.userId": me,
+    deletedAt: null,
+    roomId: trusted({
+      $in: [...new Set(sbs.map((p) => p.roomId!.toString()))].map((id) => new Types.ObjectId(id)),
+    }),
+  })
+    .sort({ _id: 1 }) // made in the room's order
+    .lean<LeanProject[]>();
+  // Named as in the room: their username (what friends saw while drawing).
+  const ownerIds = [...new Set([...sbs, ...others].map((p) => p.ownerId.toString()))];
+  const users = await User.find({
+    _id: trusted({ $in: ownerIds.map((u) => new Types.ObjectId(u)) }),
+  })
+    .select({ name: 1, image: 1, username: 1 })
+    .lean<(LeanPerson & { username?: string | null })[]>();
+  const people = new Map(users.map((u) => [u._id.toString(), u]));
+  for (const p of sbs) {
+    const room = roomById.get(p.roomId!.toString());
+    const members = [
+      p,
+      ...others.filter((o) => o.roomId?.equals(p.roomId!) && !o.ownerId.equals(me)),
+    ];
+    out.set(
+      p._id.toString(),
+      members.map((m, i) => {
+        const owner = people.get(m.ownerId.toString());
+        return {
+          id: m._id.toString(),
+          userId: m.ownerId.toString(),
+          name:
+            room?.participants.find((x) => x.userId.equals(m.ownerId))?.name ??
+            owner?.username ??
+            owner?.name ??
+            "Someone",
+          image: owner?.image ?? null,
+          color:
+            room?.participants.find((x) => x.userId.equals(m.ownerId))?.color ??
+            PARTICIPANT_COLORS[i % PARTICIPANT_COLORS.length],
+          thumbnailUrl: m.thumbnailFileId
+            ? `/api/projects/${m._id}/thumbnail?v=${m.thumbnailFileId.toString()}`
+            : null,
+          mine: m.ownerId.equals(me),
+        };
+      }),
+    );
+  }
+  return out;
 }
 
 /** Records that `userId` opened `projectId` now. Idempotent; safe under concurrent calls. */
@@ -207,6 +297,8 @@ const SORTS = {
 export const inTransaction = withTxn;
 
 export type RoomCanvasSpec = {
+  /** The room's mode, kept on the canvas (see Project `roomMode`). */
+  roomMode?: string;
   ownerId: Types.ObjectId;
   ownerName: string;
   name: string;
@@ -258,6 +350,7 @@ export async function createRoomCanvases(
           })),
           lastEditedBy: spec.ownerId,
           roomId: spec.roomId,
+          roomMode: spec.roomMode ?? null,
           // The server writes the canvas's first state, so artwork exists from the start.
           drawingStartedAt: now,
         },

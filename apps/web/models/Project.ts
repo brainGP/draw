@@ -77,6 +77,11 @@ const ProjectSchema = new Schema(
      * (`canvasupdates`) and synced live. Missing on solo canvases = null.
      */
     roomId: { type: Schema.Types.ObjectId, ref: "Room", default: null },
+    /**
+     * The kind of room that made it ("side-by-side"…), so its group can still be shown once
+     * the room itself has expired. Missing on solo canvases, game canvases and older ones.
+     */
+    roomMode: { type: String, default: null },
   },
   { timestamps: true, collection: "projects" },
 );

@@ -259,9 +259,11 @@ function surfaceSlot(i: number, w: number, h: number) {
  * Everyone's canvas, laid out on your drawing surface: yours first, then the others next to
  * it, at most 4 to a row. They pan and zoom with your view; your pen only draws on yours.
  */
-function SurfaceCanvases({
+export function SurfaceCanvases({
   studio,
   conn,
+  roomId,
+  fitAll = false,
   me,
   person,
   people,
@@ -271,7 +273,9 @@ function SurfaceCanvases({
   onWatch,
 }: {
   studio: Studio;
-  conn: RoomConnection;
+  /** Null after the room has expired (then `roomId`): the drawings as last saved. */
+  conn: RoomConnection | null;
+  roomId?: string;
   me: Me;
   person: (id: string) => { name: string; color: string } | null;
   /** Everyone with a canvas, you first. */
@@ -280,7 +284,10 @@ function SurfaceCanvases({
   height: number;
   /** Who you're watching (shown big at the side). */
   pins: string[];
-  onWatch: (userId: string) => void;
+  /** Without it there's no Watch button (nothing live to follow). */
+  onWatch?: (userId: string) => void;
+  /** Fit (on open and "Fit to screen") frames every canvas, not just yours. */
+  fitAll?: boolean;
 }) {
   const planeRef = useRef<HTMLDivElement>(null);
   const chipRefs = useRef(new Map<string, HTMLDivElement>());
@@ -311,6 +318,16 @@ function SurfaceCanvases({
       off();
     };
   }, [studio, place]);
+
+  const count = people.length;
+  useEffect(() => {
+    if (!fitAll) return;
+    const cols = Math.min(count, SURFACE_COLS);
+    const rows = Math.ceil(count / SURFACE_COLS);
+    const gap = Math.round(width * SURFACE_GAP);
+    studio.setFitArea({ w: cols * width + (cols - 1) * gap, h: rows * height + (rows - 1) * gap });
+    return () => studio.setFitArea(null);
+  }, [fitAll, studio, count, width, height]);
 
   const k = SURFACE_PREVIEW / Math.max(width, height);
   const inner = { w: width * k + 2 * PREVIEW_PAD, h: height * k + 2 * PREVIEW_PAD };
@@ -351,6 +368,7 @@ function SurfaceCanvases({
                     <MiniCanvas
                       canvasId={p.canvasId!}
                       conn={conn}
+                      roomId={roomId}
                       me={me}
                       person={person}
                       maxDpr={1}
@@ -386,7 +404,7 @@ function SurfaceCanvases({
               <span className="min-w-0 truncate pr-1 group-data-[compact=true]:hidden">
                 {you ? `${p.name} · You` : p.name}
               </span>
-              {!you && (
+              {!you && onWatch && (
                 <span className="flex shrink-0 items-center gap-1 group-data-[compact=true]:hidden">
                   <button
                     type="button"
@@ -1178,9 +1196,12 @@ export function MiniCanvas({
   maxDpr,
   budgeted = false,
   still = false,
+  roomId,
 }: {
   canvasId: string;
-  conn: RoomConnection;
+  /** Null once the room has expired (then give `roomId`): the drawing as last saved. */
+  conn: RoomConnection | null;
+  roomId?: string;
   me: Me;
   person: (id: string) => { name: string; color: string } | null;
   /** A picture, like a canvas card: the whole drawing, fitted; no panning or zooming, and
@@ -1233,6 +1254,7 @@ export function MiniCanvas({
       authors={authors}
       maxDpr={maxDpr}
       still={still}
+      roomId={conn?.id ?? roomId ?? ""}
     />
   );
 }
@@ -1247,10 +1269,12 @@ function MiniCanvasInner({
   authors,
   maxDpr,
   still = false,
+  roomId,
 }: {
   project: ProjectDTO;
   still?: boolean;
-  conn: RoomConnection;
+  roomId: string;
+  conn: RoomConnection | null;
   me: Me;
   person: (id: string) => { name: string; color: string } | null;
   follow: string | null;
@@ -1265,7 +1289,7 @@ function MiniCanvasInner({
       new Studio({
         project: { ...project, role: "viewer" },
         userId: me.id,
-        room: { roomId: conn.id, connection: conn, person },
+        room: { roomId, connection: conn, person },
         keyboard: false,
         maxDpr,
       }),
@@ -1284,7 +1308,7 @@ function MiniCanvasInner({
   // Dragging the view to look around pauses following for a few seconds.
   const heldUntil = useRef(0);
   useEffect(() => {
-    if (!follow) return;
+    if (!follow || !conn) return;
     const off = conn.onLive(project.id, (s) => {
       if (s.userId !== follow || s.pts.length < 3) return;
       if (Date.now() < heldUntil.current) return;

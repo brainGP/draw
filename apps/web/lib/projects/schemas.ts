@@ -132,6 +132,24 @@ export const ProjectDTO = z.object({
   drawingStartedAt: z.string().nullable(),
   /** The draw-together room this canvas belongs to (synced through the server), or null. */
   roomId: z.string().nullable(),
+  /**
+   * Your canvas from a side-by-side room: everyone's drawing from it (yours first), so the
+   * canvases page shows them as one card and the canvas opens with the others beside it.
+   */
+  group: z
+    .array(
+      z.object({
+        id: z.string(),
+        userId: z.string(),
+        name: z.string(),
+        image: z.string().nullable(),
+        color: z.string(),
+        thumbnailUrl: z.string().nullable(),
+        mine: z.boolean(),
+      }),
+    )
+    .nullable()
+    .default(null),
 });
 export type ProjectDTO = z.infer<typeof ProjectDTO>;
 

@@ -927,6 +927,14 @@ export class Studio {
     if (changed && this.fittedView) this.fit();
   }
   private fittedView = false;
+  /** What "fit" frames when it's more than the canvas (a group's drawings laid out beside it,
+   * starting at the canvas's top-left), or null for the canvas. */
+  private fitArea: { w: number; h: number } | null = null;
+  setFitArea(area: { w: number; h: number } | null) {
+    const same = area?.w === this.fitArea?.w && area?.h === this.fitArea?.h;
+    this.fitArea = area;
+    if (!same && (this.fittedView || !this.fitted)) this.fit();
+  }
 
   fit() {
     const r = this.renderer;
@@ -942,7 +950,8 @@ export class Studio {
     // drawing): views under 240 px keep 5% of their short side. The editor never is.
     const short = Math.min(box.w, box.h);
     const pad = short < 240 ? Math.max(2, Math.round(short * 0.05)) : 24;
-    const cam = this.engine.fitCamera({ w: box.w, h: box.h }, { w: m.width, h: m.height }, pad);
+    const area = this.fitArea ?? { w: m.width, h: m.height };
+    const cam = this.engine.fitCamera({ w: box.w, h: box.h }, area, pad);
     this.setCamera(this.engine.panBy(cam, box.x, box.y), true);
     this.fittedView = true;
   }

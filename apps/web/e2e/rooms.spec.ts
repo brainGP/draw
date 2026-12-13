@@ -233,6 +233,35 @@ test("side by side: everyone draws on their own canvas and watches the other liv
       .collection("canvasupdates")
       .findOne({ projectId: adaCanvas, compacted: false });
     expect(String(adaUpdate!.by)).toBe(String(ada.user.id));
+
+    // Afterwards (the room ended, then even expired): one card on the canvases page with
+    // both drawings, opening onto Bo's canvas with Ada's beside it, only Bo's to change.
+    await db.collection("rooms").updateOne({ code }, { $set: { status: "ended" } });
+    for (const gone of [false, true]) {
+      if (gone) await db.collection("rooms").deleteOne({ code });
+      await bo.page.goto("/canvas");
+      const card = bo.page.getByTestId("group-preview");
+      await expect(card).toHaveCount(1);
+      await expect(card.first()).toContainText("Side by side · 2");
+      await bo.page.goto(`/canvas/${String(boCanvas)}?e2e=1`);
+      await ready(bo.page);
+      await expect(bo.page.getByTestId("surface-tile")).toHaveCount(1);
+      await expect(bo.page.getByTestId("surface-tile")).toHaveAttribute(
+        "aria-label",
+        "ada's canvas",
+      );
+      await expect(bo.page.getByTestId("peek-artboard")).toHaveAttribute("data-status", "ready", {
+        timeout: 20_000,
+      });
+    }
+    const before = await db.collection("canvasupdates").countDocuments({ projectId: adaCanvas });
+    await scribble(bo.page);
+    await expect
+      .poll(() => db.collection("canvasupdates").countDocuments({ projectId: boCanvas }))
+      .toBeGreaterThan(2);
+    expect(await db.collection("canvasupdates").countDocuments({ projectId: adaCanvas })).toBe(
+      before,
+    );
   } finally {
     await ada.close();
     await bo.close();
