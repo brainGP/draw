@@ -5,7 +5,7 @@ import { createRoom, listMyRooms } from "@/lib/rooms/service";
 
 const noStore = { "Cache-Control": "private, no-store" };
 
-/** Rooms you're in that haven't ended (the lobby's "Live rooms"). */
+/** Rooms you're in that haven't ended ("Your rooms" on the canvases page). */
 export const GET = withRoute({}, async ({ user }) => {
   return Response.json({ rooms: await listMyRooms(user!.id) }, { headers: noStore });
 });

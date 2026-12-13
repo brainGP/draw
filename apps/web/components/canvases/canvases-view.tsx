@@ -1,12 +1,11 @@
 "use client";
 
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
-import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   FolderOpen,
   LayoutGrid,
   List,
-  Loader2,
   Plus,
   RefreshCw,
   Search,
@@ -15,6 +14,8 @@ import {
   X,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { cardClasses } from "@/components/ui/card";
+import { Heading, Text } from "@/components/ui/typography";
 import { useToast } from "@/components/ui/toast";
 import { ApiError } from "@/lib/api/errors";
 import {
@@ -30,14 +31,19 @@ import {
 import { type ProjectScope, type SortKey } from "@/lib/projects/constants";
 import type { ProjectDTO } from "@/lib/projects/schemas";
 import { DrawTogether } from "@/components/rooms/draw-together";
+import { useDebounced } from "@/lib/use-debounced";
 import { useHydrated } from "@/lib/use-hydrated";
+import { usePref } from "@/lib/use-pref";
 import { PageBanner } from "@/components/page-banner";
 
+import { PROJECT_GRID, ProjectGridSkeleton } from "./canvases-skeleton";
 import { NewCanvasDialog } from "./new-canvas-dialog";
 import { SortMenu } from "./sort-menu";
 import { ConfirmDialog, RenameDialog } from "./project-dialogs";
 import { ProjectCard, ProjectRow, type ProjectAction } from "./project-items";
 import { iconButtonClasses } from "@/components/ui/icon-button";
+import { Spinner } from "@/components/ui/spinner";
+import { headingClasses } from "@/components/ui/typography";
 
 type View = "home" | "shared" | "trash";
 type Layout = "grid" | "list";
@@ -48,43 +54,9 @@ const VIEW_META: Record<View, { title: string; scope: ProjectScope }> = {
   trash: { title: "Recently deleted", scope: "trash" },
 };
 
-/* ---------------------------------------------- persisted UI preferences */
-
-function usePref<T extends string>(key: string, fallback: T, allowed: readonly T[]) {
-  const value = useSyncExternalStore(
-    (cb) => {
-      window.addEventListener("storage", cb);
-      window.addEventListener(`pref:${key}`, cb);
-      return () => {
-        window.removeEventListener("storage", cb);
-        window.removeEventListener(`pref:${key}`, cb);
-      };
-    },
-    () => {
-      const v = localStorage.getItem(key) as T | null;
-      return v && allowed.includes(v) ? v : fallback;
-    },
-    () => fallback,
-  );
-  const set = (v: T) => {
-    localStorage.setItem(key, v);
-    window.dispatchEvent(new Event(`pref:${key}`));
-  };
-  return [value, set] as const;
-}
-
-function useDebounced<T>(value: T, ms: number) {
-  const [v, setV] = useState(value);
-  useEffect(() => {
-    const t = setTimeout(() => setV(value), ms);
-    return () => clearTimeout(t);
-  }, [value, ms]);
-  return v;
-}
-
 /* -------------------------------------------------------------- the view */
 
-export function LobbyView({
+export function CanvasesView({
   firstName,
   userId = null,
 }: {
@@ -102,12 +74,18 @@ export function LobbyView({
 
   const [search, setSearch] = useState("");
   const q = useDebounced(search.trim(), 250);
-  const [sort, setSort] = usePref<SortKey>("dt.lobby.sort", "updated", [
+  const [sort, setSort] = usePref<SortKey>(
+    "dt.canvases.sort",
     "updated",
-    "name",
-    "created",
-  ]);
-  const [layout, setLayout] = usePref<Layout>("dt.lobby.layout", "grid", ["grid", "list"]);
+    ["updated", "name", "created"],
+    "dt.lobby.sort",
+  );
+  const [layout, setLayout] = usePref<Layout>(
+    "dt.canvases.layout",
+    "grid",
+    ["grid", "list"],
+    "dt.lobby.layout",
+  );
 
   const listParams: ListParams = { scope: VIEW_META[view].scope, sort, q: q || undefined };
   const list = useProjectList(listParams);
@@ -251,7 +229,7 @@ export function LobbyView({
       {/* Recent */}
       {showRecent && recentItems.length > 0 && items.length > 4 && (
         <section aria-labelledby="recent-h" className="mt-8">
-          <h2 id="recent-h" className="mb-4 px-2 text-2xl font-bold">
+          <h2 id="recent-h" className={headingClasses("title", "mb-4 px-2")}>
             Recently opened
           </h2>
           <div className="grid grid-cols-2 gap-3 md:grid-cols-4 lg:gap-4">
@@ -265,7 +243,7 @@ export function LobbyView({
       {/* Toolbar */}
       <section aria-labelledby="all-h" className="mt-8">
         <div className="mb-4 flex flex-wrap items-center gap-2">
-          <h2 id="all-h" className="mr-auto px-2 text-2xl font-bold">
+          <h2 id="all-h" className={headingClasses("title", "mr-auto px-2")}>
             {view === "home" ? "All canvases" : "Canvases"}
           </h2>
           <div className="relative order-last w-full sm:order-none sm:w-64">
@@ -322,7 +300,7 @@ export function LobbyView({
 
         {/* Content */}
         {list.isPending ? (
-          <SkeletonGrid layout={layout} />
+          <ProjectGridSkeleton layout={layout} />
         ) : list.isError ? (
           <StateBox
             icon={<RefreshCw size={22} />}
@@ -341,16 +319,13 @@ export function LobbyView({
         ) : items.length === 0 ? (
           <EmptyState view={view} query={q} onCreate={() => setNewOpen(true)} atLimit={atLimit} />
         ) : layout === "grid" ? (
-          <div
-            data-testid="project-grid"
-            className="grid grid-cols-2 gap-3 sm:grid-cols-[repeat(auto-fill,minmax(210px,1fr))] lg:gap-4"
-          >
+          <div data-testid="project-grid" className={PROJECT_GRID}>
             {items.map((p, i) => (
               <ProjectCard key={p.id} project={p} onAction={onAction} index={i} />
             ))}
           </div>
         ) : (
-          <div className="overflow-hidden rounded-[32px] bg-paper p-2">
+          <div className={cardClasses({ padding: "sm", className: "settle-in overflow-hidden" })}>
             <div className="hidden items-center gap-4 px-3 py-3 text-[12px] font-medium text-dim sm:flex">
               <span className="w-20 shrink-0" />
               <span className="flex-1">Name</span>
@@ -375,9 +350,7 @@ export function LobbyView({
               onClick={() => list.fetchNextPage()}
               disabled={list.isFetchingNextPage}
             >
-              {list.isFetchingNextPage && (
-                <Loader2 size={16} className="animate-spin" aria-hidden />
-              )}
+              {list.isFetchingNextPage && <Spinner size={16} />}
               Load more
             </Button>
           </div>
@@ -416,7 +389,7 @@ export function LobbyView({
         title={confirm?.kind === "purge" ? "Delete forever?" : "Delete canvas?"}
         description={
           confirm?.kind === "purge"
-            ? `"${confirm.project.name}" will be permanently deleted, including the artwork saved on this device. This can't be undone.`
+            ? `"${confirm.project.name}" will be permanently deleted, with its artwork (online and on this device). This can't be undone.`
             : `"${confirm?.project.name}" will move to Recently deleted. You can restore it from there.`
         }
         confirmLabel={confirm?.kind === "purge" ? "Delete forever" : "Delete"}
@@ -443,12 +416,20 @@ function StateBox({
   action?: React.ReactNode;
 }) {
   return (
-    <div className="flex min-h-72 flex-col items-center justify-center rounded-[32px] bg-paper px-6 py-14 text-center">
-      <div className="flex size-16 items-center justify-center rounded-full bg-sunshine text-midnight">
+    <div
+      className={cardClasses({
+        padding: "none",
+        className:
+          "settle-in flex min-h-72 flex-col items-center justify-center px-6 py-14 text-center",
+      })}
+    >
+      <div className="float flex size-16 items-center justify-center rounded-full bg-sunshine text-midnight">
         {icon}
       </div>
-      <p className="mt-5 font-display text-2xl font-bold">{title}</p>
-      <p className="mt-2 max-w-sm text-[15px] text-dim">{body}</p>
+      <Heading as="p" className="mt-5">
+        {title}
+      </Heading>
+      <Text className="mt-2 max-w-sm">{body}</Text>
       {action && <div className="mt-5">{action}</div>}
     </div>
   );
@@ -503,33 +484,5 @@ function EmptyState({
         </Button>
       }
     />
-  );
-}
-
-function SkeletonGrid({ layout }: { layout: Layout }) {
-  if (layout === "list") {
-    return (
-      <div aria-hidden className="space-y-2">
-        {Array.from({ length: 6 }, (_, i) => (
-          <div key={i} className="h-16 animate-pulse rounded-[24px] bg-paper" />
-        ))}
-      </div>
-    );
-  }
-  return (
-    <div
-      aria-hidden
-      className="grid grid-cols-2 gap-3 sm:grid-cols-[repeat(auto-fill,minmax(210px,1fr))] lg:gap-4"
-    >
-      {Array.from({ length: 8 }, (_, i) => (
-        <div key={i} className="overflow-hidden rounded-[32px] bg-paper p-2">
-          <div className="aspect-[4/3] animate-pulse rounded-[24px] bg-elev/60" />
-          <div className="space-y-2 p-3">
-            <div className="h-3.5 w-2/3 animate-pulse rounded bg-elev" />
-            <div className="h-3 w-1/2 animate-pulse rounded bg-elev/70" />
-          </div>
-        </div>
-      ))}
-    </div>
   );
 }

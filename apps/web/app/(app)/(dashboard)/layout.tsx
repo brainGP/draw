@@ -5,19 +5,19 @@ import { QuotaMeter } from "@/components/dashboard/quota-meter";
 import { UserMenu } from "@/components/user-menu";
 import { requireUser } from "@/lib/auth/session";
 
-/** Lobby/profile shell: sidebar on desktop, top bar + slide-in navigation below `lg`. */
+/** Canvases/profile shell: sidebar on desktop, top bar + slide-in navigation below `lg`. */
 export default function DashboardLayout({ children }: { children: React.ReactNode }) {
   return (
     <div className="flex min-h-dvh flex-1">
       <aside className="sticky top-0 hidden h-dvh w-72 shrink-0 p-3 lg:flex">
-        <div className="flex min-w-0 flex-1 flex-col overflow-hidden rounded-[32px] bg-paper">
+        <div className="flex min-w-0 flex-1 flex-col overflow-hidden rounded-slab bg-paper">
           <div className="flex h-20 items-center px-6">
             <Brand href="/canvas" />
           </div>
           <Suspense fallback={<div className="flex-1" />}>
             <SidebarNav />
           </Suspense>
-          <div className="m-3 space-y-4 rounded-[24px] bg-daylight p-4">
+          <div className="m-3 space-y-4 rounded-panel bg-daylight p-4">
             <QuotaMeter />
             <Suspense fallback={<div className="h-9" aria-hidden />}>
               <SidebarUser />

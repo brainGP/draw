@@ -1,3 +1,4 @@
+import { gunzipSync, gzipSync } from "node:zlib";
 import { describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
 import { createDocStore, lassoFillOp, type YDocStore } from "@drawtogether/engine";
@@ -21,19 +22,36 @@ function draw(store: YDocStore, x = 0) {
 function fakeServer(seed: YDocStore) {
   const doc = new Y.Doc();
   Y.applyUpdate(doc, seed.encodeDiff());
-  const state = { offline: false, refuse: false, posts: 0 };
+  const state = {
+    offline: false,
+    refuse: false,
+    posts: 0,
+    gzipped: 0,
+    gzippedReplies: 0,
+    postTimes: [] as number[],
+  };
   const fetchImpl = vi.fn(async (url: string, init?: RequestInit) => {
     if (state.offline) throw new TypeError("Failed to fetch");
-    const body = new Uint8Array(init!.body as ArrayBuffer);
+    let body = new Uint8Array(init!.body as ArrayBuffer);
+    const headers = (init!.headers ?? {}) as Record<string, string>;
+    if (headers["X-Body-Encoding"] === "gzip") {
+      state.gzipped++;
+      body = new Uint8Array(gunzipSync(body));
+    }
     if (url.endsWith("/sync")) {
-      return new Response(
-        Y.encodeStateAsUpdate(doc, body.byteLength ? body : undefined) as BodyInit,
-        {
-          headers: { "X-State-Vector": Buffer.from(Y.encodeStateVector(doc)).toString("base64") },
+      // Like the real route: gzipped when large and the client asks for it.
+      const reply = Y.encodeStateAsUpdate(doc, body.byteLength ? body : undefined);
+      const zip = headers["X-Accept-Body-Encoding"] === "gzip" && reply.byteLength > 2048;
+      if (zip) state.gzippedReplies++;
+      return new Response((zip ? new Uint8Array(gzipSync(reply)) : reply) as BodyInit, {
+        headers: {
+          "X-State-Vector": Buffer.from(Y.encodeStateVector(doc)).toString("base64"),
+          ...(zip ? { "X-Body-Encoding": "gzip" } : {}),
         },
-      );
+      });
     }
     state.posts++;
+    state.postTimes.push(Date.now());
     if (state.refuse)
       return Response.json(
         { error: { message: "It's not your turn on this canvas" } },
@@ -140,5 +158,78 @@ describe("CanvasSync", () => {
     expect(() => sync.start(new Uint8Array())).not.toThrow();
     await vi.waitFor(() => expect(count(server.doc)).toBe(1));
     await sync.dispose();
+  });
+
+  describe("solo canvases", () => {
+    it("saves 2 s after a pause, and at least every 10 s while drawing", async () => {
+      vi.useFakeTimers();
+      try {
+        const server = fakeServer(initialized());
+        const store = createDocStore();
+        const sync = new CanvasSync({
+          store,
+          projectId: "p",
+          connection: null,
+          mode: "solo",
+          fetchImpl: server.fetchImpl,
+        });
+        sync.start(await sync.pull());
+        const t0 = Date.now();
+        draw(store);
+        await vi.advanceTimersByTimeAsync(1_500);
+        draw(store, 10); // pushes the save back
+        await vi.advanceTimersByTimeAsync(1_900);
+        expect(server.state.posts).toBe(0);
+        await vi.advanceTimersByTimeAsync(200);
+        expect(server.state.posts).toBe(1);
+        expect(count(server.doc)).toBe(2);
+
+        // Drawing without a pause still saves within 10 s.
+        const t1 = Date.now();
+        for (let i = 0; i < 14; i++) {
+          draw(store, 20 + i);
+          await vi.advanceTimersByTimeAsync(1_000);
+        }
+        expect(server.state.posts).toBeGreaterThanOrEqual(2);
+        expect(server.state.postTimes[1] - t1).toBeLessThanOrEqual(10_000);
+        expect(t1 - t0).toBeGreaterThan(0);
+        await sync.dispose();
+        expect(count(server.doc)).toBe(16);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("sends a canvas the server doesn't have yet, gzipped when large", async () => {
+      const server = fakeServer(createDocStore()); // nothing saved online yet
+      const store = initialized();
+      for (let i = 0; i < 150; i++) draw(store, i); // drawn before server saves existed
+      const sync = new CanvasSync({
+        store,
+        projectId: "p",
+        connection: null,
+        mode: "solo",
+        fetchImpl: server.fetchImpl,
+      });
+      sync.start(await sync.pull());
+      await sync.flush();
+      expect(count(server.doc)).toBe(150);
+      expect(server.state.gzipped).toBe(1);
+      await sync.dispose();
+
+      // Another device downloads it gzipped and gets every stroke.
+      const other = createDocStore();
+      const sync2 = new CanvasSync({
+        store: other,
+        projectId: "p",
+        connection: null,
+        mode: "solo",
+        fetchImpl: server.fetchImpl,
+      });
+      await sync2.pull();
+      expect(server.state.gzippedReplies).toBe(1);
+      expect(count(other.doc)).toBe(150);
+      await sync2.dispose();
+    });
   });
 });

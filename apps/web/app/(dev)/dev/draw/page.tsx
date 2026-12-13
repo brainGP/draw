@@ -4,6 +4,7 @@ import { connection } from "next/server";
 import { Suspense } from "react";
 import { DrawHarness } from "@/components/dev/draw-harness";
 import { devPagesEnabled } from "@/lib/dev-pages";
+import { headingClasses } from "@/components/ui/typography";
 
 export const metadata: Metadata = {
   title: "Drawing harness",
@@ -30,7 +31,7 @@ async function Gate() {
   return (
     <main className="px-4 py-6">
       <p className="text-[13px] text-dim">Developer page · not linked from the app</p>
-      <h1 className="mt-1 text-xl font-semibold">Drawing harness</h1>
+      <h1 className={headingClasses("section", "mt-1")}>Drawing harness</h1>
       <p className="mt-1 text-[13px] text-dim">
         In-memory test document: nothing on this page is saved, and it disappears on reload.
       </p>

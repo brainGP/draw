@@ -1,11 +1,13 @@
 "use client";
 
 import { useState } from "react";
-import { Check, Download, Loader2 } from "lucide-react";
+import { Check, Download } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent } from "@/components/ui/dialog";
 import type { ExportFormat, Studio } from "@/lib/drawing/studio";
 import { cn } from "@/lib/utils";
+import { Spinner } from "@/components/ui/spinner";
+import { cardClasses } from "@/components/ui/card";
 
 const FORMATS: { id: ExportFormat; label: string; note: string }[] = [
   { id: "png", label: "PNG", note: "Best quality, lossless" },
@@ -100,7 +102,14 @@ export function ExportDialog({
         className="sm:max-w-lg"
       >
         <div className="space-y-5" data-testid="export-dialog">
-          <div className="flex justify-center rounded-[24px] bg-daylight p-4">
+          <div
+            className={cardClasses({
+              tone: "daylight",
+              radius: "panel",
+              padding: "md",
+              className: "flex justify-center",
+            })}
+          >
             {preview ? (
               // eslint-disable-next-line @next/next/no-img-element
               <img
@@ -184,11 +193,7 @@ export function ExportDialog({
               disabled={busy}
               data-testid="export-download"
             >
-              {busy ? (
-                <Loader2 size={18} className="animate-spin" aria-hidden />
-              ) : (
-                <Download size={18} aria-hidden />
-              )}
+              {busy ? <Spinner size={18} /> : <Download size={18} aria-hidden />}
               {busy ? "Preparing…" : "Download"}
             </Button>
           </div>

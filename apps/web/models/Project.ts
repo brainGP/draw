@@ -57,7 +57,7 @@ const ProjectSchema = new Schema(
     permissions: {
       /** Share-link access (Phase 7). 'none' = only explicit collaborators. */
       linkAccess: { type: String, enum: ["none", "viewer", "editor"], default: "none" },
-      /** Whether collaborators may duplicate the project into their own lobby. */
+      /** Whether collaborators may duplicate the project into their own canvases. */
       collaboratorsCanDuplicate: { type: Boolean, default: true },
     },
     lastEditedBy: { type: Schema.Types.ObjectId, ref: "User", default: null },
@@ -83,7 +83,7 @@ const ProjectSchema = new Schema(
 
 const nameCollation = { locale: "en", strength: 2 } as const;
 
-// Lobby listing (owner), one index per sort order; `_id` makes cursors stable.
+// Canvases page listing (owner), one index per sort order; `_id` makes cursors stable.
 ProjectSchema.index({ ownerId: 1, deletedAt: 1, updatedAt: -1, _id: -1 });
 ProjectSchema.index({ ownerId: 1, deletedAt: 1, createdAt: -1, _id: -1 });
 ProjectSchema.index({ ownerId: 1, deletedAt: 1, name: 1, _id: 1 }, { collation: nameCollation });

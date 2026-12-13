@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useId, useState } from "react";
-import { ArrowRight, Check, Link2, Loader2, Minus, Plus, Users } from "lucide-react";
+import { ArrowRight, Check, Link2, Minus, Plus, Users } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent } from "@/components/ui/dialog";
 import { FieldError, Input, Label } from "@/components/ui/field";
@@ -35,6 +35,9 @@ import { ModeArt, MODE_COPY } from "./mode-art";
 import { RoomContextMenu, RoomMenuButton, useRoomActions } from "./room-card-menu";
 import { Sparkles, type Sparkle } from "@/components/sparkles";
 import { iconButtonClasses } from "@/components/ui/icon-button";
+import { Spinner } from "@/components/ui/spinner";
+import { headingClasses } from "@/components/ui/typography";
+import { cardClasses } from "@/components/ui/card";
 
 /** A few coloured stars between the heading and the code box. */
 const TOGETHER_STARS: Sparkle[] = [
@@ -44,7 +47,7 @@ const TOGETHER_STARS: Sparkle[] = [
 ];
 
 /**
- * The lobby's "Draw together" section: start a room, join one with a code, and jump back
+ * The canvases page's "Draw together" section: start a room, join one with a code, and jump back
  * into rooms you're already in.
  */
 export function DrawTogether({ me = null }: { me?: string | null }) {
@@ -52,7 +55,10 @@ export function DrawTogether({ me = null }: { me?: string | null }) {
   return (
     <section
       aria-labelledby="together-h"
-      className="reveal relative mt-3 overflow-hidden rounded-[32px] bg-paper p-5 sm:p-7"
+      className={cardClasses({
+        padding: "none",
+        className: "reveal relative mt-3 overflow-hidden p-5 sm:p-7",
+      })}
       data-testid="draw-together"
     >
       <Sparkles stars={TOGETHER_STARS} className="max-md:hidden" />
@@ -61,7 +67,7 @@ export function DrawTogether({ me = null }: { me?: string | null }) {
           <p className="inline-flex items-center gap-1.5 rounded-full bg-sunshine px-3 py-1 text-[13px] font-semibold">
             <Users size={14} aria-hidden /> With friends
           </p>
-          <h2 id="together-h" className="mt-3 text-2xl font-extrabold tracking-tight sm:text-3xl">
+          <h2 id="together-h" className={headingClasses("title", "mt-3 sm:text-3xl")}>
             Draw together
           </h2>
           <p className="mt-1 text-[15px] text-dim">
@@ -77,7 +83,7 @@ export function DrawTogether({ me = null }: { me?: string | null }) {
             key={m}
             type="button"
             onClick={() => setOpen(m)}
-            className="group flex items-center gap-4 rounded-[28px] bg-daylight p-2.5 text-left transition-[transform,background-color] hover:bg-elev active:scale-[0.98] sm:flex-col sm:items-stretch sm:p-3"
+            className="group flex items-center gap-4 rounded-card bg-daylight p-2.5 text-left transition-[transform,background-color] hover:bg-elev active:scale-[0.98] sm:flex-col sm:items-stretch sm:p-3"
             data-testid={`start-${m}`}
           >
             <span
@@ -161,7 +167,7 @@ function JoinByCode() {
           className="h-11 w-full min-w-0 rounded-full bg-daylight px-5 font-mono text-[15px] tracking-[0.12em] uppercase placeholder:tracking-normal placeholder:text-dim focus:outline-2 focus:outline-midnight sm:w-44"
         />
         <Button type="submit" disabled={busy || !codeInputComplete(code)}>
-          {busy ? <Loader2 size={16} className="animate-spin" aria-hidden /> : null}
+          {busy ? <Spinner size={16} /> : null}
           Join
         </Button>
       </div>
@@ -198,7 +204,7 @@ function MyRooms({ me }: { me: string | null }) {
   return (
     <div className="mt-7" data-testid="my-rooms">
       <div className="mb-3 flex items-baseline justify-between px-1">
-        <h3 className="text-lg font-extrabold tracking-tight">Your rooms</h3>
+        <h3 className={headingClasses("section")}>Your rooms</h3>
         <span className="rounded-full bg-daylight px-2.5 py-0.5 text-[12px] font-semibold text-dim">
           {list.length} open {list.length === 1 ? "room" : "rooms"}
         </span>
@@ -239,7 +245,12 @@ function RoomCard({ room: r, me }: { room: RoomDTO; me: string | null }) {
     <>
       <RoomContextMenu room={r} entries={actions.entries}>
         <div
-          className="lift group flex h-full flex-col rounded-[28px] bg-daylight p-2"
+          className={cardClasses({
+            tone: "daylight",
+            radius: "card",
+            padding: "sm",
+            className: "lift group flex h-full flex-col",
+          })}
           data-testid="room-card"
         >
           <div
@@ -502,7 +513,7 @@ function CreateRoomForm({ initial }: { initial: RoomMode }) {
       </fieldset>
 
       {mode === "relay" && (
-        <fieldset className="rounded-[24px] bg-daylight p-4">
+        <fieldset className={cardClasses({ tone: "daylight", radius: "panel", padding: "md" })}>
           <legend className="sr-only">Relay settings</legend>
           <div className="flex flex-wrap items-center justify-between gap-3">
             <span>
@@ -542,7 +553,7 @@ function CreateRoomForm({ initial }: { initial: RoomMode }) {
       <FieldError id={ids.err}>{error}</FieldError>
       <div className="flex justify-end">
         <Button type="submit" size="lg" disabled={busy}>
-          {busy ? <Loader2 size={18} className="animate-spin" aria-hidden /> : null}
+          {busy ? <Spinner size={18} /> : null}
           Create room
         </Button>
       </div>

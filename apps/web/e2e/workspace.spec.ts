@@ -127,6 +127,58 @@ test.describe("workspace (desktop)", () => {
     expect(await sample(page, b2.x + b2.width / 2 - 120, b2.y + b2.height / 2)).toBe("#ff7040");
   });
 
+  test("the drawing is saved online: a fresh browser opens it, and a duplicate has it too", async ({
+    page,
+    browser,
+    makeUser,
+    signIn,
+    seedProject,
+    db,
+  }) => {
+    const ada = await makeUser("Ada");
+    const id = await seedProject(ada, { name: "Online" });
+    await signIn(page, ada);
+    await openCanvas(page, `/canvas/${id}`);
+    const b = await canvasBox(page);
+    await setHex(page, "#3366ff");
+    await page.keyboard.press("b");
+    for (let i = 0; i < 6; i++) {
+      const y = b.y + b.height * (0.3 + i * 0.07);
+      await drawLine(page, [b.x + b.width * 0.3, y], [b.x + b.width * 0.7, y]);
+    }
+    // Saved online ~2 s after the last stroke (nothing left unsent), compressed.
+    await expect
+      .poll(() => page.evaluate((k) => localStorage.getItem(k), `dt-unsent:${id}`), {
+        timeout: 15_000,
+      })
+      .toBeNull();
+    expect((await db.collection("canvasdocs").findOne({}))?.codec).toBe("zstd");
+
+    // Another browser (empty IndexedDB, like a new device) gets it from the server.
+    const other = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+    const p2 = await other.newPage();
+    await signIn(p2, ada);
+    await openCanvas(p2, `/canvas/${id}`);
+    const b2 = await canvasBox(p2);
+    expect(await sample(p2, b2.x + b2.width / 2, b2.y + b2.height * 0.44)).toBe("#3366ff");
+    await other.close();
+
+    // A duplicate carries the artwork as well.
+    await page.goto("/canvas");
+    const card = page.getByTestId("project-card").filter({ hasText: "Online" });
+    await card.hover();
+    await card.getByRole("button", { name: /^Actions for/ }).click();
+    await page.getByRole("menuitem", { name: "Duplicate" }).click();
+    await page.getByRole("button", { name: "Open" }).click(); // on the "Duplicated" toast
+    await page.waitForURL(/\/canvas\/[a-f0-9]{24}/);
+    await expect(page.getByTestId("workspace")).toHaveAttribute("data-status", "ready", {
+      timeout: 45_000,
+    });
+    expect(page.url()).not.toContain(String(id));
+    const b3 = await canvasBox(page);
+    expect(await sample(page, b3.x + b3.width / 2, b3.y + b3.height * 0.44)).toBe("#3366ff");
+  });
+
   test("viewers can look around but every drawing control is disabled", async ({
     page,
     makeUser,
@@ -409,7 +461,7 @@ test.describe("local data (M7)", () => {
 
     await page.getByRole("button", { name: "Sign out", exact: true }).click();
     await dialog
-      .getByRole("button", { name: "Sign out and remove drawings from this device" })
+      .getByRole("button", { name: "Sign out and remove the copies on this device" })
       .click();
     await expect(page).toHaveURL(/\/$/);
     expect(await localDocs(page)).toEqual([]);

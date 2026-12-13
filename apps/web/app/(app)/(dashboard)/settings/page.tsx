@@ -1,5 +1,8 @@
 import type { Metadata } from "next";
 import { Suspense } from "react";
+import { cardClasses } from "@/components/ui/card";
+import { Skeleton } from "@/components/ui/skeleton";
+import { Heading } from "@/components/ui/typography";
 import { SignOutButton } from "@/components/sign-out-dialog";
 import { UserAvatar } from "@/components/ui/avatar";
 import { requireUser } from "@/lib/auth/session";
@@ -21,9 +24,7 @@ export default function SettingsPage() {
           title="Profile"
           subtitle="Your account."
         />
-        <Suspense
-          fallback={<div className="mt-3 h-48 animate-pulse rounded-[32px] bg-paper" aria-hidden />}
-        >
+        <Suspense fallback={<ProfileSkeleton />}>
           <Profile />
         </Suspense>
       </main>
@@ -40,13 +41,13 @@ async function Profile() {
     : "—";
 
   return (
-    <section className="mt-3 rounded-[32px] bg-paper p-6 sm:p-8">
+    <section className={cardClasses({ className: "settle-in mt-3" })}>
       <div className="flex flex-wrap items-center gap-4">
         <UserAvatar name={user.name} email={user.email} image={user.image} size={56} />
         <div className="min-w-0 flex-1">
-          <p className="truncate font-display text-2xl font-bold">
+          <Heading as="p" className="truncate">
             {user.name ?? "Unnamed artist"}
-          </p>
+          </Heading>
           <p className="truncate text-sm text-dim">{user.email}</p>
         </div>
         <SignOutButton />
@@ -58,5 +59,31 @@ async function Profile() {
         <dd>{memberSince}</dd>
       </dl>
     </section>
+  );
+}
+
+/** The profile card's shape while it loads. */
+function ProfileSkeleton() {
+  return (
+    <div
+      aria-busy="true"
+      aria-label="Loading your profile"
+      className={cardClasses({ className: "mt-3" })}
+    >
+      <div className="flex flex-wrap items-center gap-4">
+        <Skeleton className="size-14 rounded-full" />
+        <div className="min-w-0 flex-1">
+          <Skeleton className="h-7 w-48 max-w-full rounded-xl" />
+          <Skeleton className="mt-2 h-4 w-56 max-w-full rounded-full" />
+        </div>
+        <Skeleton className="h-11 w-28 rounded-full" />
+      </div>
+      <div className="mt-5 grid max-w-xs grid-cols-[auto_1fr] gap-x-6 gap-y-3">
+        <Skeleton className="h-4 w-24 rounded-full" />
+        <Skeleton className="h-4 w-16 rounded-full" />
+        <Skeleton className="h-4 w-24 rounded-full" />
+        <Skeleton className="h-4 w-28 rounded-full" />
+      </div>
+    </div>
   );
 }

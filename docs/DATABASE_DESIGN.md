@@ -123,7 +123,25 @@ unique index tokenHash; TTL index on expiresAt (+7 days grace)
 
 The raw token (32 random bytes, base64url) appears only in the link and is never stored.
 
-### canvasdocs (one per project)
+### canvasdocs ✅ implemented 2026-12-13 for solo canvases, `apps/web/models/CanvasDoc.ts`
+
+As built (simpler than the plan below; no realtime server):
+
+```ts
+{ _id: projectId,                // one per canvas: no index besides _id
+  codec: 'zstd' | 'br',          // how `state` is compressed (lossless)
+  state: Buffer,                 // zstd-3(Y.encodeStateAsUpdate(doc)): the whole artwork
+  rawBytes: number,              // size before compression
+  rev: number,                   // compare-and-swap counter, +1 per save
+  updatedBy: ObjectId | null, updatedAt: Date }
+```
+
+- Saves (`POST /api/projects/[id]/updates` on a solo canvas) merge the update into `state` and replace it only if `rev` is unchanged (retry with jitter, up to 10 times; 503 after that, which the client retries). Two devices saving at once lose nothing.
+- Reads (`POST /api/projects/[id]/sync`) unpack, diff against the client's state vector, and send only what it lacks.
+- Limits: 4 MB per save as sent (gzipped), 32 MB unzipped, 64 MB unpacked canvas, 15 MB stored (one MongoDB document). Above that the save is refused with "too big to save online"; the device copy keeps working.
+- Duplicating a canvas copies its server copy (and sets `drawingStartedAt`); deleting it forever deletes it. Room canvases keep their history in `canvasupdates`.
+
+The original Phase 6 plan:
 
 ```ts
 { projectId: { unique },
@@ -228,19 +246,20 @@ Indexes: `fs.files` on `metadata.projectId` and on `metadata.kind`. These suppor
 - Delta-encoded per channel, then zig-zag + varint packed into a `Uint8Array`.
 - A typical 200-sample stroke takes about 0.9 KB, versus about 14 KB as JSON. Decoding is lossless relative to the quantization.
 
-**Yjs state:**
+**Yjs state (as built 2026-12-13, `apps/web/lib/sync/codec.ts`):**
 
-- The binary update format is already compact. On persist it is compressed with **zstd level 6** (`node:zlib` `zstdCompress`; on Node < 22.15 the fallback is brotli q5).
-- Typical compression ratio on stroke-heavy docs is 2–3× on top of the varint packing.
+- Stored as the Yjs V1 update compressed with **zstd level 3** (`node:zlib`; brotli q5 if a Node lacks zstd; the codec is stored per document). Lossless: the reopened document is the same state.
+- Measured on canvases of 500 and 3,000 strokes (1.4 MB): zstd-3, brotli and gzip all reach ~65 % of the raw size, but zstd packs in 3.7 ms and unpacks in 1 ms, 4–8× and 2–4× faster than the others. Yjs's V2 format saved < 0.5 % more, so it isn't used. Stroke samples are already varint-packed, which is why the ratio is modest.
 
-**HTTP:**
+**HTTP (as built):**
 
+- Saves over 8 KB are gzipped in the browser (`CompressionStream`) and marked `X-Body-Encoding: gzip`; the server unzips with a size cap (a gzip bomb gets 413).
+- Sync replies over 2 KB are gzipped when the client sends `X-Accept-Body-Encoding: gzip` and are unzipped with `DecompressionStream`. `Content-Encoding` isn't used: Next.js drops that header from route handler responses.
 - Large JSON responses are compressed by the platform (br/gzip).
-- Client uploads over 64 KB use `CompressionStream('gzip')`.
 
 **Images:**
 
-- Thumbnails are lossy WebP q80.
+- Thumbnails are lossy WebP q85 (≤ 512 px previews; the artwork itself is the lossless document above).
 - Patches and checkpoints are lossless WebP, encoded in a worker with `OffscreenCanvas.convertToBlob`.
 
 ## 3.6 Persistence lifecycle

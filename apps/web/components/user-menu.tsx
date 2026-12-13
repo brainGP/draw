@@ -6,6 +6,8 @@ import { DropdownMenu } from "radix-ui";
 import { useState } from "react";
 import { SignOutDialog } from "@/components/sign-out-dialog";
 import { UserAvatar } from "@/components/ui/avatar";
+import { menuClasses } from "@/components/ui/menu";
+import { cn } from "@/lib/utils";
 
 type Props = {
   name: string | null;
@@ -14,9 +16,6 @@ type Props = {
   /** "row": the sidebar's whole profile block (avatar, name, email) opens the menu upward. */
   variant?: "avatar" | "row";
 };
-
-const itemClass =
-  "flex h-11 cursor-default items-center gap-3 rounded-full px-4 text-sm font-semibold text-paper outline-none data-highlighted:bg-paper/15";
 
 export function UserMenu({ name, email, image, variant = "avatar" }: Props) {
   const [signingOut, setSigningOut] = useState(false);
@@ -49,25 +48,25 @@ export function UserMenu({ name, email, image, variant = "avatar" }: Props) {
             align={variant === "row" ? "start" : "end"}
             side={variant === "row" ? "top" : "bottom"}
             sideOffset={8}
-            className="z-50 min-w-60 origin-(--radix-dropdown-menu-content-transform-origin) rounded-[24px] bg-midnight p-2 text-paper data-[state=closed]:animate-[pop-out_90ms_ease-in_both] data-[state=open]:animate-[pop-in_150ms_cubic-bezier(.2,.9,.3,1.15)]"
+            className={cn(menuClasses.content, "min-w-60")}
           >
             <div className="px-4 py-3">
               <p className="truncate text-sm font-medium">{name ?? "Unnamed artist"}</p>
               <p className="truncate text-xs text-paper/70">{email}</p>
             </div>
-            <DropdownMenu.Separator className="mx-3 my-1 h-px bg-paper/15" />
-            <DropdownMenu.Item asChild className={itemClass}>
+            <DropdownMenu.Separator className={menuClasses.separator} />
+            <DropdownMenu.Item asChild className={menuClasses.item}>
               <Link href="/canvas">
                 <LayoutGrid size={15} aria-hidden /> Your canvases
               </Link>
             </DropdownMenu.Item>
-            <DropdownMenu.Item asChild className={itemClass}>
+            <DropdownMenu.Item asChild className={menuClasses.item}>
               <Link href="/settings">
                 <Settings size={15} aria-hidden /> Profile &amp; settings
               </Link>
             </DropdownMenu.Item>
-            <DropdownMenu.Separator className="mx-3 my-1 h-px bg-paper/15" />
-            <DropdownMenu.Item className={itemClass} onSelect={() => setSigningOut(true)}>
+            <DropdownMenu.Separator className={menuClasses.separator} />
+            <DropdownMenu.Item className={menuClasses.item} onSelect={() => setSigningOut(true)}>
               <LogOut size={15} aria-hidden /> Sign out
             </DropdownMenu.Item>
           </DropdownMenu.Content>

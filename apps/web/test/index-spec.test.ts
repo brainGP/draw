@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { Model } from "mongoose";
 import { Account } from "@/models/Account";
+import { CanvasDoc } from "@/models/CanvasDoc";
 import { CanvasUpdate } from "@/models/CanvasUpdate";
 import { Room } from "@/models/Room";
 import { RoomLive, ROOM_LIVE_TTL_SECONDS } from "@/models/RoomLive";
@@ -37,6 +38,7 @@ describe("scripts/index-spec.mjs", () => {
     Project,
     ProjectOpen,
     Room,
+    CanvasDoc,
     CanvasUpdate,
     RoomLive,
     RoomPresence,

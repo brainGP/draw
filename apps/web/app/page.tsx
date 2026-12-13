@@ -78,7 +78,7 @@ export default function LandingPage() {
 
         <main className="flex-1">
           <section className="px-3 sm:px-6">
-            <div className="relative mx-auto max-w-[1440px] overflow-hidden rounded-[32px] bg-sky px-6 pt-14 pb-16 sm:px-14 sm:pt-20 sm:pb-24 lg:px-20">
+            <div className="relative mx-auto max-w-[1440px] overflow-hidden rounded-slab bg-sky px-6 pt-14 pb-16 sm:px-14 sm:pt-20 sm:pb-24 lg:px-20">
               <StrokeMotif
                 brush
                 className="pointer-events-none absolute -right-24 -bottom-10 w-[min(70vw,760px)] opacity-95 max-sm:-right-32 max-sm:opacity-60"
@@ -116,7 +116,7 @@ export default function LandingPage() {
           <section className="mx-auto max-w-[1440px] px-3 py-6 sm:px-6">
             <ul className="grid gap-3 sm:grid-cols-2 sm:gap-4 lg:grid-cols-4">
               {features.map(({ icon: Icon, title, text, color }) => (
-                <li key={title} className={`reveal lift rounded-[32px] ${color} p-7 sm:p-8`}>
+                <li key={title} className={`reveal lift rounded-slab ${color} p-7 sm:p-8`}>
                   <span className="flex size-12 items-center justify-center rounded-full bg-paper">
                     <Icon size={22} aria-hidden />
                   </span>
@@ -131,7 +131,7 @@ export default function LandingPage() {
             className="mx-auto max-w-[1440px] px-3 pb-6 sm:px-6"
             aria-labelledby="together-h"
           >
-            <div className="reveal rounded-[32px] bg-midnight px-6 py-12 text-paper sm:px-14">
+            <div className="reveal rounded-slab bg-midnight px-6 py-12 text-paper sm:px-14">
               <div className="flex flex-col gap-6 sm:flex-row sm:items-end sm:justify-between">
                 <div className="flex items-start gap-4">
                   <span className="flex size-12 shrink-0 items-center justify-center rounded-full bg-sunshine text-midnight">
@@ -159,7 +159,7 @@ export default function LandingPage() {
               </div>
               <ul className="mt-10 grid gap-3 sm:grid-cols-3">
                 {ROOM_MODES.map((m) => (
-                  <li key={m} className="group reveal rounded-[24px] bg-paper/[0.06] p-3">
+                  <li key={m} className="group reveal rounded-panel bg-paper/[0.06] p-3">
                     <div className="rounded-[18px] bg-paper px-4 py-3 transition-transform duration-300 group-hover:scale-[1.03] group-hover:-rotate-1">
                       <ModeArt mode={m} className="mx-auto max-w-[200px]" />
                     </div>

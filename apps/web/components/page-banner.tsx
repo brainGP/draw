@@ -3,6 +3,7 @@ import { Sparkles as SparkleIcon } from "lucide-react";
 import { Sparkles, type Sparkle } from "@/components/sparkles";
 import { StrokeMotif, type MotifVariant } from "@/components/stroke-motif";
 import { cn } from "@/lib/utils";
+import { headingClasses } from "@/components/ui/typography";
 
 /** Twinkling stars across a banner's right side (clear of the text on the left). */
 const STARS: Sparkle[] = [
@@ -46,7 +47,7 @@ export function PageBanner({
   return (
     <div
       className={cn(
-        "relative flex flex-wrap items-end justify-between gap-4 overflow-hidden rounded-[32px] px-6 py-8 sm:px-10 sm:py-10",
+        "relative flex flex-wrap items-end justify-between gap-4 overflow-hidden rounded-slab px-6 py-8 sm:px-10 sm:py-10",
         color,
       )}
     >
@@ -61,10 +62,7 @@ export function PageBanner({
           {badge}
         </p>
         <h1
-          className={cn(
-            "rise mt-4 text-[clamp(2.25rem,5vw,4rem)] leading-[1] font-extrabold tracking-tight",
-            dark ? "text-fg" : "text-white",
-          )}
+          className={cn(headingClasses("display", "rise mt-4"), dark ? "text-fg" : "text-white")}
           style={delay(100)}
         >
           {title}

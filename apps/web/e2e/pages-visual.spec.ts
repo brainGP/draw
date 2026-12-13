@@ -19,7 +19,7 @@ for (const { width, height } of VIEWPORTS) {
   test.describe(`pages at ${width}×${height}`, () => {
     test.use({ viewport: { width, height } });
 
-    test("landing, login, lobby, settings fit and render", async ({
+    test("landing, login, canvases, settings fit and render", async ({
       page,
       makeUser,
       signIn,
@@ -65,7 +65,7 @@ for (const { width, height } of VIEWPORTS) {
       await page.goto("/canvas");
       await expect(page.getByRole("heading", { name: "Welcome back, Ada" })).toBeVisible();
       await expect(page.getByTestId("project-card").first()).toBeVisible();
-      await noOverflow("lobby");
+      await noOverflow("canvases");
 
       await page.goto("/settings");
       await expect(page.getByRole("heading", { name: "Profile" })).toBeVisible();

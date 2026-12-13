@@ -37,6 +37,27 @@ Related: [Architecture §2.6](SYSTEM_ARCHITECTURE.md#26-component-structure-web)
 
 Icons: Lucide, plus a few custom SVG tool glyphs (airbrush, watercolor), drawn in the same 1.5 px stroke style.
 
+### Shared components (as built, 2026-12-13)
+
+Every page uses the same building blocks from `apps/web/components/ui/` instead of its own class strings, so sizes and styles match everywhere:
+
+| Component                                                    | Use                                                                                                                         |
+| ------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------- |
+| `Button` / `buttonClasses`                                   | Pills: sm 36 · md 44 · lg 56 px                                                                                             |
+| `IconButton` / `iconButtonClasses`                           | Every icon-only button, 44 × 44 px                                                                                          |
+| `Card` / `cardClasses`                                       | Colour blocks: tone paper · daylight · midnight; radius `slab` 32 · `card` 28 · `panel` 24 px (theme tokens); padding none · sm · md · lg |
+| `Heading` / `headingClasses`                                 | By role: display (banners) · page · title (cards, dialogs) · section                                                        |
+| `Text` / `textClasses`, `Eyebrow`                            | Body text 16 / 15 / 13 / 12 px, fg or dim; small all-caps labels                                                            |
+| `menuClasses`                                                | Every dark menu, right-click menu and select: 44 px items, one danger colour that reads on Midnight                         |
+| `MessageCard` / `MessageScreen`                              | Not found, no access, errors: art, title, sentence, actions                                                                 |
+| `Skeleton` / `SkeletonText`                                  | Loading placeholders with a soft sweep (still under reduced motion)                                                         |
+| `Spinner`                                                    | The one loading spinner                                                                                                     |
+| `Input`, `Label`, `FieldError`, `Dialog`, `Avatar`, `Hint`, `Toast` | Forms, dialogs (title and 44 px close button from the components above), avatars, tooltips, toasts                  |
+
+**Skeletons** have the real page's shape and position, so nothing jumps when content arrives: the canvases page (banner, Draw together, toolbar, cards), the card grid and list, the profile card, a room, and the drawing workspace (bars, rail, panels and the artboard at the canvas's proportions; the bars stay usable while the drawing loads).
+
+**Motion:** lists pop in one after another (`.pop-in`), loaded content settles in (`.settle-in`), new layer rows and workspace notices animate in, message cards pop in, and pop-ups grow from where they open (`.dt-float`). Everything respects reduced motion.
+
 ## 6.3 Layouts by device
 
 ### Desktop (≥ 1200 px)
@@ -98,7 +119,7 @@ Icons: Lucide, plus a few custom SVG tool glyphs (airbrush, watercolor), drawn i
 - No hover-dependent UI. Every control is ≥ 44 px, and nothing is shrunk from desktop.
 - Viewport: `100dvh` with safe-area insets. Pinch-zoom on the page itself is disabled only on the canvas element (`touch-action:none`), not via the viewport meta, which preserves accessibility zoom elsewhere.
 
-## 6.4 Lobby
+## 6.4 Canvases page (was "Lobby"; `components/canvases/`)
 
 - **Header:** logo, a search field (debounced 200 ms, `/` to focus), a sort dropdown (Recently modified · Name · Date created), a grid/list toggle, and the avatar menu (Settings, Sign out).
 - **Primary action:** "New canvas" opens a dialog with name, presets (Screen 1920×1080, Square 2048², A4 300 dpi 2480×3508, Phone 1170×2532, Custom W×H) and background (white, transparent or a color).

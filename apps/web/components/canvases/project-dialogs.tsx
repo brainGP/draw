@@ -1,12 +1,12 @@
 "use client";
 
 import { useId, useState } from "react";
-import { Loader2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent } from "@/components/ui/dialog";
 import { FieldError, Input, Label } from "@/components/ui/field";
 import { NAME_MAX } from "@/lib/projects/constants";
 import { projectName, type ProjectDTO } from "@/lib/projects/schemas";
+import { Spinner } from "@/components/ui/spinner";
 
 export function RenameDialog({
   project,
@@ -79,7 +79,7 @@ function RenameForm({
           Cancel
         </Button>
         <Button type="submit" disabled={!parsed.success || busy}>
-          {busy && <Loader2 size={16} className="animate-spin" aria-hidden />}
+          {busy && <Spinner size={16} />}
           Save
         </Button>
       </div>
@@ -119,7 +119,7 @@ export function ConfirmDialog({
             disabled={busy}
             onClick={onConfirm}
           >
-            {busy && <Loader2 size={16} className="animate-spin" aria-hidden />}
+            {busy && <Spinner size={16} />}
             {confirmLabel}
           </Button>
         </div>

@@ -3,6 +3,7 @@
 export const ROOM_MODES = ["shared", "side-by-side", "relay"] as const;
 export type RoomMode = (typeof ROOM_MODES)[number];
 
+/** "lobby" is a room still waiting to start (stored in the database: don't rename). */
 export const ROOM_STATUSES = ["lobby", "live", "paused", "ended"] as const;
 export type RoomStatus = (typeof ROOM_STATUSES)[number];
 
@@ -38,7 +39,7 @@ export const ROUND_MINUTES_DEFAULT = 5;
 export const ROUNDS_MAX = 24;
 /** A room's code stops working this long after it was created. */
 export const ROOM_TTL_MS = 7 * 24 * 60 * 60 * 1000;
-/** Rooms one person can host at once (lobby, live or paused). */
+/** Rooms one person can host at once (waiting, live or paused). */
 export const MAX_OPEN_ROOMS_PER_HOST = 5;
 /** After a relay swap, the previous artist's last changes are still accepted for this long. */
 export const ROUND_GRACE_MS = 5_000;

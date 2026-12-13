@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
-import { ArrowLeft, Hourglass, Loader2, Users } from "lucide-react";
+import { ArrowLeft, Hourglass, Users } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { ApiError } from "@/lib/api/errors";
 import { formatRoomCode } from "@/lib/rooms/codes";
@@ -11,6 +11,9 @@ import { roomsApi } from "@/lib/rooms/client";
 import type { RoomPreviewDTO } from "@/lib/rooms/schemas";
 import { cn } from "@/lib/utils";
 import { ModeArt, MODE_COPY } from "./mode-art";
+import { Spinner } from "@/components/ui/spinner";
+import { headingClasses } from "@/components/ui/typography";
+import { cardClasses } from "@/components/ui/card";
 
 /** Someone opened an invite link: what the room is, and a button to join it. */
 export function JoinRoomScreen({ preview }: { preview: RoomPreviewDTO }) {
@@ -40,7 +43,12 @@ export function JoinRoomScreen({ preview }: { preview: RoomPreviewDTO }) {
   const copy = MODE_COPY[preview.mode];
   return (
     <main className="flex min-h-dvh items-center justify-center bg-daylight p-4">
-      <div className="w-full max-w-md overflow-hidden rounded-[32px] bg-paper">
+      <div
+        className={cardClasses({
+          padding: "none",
+          className: "pop-in w-full max-w-md overflow-hidden",
+        })}
+      >
         <div className={cn("px-8 pt-8 pb-4", copy.bg)}>
           <ModeArt mode={preview.mode} className="mx-auto max-w-[200px]" />
         </div>
@@ -48,7 +56,7 @@ export function JoinRoomScreen({ preview }: { preview: RoomPreviewDTO }) {
           <p className="text-[13px] font-semibold text-dim">
             {preview.hostName} invited you · {copy.title}
           </p>
-          <h1 className="mt-1 text-3xl font-extrabold tracking-tight">{preview.name}</h1>
+          <h1 className={headingClasses("page", "mt-1")}>{preview.name}</h1>
           <p className="mt-2 text-[15px] text-dim">{copy.blurb}</p>
           <p className="mt-4 flex items-center gap-2 text-[14px] font-semibold">
             <Users size={16} aria-hidden /> {preview.people}{" "}
@@ -78,14 +86,14 @@ export function JoinRoomScreen({ preview }: { preview: RoomPreviewDTO }) {
                     : `They've already started. Ask ${host} to let you in.`}
                 </p>
                 <Button size="lg" className="mt-3 w-full" onClick={join} disabled={busy}>
-                  {busy && <Loader2 size={18} className="animate-spin" aria-hidden />}
+                  {busy && <Spinner size={18} />}
                   {preview.request === "declined" ? "Ask again" : "Ask to join"}
                 </Button>
               </>
             )
           ) : preview.joinable ? (
             <Button size="lg" className="mt-6 w-full" onClick={join} disabled={busy}>
-              {busy && <Loader2 size={18} className="animate-spin" aria-hidden />}
+              {busy && <Spinner size={18} />}
               Join the room
             </Button>
           ) : (

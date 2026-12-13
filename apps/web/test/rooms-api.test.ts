@@ -266,26 +266,12 @@ describe("shared canvas", () => {
     expect((await push(ada, canvasId, restore)).status).toBe(201);
   });
 
-  it("rejects bytes that aren't an update, and solo canvases", async () => {
+  it("rejects bytes that aren't an update", async () => {
     const ada = await user("Ada");
     const room = await createRoom(ada, { mode: "shared" });
     const canvasId = (await started(ada, room.id)).participants[0].canvasId!;
     expect((await push(ada, canvasId, new Uint8Array([9, 9, 9, 9, 9]))).status).toBe(400);
-    const solo = await Project.create({
-      ownerId: ada.id,
-      name: "Solo",
-      canvasWidth: 100,
-      canvasHeight: 100,
-    });
-    expect(
-      (
-        await push(
-          ada,
-          solo._id.toString(),
-          drawShape(await openCanvas(ada, canvasId), ada.id).update,
-        )
-      ).status,
-    ).toBe(409);
+    // Solo canvases are saved too now: test/canvas-save-api.test.ts.
   });
 });
 

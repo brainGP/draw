@@ -2,6 +2,8 @@ import { GoogleMark } from "@/components/google-mark";
 import { GoogleSignInForm } from "@/components/google-sign-in-button";
 import { Brand } from "@/components/brand";
 import { ModeArt } from "./mode-art";
+import { headingClasses } from "@/components/ui/typography";
+import { cardClasses } from "@/components/ui/card";
 
 /**
  * /room/CODE for someone who isn't signed in (a friend opening the invite, or a link
@@ -15,7 +17,12 @@ export function InviteSignIn({ code }: { code: string }) {
         <Brand />
       </header>
       <div className="flex flex-1 items-center justify-center px-4 pb-16">
-        <div className="w-full max-w-md overflow-hidden rounded-[32px] bg-paper">
+        <div
+          className={cardClasses({
+            padding: "none",
+            className: "pop-in w-full max-w-md overflow-hidden",
+          })}
+        >
           <div className="grid grid-cols-3 gap-2 bg-sky/20 px-6 pt-8 pb-5">
             <ModeArt mode="shared" />
             <ModeArt mode="side-by-side" />
@@ -25,9 +32,7 @@ export function InviteSignIn({ code }: { code: string }) {
             <p className="inline-flex rounded-full bg-sunshine px-3 py-1 text-[13px] font-semibold">
               You&apos;re invited
             </p>
-            <h1 className="mt-3 text-3xl leading-tight font-extrabold tracking-tight">
-              Come draw together!
-            </h1>
+            <h1 className={headingClasses("page", "mt-3")}>Come draw together!</h1>
             <p className="mt-2 text-[15px] text-dim">
               A friend invited you to a drawing room. Sign in with Google and you&apos;ll go
               straight in.

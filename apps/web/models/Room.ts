@@ -91,7 +91,7 @@ const RoomSchema = new Schema(
 
 // Join by code.
 RoomSchema.index({ code: 1 }, { unique: true });
-// "Your rooms" in the lobby.
+// "Your rooms" on the canvases page.
 RoomSchema.index({ "participants.userId": 1, updatedAt: -1 });
 // Expired rooms are removed (their canvases stay: they are ordinary projects).
 RoomSchema.index({ expiresAt: 1 }, { expireAfterSeconds: 0 });

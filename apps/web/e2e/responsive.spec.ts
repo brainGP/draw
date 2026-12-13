@@ -16,7 +16,7 @@ for (const vp of VIEWPORTS) {
   test.describe(`responsive: ${vp.name} ${vp.width}×${vp.height}`, () => {
     test.use({ viewport: { width: vp.width, height: vp.height } });
 
-    test("lobby layout, navigation and dialogs fit the screen", async ({
+    test("canvases page layout, navigation and dialogs fit the screen", async ({
       page,
       makeUser,
       signIn,
@@ -83,8 +83,8 @@ for (const vp of VIEWPORTS) {
         expect(h).toBeGreaterThanOrEqual(40);
       }
 
-      await testInfo.attach(`lobby-${vp.name}`, {
-        body: await page.screenshot({ fullPage: true, ...shot(`lobby-${vp.name}`) }),
+      await testInfo.attach(`canvases-${vp.name}`, {
+        body: await page.screenshot({ fullPage: true, ...shot(`canvases-${vp.name}`) }),
         contentType: "image/png",
       });
 

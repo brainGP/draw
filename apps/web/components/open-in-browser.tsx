@@ -45,7 +45,7 @@ export function OpenInBrowser() {
       role="dialog"
       aria-label={`Open in ${browser}`}
       data-testid="open-in-browser"
-      className="fixed inset-x-2 bottom-[max(0.5rem,env(safe-area-inset-bottom))] z-[60] animate-[sheet-in_260ms_cubic-bezier(.2,.9,.3,1)] rounded-[28px] bg-midnight p-5 text-paper"
+      className="fixed inset-x-2 bottom-[max(0.5rem,env(safe-area-inset-bottom))] z-[60] animate-[sheet-in_260ms_cubic-bezier(.2,.9,.3,1)] rounded-card bg-midnight p-5 text-paper"
     >
       <button
         type="button"

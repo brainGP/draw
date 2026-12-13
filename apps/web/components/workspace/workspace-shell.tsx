@@ -15,7 +15,6 @@ import {
   Lasso,
   PaintBucket,
   Layers,
-  Loader2,
   Download,
   Maximize,
   Pipette,
@@ -51,13 +50,16 @@ import {
   ColorPair,
   ColorPanel,
   LayersPanel,
-  menuContent,
-  menuItem,
   OpacitySlider,
   PanelSlab,
   SizeSlider,
 } from "./panels";
 import { iconButtonClasses } from "@/components/ui/icon-button";
+import { buttonClasses } from "@/components/ui/button";
+import { menuClasses } from "@/components/ui/menu";
+import { MessageCard } from "@/components/ui/message-card";
+import { Skeleton } from "@/components/ui/skeleton";
+import { Spinner } from "@/components/ui/spinner";
 
 const ROLE_LABEL = { owner: "Owner", editor: "Can edit", viewer: "View only" } as const;
 
@@ -97,7 +99,7 @@ export type WorkspaceRoom = {
   children?: ReactNode | ((studio: Studio) => ReactNode);
   /** Width (px) kept free on the right on tablets and desktops, e.g. for the viewer. */
   reserveRight?: number;
-  /** Where the back arrow goes (default: the lobby). */
+  /** Where the back arrow goes (default: your canvases). */
   backHref?: string;
 };
 
@@ -302,7 +304,7 @@ export function WorkspaceShell({
                 sideOffset={12}
                 collisionPadding={12}
                 aria-label="Colour picker"
-                className="z-40 w-[288px] origin-(--radix-popover-content-transform-origin) rounded-[28px] bg-paper p-4 outline-none data-[state=closed]:animate-[pop-out_90ms_ease-in_both] data-[state=open]:animate-[pop-in_150ms_cubic-bezier(.2,.9,.3,1.15)]"
+                className="z-40 w-[288px] origin-(--radix-popover-content-transform-origin) rounded-card bg-paper p-4 outline-none data-[state=closed]:animate-[pop-out_90ms_ease-in_both] data-[state=open]:animate-[pop-in_150ms_cubic-bezier(.2,.9,.3,1.15)]"
               >
                 <ColorPanel studio={studio} state={state} bare />
               </Popover.Content>
@@ -368,7 +370,7 @@ export function WorkspaceShell({
             >
               <FillStylePicker studio={studio} state={state} compact />
               <span className="flex-1" />
-              {state.filling && <Loader2 size={16} className="shrink-0 animate-spin text-dim" />}
+              {state.filling && <Spinner size={16} className="text-dim" />}
               <button
                 type="button"
                 aria-label="Fill settings"
@@ -408,7 +410,7 @@ export function WorkspaceShell({
               className="absolute inset-0 bg-midnight/30"
               onClick={() => setSheet(null)}
             />
-            <div className="absolute inset-x-0 bottom-0 max-h-[80dvh] overflow-y-auto rounded-t-[32px] bg-daylight p-2 pb-[max(0.5rem,env(safe-area-inset-bottom))]">
+            <div className="absolute inset-x-0 bottom-0 max-h-[80dvh] overflow-y-auto rounded-t-slab bg-daylight p-2 pb-[max(0.5rem,env(safe-area-inset-bottom))]">
               <div className="flex justify-end p-1">
                 <button
                   type="button"
@@ -443,33 +445,61 @@ export function WorkspaceShell({
         )}
 
         {state.status === "loading" && (
-          <div className="absolute inset-0 z-40 flex items-center justify-center bg-[#e9e9f1]">
-            <p className="flex items-center gap-3 rounded-full bg-paper px-5 py-3 text-sm font-semibold">
-              <Loader2 size={18} className="animate-spin" aria-hidden /> Opening your canvas…
+          // Under the bars and panels (they're usable at once): the artboard's shape at its
+          // real proportions while the drawing loads, then the canvas takes its place.
+          <div
+            aria-busy="true"
+            className="absolute inset-0 z-[5] flex flex-col items-center justify-center gap-5 bg-[#e9e9f1] p-24 max-md:px-6 max-md:pb-44 lg:pr-[340px]"
+          >
+            <Skeleton
+              tone="paper"
+              className="max-h-[70%] w-full max-w-3xl rounded-none"
+              style={{ aspectRatio: `${project.canvasWidth} / ${project.canvasHeight}` }}
+            />
+            <p
+              role="status"
+              className="flex items-center gap-3 rounded-full bg-paper px-5 py-3 text-sm font-semibold"
+            >
+              <Spinner size={18} /> Opening your canvas…
             </p>
           </div>
         )}
         {(state.status === "unsupported" || state.status === "error") && (
           <div className="absolute inset-0 z-40 flex items-center justify-center bg-[#e9e9f1] p-4">
-            <div role="alert" className="max-w-md rounded-[32px] bg-paper p-8 text-center">
-              <AlertTriangle size={28} className="mx-auto text-tangerine" aria-hidden />
-              <h2 className="mt-4 text-2xl font-bold">
-                {state.status === "unsupported"
+            <MessageCard
+              as="h2"
+              role="alert"
+              art={<AlertTriangle size={28} className="text-tangerine" aria-hidden />}
+              title={
+                state.status === "unsupported"
                   ? "This browser can't draw here"
-                  : "Something went wrong opening this canvas"}
-              </h2>
-              <p className="mt-2 text-[15px] text-dim">
-                {state.status === "unsupported"
-                  ? "DrawTogether needs WebGL 2. Try an up-to-date Chrome, Edge, Firefox or Safari, or turn on hardware acceleration."
-                  : "Your artwork on this device hasn't been changed. Reload the page to try again."}
-              </p>
-              <Link
-                href="/canvas"
-                className="mt-6 inline-flex h-11 items-center rounded-full bg-midnight px-5 text-sm font-semibold text-paper"
-              >
-                Back to your canvases
-              </Link>
-            </div>
+                  : "Something went wrong opening this canvas"
+              }
+              actions={
+                <>
+                  {state.status === "error" && (
+                    <button
+                      type="button"
+                      onClick={() => window.location.reload()}
+                      className={buttonClasses({ variant: "secondary" })}
+                    >
+                      Reload
+                    </button>
+                  )}
+                  <Link href="/canvas" className={buttonClasses()}>
+                    Back to your canvases
+                  </Link>
+                </>
+              }
+            >
+              {state.status === "unsupported"
+                ? "DrawTogether needs WebGL 2. Try an up-to-date Chrome, Edge, Firefox or Safari, or turn on hardware acceleration."
+                : // The studio's own explanations start with "Couldn't"; anything else is a
+                  // technical message, so a plain sentence instead.
+                  state.error?.startsWith("Couldn't")
+                  ? state.error
+                  : "Your artwork hasn't been changed. Reload the page to try again."}
+            </MessageCard>
           </div>
         )}
       </div>
@@ -669,9 +699,9 @@ function ZoomMenu({ studio, state }: { studio: Studio; state: StudioState }) {
         {Math.round(state.zoom * 100)}%
       </DropdownMenu.Trigger>
       <DropdownMenu.Portal>
-        <DropdownMenu.Content align="end" sideOffset={8} className={menuContent}>
+        <DropdownMenu.Content align="end" sideOffset={8} className={menuClasses.content}>
           <DropdownMenu.Item
-            className={menuItem}
+            className={menuClasses.item}
             onSelect={(e) => {
               e.preventDefault();
               studio.zoomBy(1);
@@ -681,7 +711,7 @@ function ZoomMenu({ studio, state }: { studio: Studio; state: StudioState }) {
             <kbd className="text-paper/60">⌘+</kbd>
           </DropdownMenu.Item>
           <DropdownMenu.Item
-            className={menuItem}
+            className={menuClasses.item}
             onSelect={(e) => {
               e.preventDefault();
               studio.zoomBy(-1);
@@ -690,18 +720,22 @@ function ZoomMenu({ studio, state }: { studio: Studio; state: StudioState }) {
             <ZoomOut size={15} aria-hidden /> <span className="flex-1">Zoom out</span>
             <kbd className="text-paper/60">⌘−</kbd>
           </DropdownMenu.Item>
-          <DropdownMenu.Separator className="mx-2 my-1 h-px bg-paper/15" />
-          <DropdownMenu.Item className={menuItem} onSelect={() => studio.fit()}>
+          <DropdownMenu.Separator className={menuClasses.separator} />
+          <DropdownMenu.Item className={menuClasses.item} onSelect={() => studio.fit()}>
             <span className="flex-1">Fit to screen</span>
             <kbd className="text-paper/60">⌘0</kbd>
           </DropdownMenu.Item>
-          <DropdownMenu.Item className={menuItem} onSelect={() => studio.actualSize()}>
+          <DropdownMenu.Item className={menuClasses.item} onSelect={() => studio.actualSize()}>
             <span className="flex-1">Actual pixels</span>
             <kbd className="text-paper/60">⌘1</kbd>
           </DropdownMenu.Item>
-          <DropdownMenu.Separator className="mx-2 my-1 h-px bg-paper/15" />
+          <DropdownMenu.Separator className={menuClasses.separator} />
           {presets.map((z) => (
-            <DropdownMenu.Item key={z} className={menuItem} onSelect={() => studio.zoomTo(z)}>
+            <DropdownMenu.Item
+              key={z}
+              className={menuClasses.item}
+              onSelect={() => studio.zoomTo(z)}
+            >
               {z * 100}%
             </DropdownMenu.Item>
           ))}
@@ -858,7 +892,9 @@ function Notices({
     items.push({
       key: "sync",
       tone: "info",
-      text: "Reconnecting… what you draw is kept here and shared when you're back online.",
+      text: project.roomId
+        ? "Reconnecting… what you draw is kept here and shared when you're back online."
+        : "Offline: your drawing is saved on this device and goes online when you're back.",
     });
   if (state.toolNotice)
     items.push({
@@ -889,7 +925,7 @@ function Notices({
           key={n.key}
           role={n.tone === "warn" ? "alert" : "status"}
           className={cn(
-            "pointer-events-auto flex max-w-lg items-center gap-3 rounded-full py-2.5 pr-2.5 pl-5 text-[13px] font-semibold",
+            "pop-in pointer-events-auto flex max-w-lg items-center gap-3 rounded-full py-2.5 pr-2.5 pl-5 text-[13px] font-semibold",
             n.tone === "warn" ? "bg-tangerine text-midnight" : "bg-midnight text-paper",
           )}
         >

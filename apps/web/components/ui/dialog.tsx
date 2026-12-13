@@ -4,6 +4,8 @@ import { X } from "lucide-react";
 import { Dialog as D } from "radix-ui";
 import type { ReactNode } from "react";
 import { cn } from "@/lib/utils";
+import { iconButtonClasses } from "./icon-button";
+import { headingClasses, textClasses } from "./typography";
 
 export const Dialog = D.Root;
 export const DialogTrigger = D.Trigger;
@@ -27,8 +29,8 @@ export function DialogContent({
       <D.Content
         className={cn(
           "fixed z-50 flex max-h-[92dvh] w-full flex-col overflow-hidden bg-panel outline-none",
-          "inset-x-0 bottom-0 rounded-t-[32px] pb-[env(safe-area-inset-bottom)]",
-          "sm:inset-auto sm:top-1/2 sm:left-1/2 sm:max-w-md sm:-translate-x-1/2 sm:-translate-y-1/2 sm:rounded-[32px] sm:pb-0",
+          "inset-x-0 bottom-0 rounded-t-slab pb-[env(safe-area-inset-bottom)]",
+          "sm:inset-auto sm:top-1/2 sm:left-1/2 sm:max-w-md sm:-translate-x-1/2 sm:-translate-y-1/2 sm:rounded-slab sm:pb-0",
           "max-sm:data-[state=closed]:animate-[sheet-out_160ms_ease-in_both] max-sm:data-[state=open]:animate-[sheet-in_240ms_cubic-bezier(.2,.9,.3,1)]",
           "sm:data-[state=closed]:animate-[dialog-out_120ms_ease-in_both] sm:data-[state=open]:animate-[dialog-in_200ms_cubic-bezier(.2,.9,.3,1)]",
           className,
@@ -36,16 +38,18 @@ export function DialogContent({
       >
         <div className="flex items-start justify-between gap-4 px-6 pt-6 sm:px-8 sm:pt-8">
           <div>
-            <D.Title className="font-display text-2xl font-bold tracking-tight">{title}</D.Title>
+            <D.Title className={headingClasses("title")}>{title}</D.Title>
             {description ? (
-              <D.Description className="mt-1 text-sm text-dim">{description}</D.Description>
+              <D.Description className={textClasses({ size: "sm", className: "mt-1" })}>
+                {description}
+              </D.Description>
             ) : (
               <D.Description className="sr-only">{title}</D.Description>
             )}
           </div>
           <D.Close
             aria-label="Close"
-            className="-mt-1 -mr-1 rounded-full bg-elev p-2 text-fg transition-[background-color,transform] duration-150 hover:bg-[#dcdcf0] active:scale-90"
+            className={iconButtonClasses({ variant: "soft", className: "-mt-2 -mr-2" })}
           >
             <X size={18} />
           </D.Close>

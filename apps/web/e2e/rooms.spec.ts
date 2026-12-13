@@ -31,7 +31,7 @@ async function zoomOut(page: Page) {
   await page.keyboard.up("Control");
 }
 
-/** Ada makes a room of `mode` in the lobby; returns its code. */
+/** Ada makes a room of `mode` on the canvases page; returns its code. */
 async function createRoom(page: Page, mode: "shared" | "side-by-side" | "relay") {
   await page.goto("/canvas");
   await page.getByTestId(`start-${mode}`).click();

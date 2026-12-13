@@ -157,7 +157,7 @@ afterEach(() => vi.unstubAllGlobals());
 
 describe("Studio lifecycle (React Strict Mode double mount)", () => {
   it("start → dispose → start ends ready with one live set of resources", async () => {
-    const studio = new Studio({ project, userId: "u1" });
+    const studio = new Studio({ project, userId: "u1", serverSave: false });
     const canvas = fakeCanvas();
     const first = studio.start(canvas);
     const disposing = studio.dispose();
@@ -171,7 +171,7 @@ describe("Studio lifecycle (React Strict Mode double mount)", () => {
 
   it("a dispose that lands while the drawing is loading doesn't break the next run", async () => {
     loadGate = deferred();
-    const studio = new Studio({ project, userId: "u1" });
+    const studio = new Studio({ project, userId: "u1", serverSave: false });
     const canvas = fakeCanvas();
     const first = studio.start(canvas);
     // Let the first run get as far as waiting for the local drawing.
@@ -185,7 +185,7 @@ describe("Studio lifecycle (React Strict Mode double mount)", () => {
   });
 
   it("a restart waits for the previous run's last save before reading the drawing", async () => {
-    const studio = new Studio({ project, userId: "u1" });
+    const studio = new Studio({ project, userId: "u1", serverSave: false });
     const canvas = fakeCanvas();
     await studio.start(canvas);
     expect(opened).toHaveLength(1);

@@ -23,13 +23,10 @@ import { MAX_LAYERS, type Studio, type StudioState } from "@/lib/drawing/studio"
 import { cn } from "@/lib/utils";
 import { ColorPicker } from "./color-picker";
 import { iconButtonClasses } from "@/components/ui/icon-button";
+import { menuClasses } from "@/components/ui/menu";
+import { headingClasses } from "@/components/ui/typography";
 
 export { hex };
-
-export const menuContent =
-  "z-50 min-w-48 rounded-[20px] bg-midnight p-1.5 text-paper origin-(--radix-dropdown-menu-content-transform-origin) data-[state=open]:animate-[pop-in_150ms_cubic-bezier(.2,.9,.3,1.15)] data-[state=closed]:animate-[pop-out_90ms_ease-in_both]";
-export const menuItem =
-  "flex h-10 cursor-default items-center gap-2.5 rounded-full px-3.5 text-[13px] font-semibold outline-none select-none data-highlighted:bg-paper/15 data-disabled:opacity-40";
 
 /** Shared slab look for every panel (DESIGN.md: rounded colour blocks, no shadows). */
 export function PanelSlab({
@@ -44,9 +41,9 @@ export function PanelSlab({
   className?: string;
 }) {
   return (
-    <section aria-label={title} className={cn("rounded-[28px] bg-paper p-4", className)}>
+    <section aria-label={title} className={cn("rounded-card bg-paper p-4", className)}>
       <div className="mb-3 flex items-center justify-between gap-2 px-1">
-        <h2 className="text-lg font-bold">{title}</h2>
+        <h2 className={headingClasses("section")}>{title}</h2>
         {action}
       </div>
       {children}
@@ -244,17 +241,17 @@ export function BrushMenu({
         <ChevronDown size={14} aria-hidden className="shrink-0" />
       </DropdownMenu.Trigger>
       <DropdownMenu.Portal>
-        <DropdownMenu.Content sideOffset={8} align="start" className={menuContent}>
+        <DropdownMenu.Content sideOffset={8} align="start" className={menuClasses.content}>
           {(["paint", "erase"] as const).map((kind, i) => (
             <DropdownMenu.Group key={kind}>
-              {i > 0 && <DropdownMenu.Separator className="mx-2 my-1 h-px bg-paper/15" />}
+              {i > 0 && <DropdownMenu.Separator className={menuClasses.separator} />}
               <DropdownMenu.Label className="px-3.5 pt-1.5 pb-1 text-[11px] font-semibold tracking-wide text-paper/60 uppercase">
                 {kind === "paint" ? "Brushes" : "Erasers"}
               </DropdownMenu.Label>
               {group(kind).map((p) => (
                 <DropdownMenu.Item
                   key={p.id}
-                  className={menuItem}
+                  className={menuClasses.item}
                   onSelect={() => studio.setPreset(p.id)}
                   title={p.hint}
                 >
@@ -353,7 +350,7 @@ export function ColorPanel({
     return (
       <div className="space-y-3">
         <div className="flex items-center justify-between px-1">
-          <h2 className="text-lg font-bold">Colour</h2>
+          <h2 className={headingClasses("section")}>Colour</h2>
           {header}
         </div>
         {picker}
@@ -403,7 +400,7 @@ export function LayersPanel({ studio, state }: { studio: Studio; state: StudioSt
               data-testid="layer-row"
               data-selected={selected}
               className={cn(
-                "flex items-center gap-0.5 rounded-2xl p-1",
+                "settle-in flex items-center gap-0.5 rounded-2xl p-1 transition-colors duration-150",
                 selected ? "bg-sky/30" : "hover:bg-daylight",
               )}
             >
@@ -535,27 +532,27 @@ function LayerMenu({
         <MoreHorizontal size={16} />
       </DropdownMenu.Trigger>
       <DropdownMenu.Portal>
-        <DropdownMenu.Content align="end" sideOffset={6} className={menuContent}>
-          <DropdownMenu.Item className={menuItem} onSelect={onRename}>
+        <DropdownMenu.Content align="end" sideOffset={6} className={menuClasses.content}>
+          <DropdownMenu.Item className={menuClasses.item} onSelect={onRename}>
             <Pencil size={15} aria-hidden /> Rename
           </DropdownMenu.Item>
           <DropdownMenu.Item
-            className={menuItem}
+            className={menuClasses.item}
             disabled={state.layers.length >= MAX_LAYERS}
             onSelect={() => studio.duplicateLayer(layer.id)}
           >
             <Copy size={15} aria-hidden /> Duplicate
           </DropdownMenu.Item>
           <DropdownMenu.Item
-            className={menuItem}
+            className={menuClasses.item}
             onSelect={() => studio.updateLayer(layer.id, { locked: !layer.locked })}
           >
             {layer.locked ? <LockOpen size={15} aria-hidden /> : <Lock size={15} aria-hidden />}
             {layer.locked ? "Unlock" : "Lock"}
           </DropdownMenu.Item>
-          <DropdownMenu.Separator className="mx-2 my-1 h-px bg-paper/15" />
+          <DropdownMenu.Separator className={menuClasses.separator} />
           <DropdownMenu.Item
-            className={cn(menuItem, "text-[#ffb3a3]")}
+            className={cn(menuClasses.item, menuClasses.danger)}
             disabled={state.layers.length <= 1}
             onSelect={() => studio.deleteLayer(layer.id)}
           >
@@ -597,10 +594,10 @@ function BlendSelect({
           </Select.Icon>
         </Select.Trigger>
         <Select.Portal>
-          <Select.Content position="popper" sideOffset={6} className={menuContent}>
+          <Select.Content position="popper" sideOffset={6} className={menuClasses.content}>
             <Select.Viewport>
               {BLENDS.map((b) => (
-                <Select.Item key={b.id} value={b.id} className={menuItem}>
+                <Select.Item key={b.id} value={b.id} className={menuClasses.item}>
                   <Select.ItemText>{b.label}</Select.ItemText>
                   <Select.ItemIndicator className="ml-auto">
                     <Check size={14} />

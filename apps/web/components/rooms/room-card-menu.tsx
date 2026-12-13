@@ -2,7 +2,7 @@
 
 import { useId, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import { ArrowRight, Copy, DoorOpen, Loader2, Pencil, XCircle } from "lucide-react";
+import { ArrowRight, Copy, DoorOpen, Pencil, XCircle } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent } from "@/components/ui/dialog";
 import { FieldError, Input, Label } from "@/components/ui/field";
@@ -11,12 +11,13 @@ import {
   ActionsContextMenu,
   ActionsDropdown,
   type MenuEntry,
-} from "@/components/lobby/project-items";
-import { ConfirmDialog } from "@/components/lobby/project-dialogs";
+} from "@/components/canvases/project-items";
+import { ConfirmDialog } from "@/components/canvases/project-dialogs";
 import { ApiError } from "@/lib/api/errors";
 import { roomKeys, roomsApi } from "@/lib/rooms/client";
 import { formatRoomCode } from "@/lib/rooms/codes";
 import { roomName, type RoomActionInput, type RoomDTO } from "@/lib/rooms/schemas";
+import { Spinner } from "@/components/ui/spinner";
 
 type Pending = "rename" | "close" | "leave" | null;
 
@@ -31,7 +32,7 @@ export function useRoomActions(room: RoomDTO, me: string | null) {
   const [pending, setPending] = useState<Pending>(null);
   const [busy, setBusy] = useState(false);
   const isHost = me !== null && room.hostId === me;
-  const lobby = room.status === "lobby";
+  const waiting = room.status === "lobby";
 
   const act = async (body: RoomActionInput, done: string) => {
     setBusy(true);
@@ -61,13 +62,13 @@ export function useRoomActions(room: RoomDTO, me: string | null) {
   const entries: MenuEntry[] = [
     {
       key: "open",
-      label: lobby ? "Open" : "Rejoin",
+      label: waiting ? "Open" : "Rejoin",
       icon: ArrowRight,
       href: `/room/${room.code}`,
     },
     { key: "copy", label: "Copy code", icon: Copy, onSelect: () => void copy() },
   ];
-  if (isHost && lobby)
+  if (isHost && waiting)
     entries.push({
       key: "rename",
       label: "Rename",
@@ -85,7 +86,7 @@ export function useRoomActions(room: RoomDTO, me: string | null) {
         onSelect: () => setPending("close"),
       },
     );
-  else if (lobby)
+  else if (waiting)
     entries.push(
       { key: "sep", separator: true },
       {
@@ -109,7 +110,7 @@ export function useRoomActions(room: RoomDTO, me: string | null) {
         open={pending === "close"}
         title={`Close “${room.name}”?`}
         description={
-          lobby
+          waiting
             ? "Everyone in the waiting room is sent out and the code stops working."
             : "The game ends for everyone now. Finished drawings stay in each person's canvases."
         }
@@ -230,7 +231,7 @@ function RenameForm({
           Cancel
         </Button>
         <Button type="submit" disabled={!parsed.success || busy}>
-          {busy && <Loader2 size={16} className="animate-spin" aria-hidden />}
+          {busy && <Spinner size={16} />}
           Save
         </Button>
       </div>

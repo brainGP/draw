@@ -8,6 +8,8 @@ import { GoogleSignInForm } from "@/components/google-sign-in-button";
 import { safeCallbackPath } from "@/lib/auth/redirects";
 import { getCurrentUser } from "@/lib/auth/session";
 import { PageTransition } from "@/components/page-transition";
+import { headingClasses } from "@/components/ui/typography";
+import { cardClasses } from "@/components/ui/card";
 
 export const metadata: Metadata = { title: "Sign in", alternates: { canonical: "/login" } };
 
@@ -29,9 +31,11 @@ export default function LoginPage({ searchParams }: PageProps<"/login">) {
       <main className="relative flex flex-1 items-center justify-center overflow-hidden bg-bubblegum px-4 py-12">
         <StrokeMotif className="pointer-events-none absolute -top-16 -left-40 w-[720px] rotate-180 opacity-70" />
         <StrokeMotif className="pointer-events-none absolute -right-40 -bottom-20 w-[720px] opacity-70" />
-        <div className="relative w-full max-w-md rounded-[32px] bg-paper p-8 sm:p-10">
+        <div className={cardClasses({ className: "relative w-full max-w-md p-8 sm:p-10" })}>
           <Brand />
-          <h1 className="mt-8 text-5xl leading-none font-extrabold tracking-tight">Hi there!</h1>
+          <h1 className={headingClasses("page", "mt-8 text-5xl leading-none sm:text-5xl")}>
+            Hi there!
+          </h1>
           <p className="mt-3 text-lg font-medium text-dim">
             Sign in and your canvases are waiting.
           </p>

@@ -104,6 +104,9 @@ The MVP implementation is a fixed-window limiter stored in Mongo (TTL collection
 - Atlas uses encryption at rest (default) and TLS for all connections. Network access is restricted to Vercel egress and the realtime host, via a private endpoint or IP access list.
 - Logs never contain artwork data, tokens or cookies. Email addresses are redacted to `u***@domain`.
 
+- **Solo canvases saved online (2026-12-13):** `/sync` and `/updates` check access like every project route (viewers read; owners and editors save; anyone else gets 404). Uploads are capped as sent (4 MB) and after unzipping (32 MB, checked while unzipping, so a gzip bomb stops early with 413); a stored canvas is capped at 64 MB unpacked and 15 MB packed. Bytes that aren't a Yjs update get 400. Unlike rooms, stroke authorship isn't verified on solo canvases: only people the owner chose can change them, undo legitimately re-inserts other people's strokes, and solo canvases keep no history of removed ones. Authors there are display data only.
+- Sign-out now says drawings are saved to the account; removing this browser's copies loses only changes that haven't gone online yet, and the dialog says when there are some.
+
 ## 7.9 Secrets management
 
 - Secrets live only in environment variables: `.env.local` locally (git-ignored), Vercel env vars, and the realtime host's secret store.

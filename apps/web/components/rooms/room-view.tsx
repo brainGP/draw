@@ -12,7 +12,6 @@ import {
   Copy,
   Eye,
   EyeOff,
-  Loader2,
   Maximize2,
   MoreHorizontal,
   Pause,
@@ -26,7 +25,6 @@ import {
 import { buttonClasses } from "@/components/ui/button";
 import { useToast } from "@/components/ui/toast";
 import { WorkspaceShell } from "@/components/workspace/workspace-shell";
-import { menuContent, menuItem } from "@/components/workspace/panels";
 import { ApiError } from "@/lib/api/errors";
 import { Studio } from "@/lib/drawing/studio";
 import type { ProjectDTO } from "@/lib/projects/schemas";
@@ -40,6 +38,11 @@ import { LostArt } from "@/components/lost-art";
 import { MODE_COPY } from "./mode-art";
 import { WaitingRoom } from "./waiting-room";
 import { iconButtonClasses } from "@/components/ui/icon-button";
+import { menuClasses } from "@/components/ui/menu";
+import { MessageCard, MessageScreen } from "@/components/ui/message-card";
+import { Spinner } from "@/components/ui/spinner";
+import { headingClasses } from "@/components/ui/typography";
+import { cardClasses } from "@/components/ui/card";
 
 export type Me = { id: string; name: string; image: string | null };
 
@@ -72,18 +75,19 @@ function useNow(conn: RoomConnection, ms = 250) {
 
 export function RoomNotFound() {
   return (
-    <main className="flex min-h-dvh items-center justify-center bg-daylight p-4">
-      <div className="max-w-md rounded-[32px] bg-paper p-8 text-center">
-        <LostArt className="mx-auto mb-4 w-44" />
-        <h1 className="text-2xl font-extrabold">No room with that code</h1>
-        <p className="mt-2 text-[15px] text-dim">
-          Check the code with your friend. Codes stop working when the room ends or after a week.
-        </p>
-        <Link href="/canvas" className={buttonClasses({ className: "mt-6" })}>
-          Back to your canvases
-        </Link>
-      </div>
-    </main>
+    <MessageScreen>
+      <MessageCard
+        art={<LostArt className="w-44" />}
+        title="No room with that code"
+        actions={
+          <Link href="/canvas" className={buttonClasses()}>
+            Back to your canvases
+          </Link>
+        }
+      >
+        Check the code with your friend. Codes stop working when the room ends or after a week.
+      </MessageCard>
+    </MessageScreen>
   );
 }
 
@@ -109,14 +113,16 @@ export function RoomView({ initial, me }: { initial: RoomDTO; me: Me }) {
 
   if (snap.status === "removed") {
     return (
-      <main className="flex min-h-dvh items-center justify-center bg-daylight p-4">
-        <div className="max-w-md rounded-[32px] bg-paper p-8 text-center">
-          <h1 className="text-2xl font-extrabold">You&apos;re no longer in this room</h1>
-          <Link href="/canvas" className={buttonClasses({ className: "mt-6" })}>
-            Back to your canvases
-          </Link>
-        </div>
-      </main>
+      <MessageScreen>
+        <MessageCard
+          title="You're no longer in this room"
+          actions={
+            <Link href="/canvas" className={buttonClasses()}>
+              Back to your canvases
+            </Link>
+          }
+        />
+      </MessageScreen>
     );
   }
   if (room.status === "lobby") return <WaitingRoom conn={conn} snap={snap} me={me} />;
@@ -462,7 +468,7 @@ function RoomCanvas({
           </p>
         ) : (
           <p className="flex items-center gap-3 rounded-full bg-paper px-5 py-3 text-sm font-semibold">
-            <Loader2 size={18} className="animate-spin" aria-hidden /> Opening the canvas…
+            <Spinner size={18} /> Opening the canvas…
           </p>
         )}
       </div>
@@ -598,7 +604,7 @@ function SwapOverlay({
   const card = (p: RoomParticipantDTO | undefined, anim: string, testId: string) => (
     <div
       data-testid={testId}
-      className="absolute inset-0 m-auto flex h-fit w-full flex-col rounded-[28px] bg-paper p-2 shadow-[0_24px_60px_-20px_rgba(16,16,20,0.55)]"
+      className="absolute inset-0 m-auto flex h-fit w-full flex-col rounded-card bg-paper p-2 shadow-[0_24px_60px_-20px_rgba(16,16,20,0.55)]"
       style={{ animation: `${anim} ${SWAP_MS}ms cubic-bezier(.3,.8,.25,1) both` }}
     >
       <div className="flex items-center gap-1.5 px-2 pt-0.5 pb-2 text-[13px] font-bold">
@@ -628,9 +634,7 @@ function SwapOverlay({
         className="text-center text-paper"
         style={{ animation: "swap-caption 320ms ease-out both" }}
       >
-        <h2 className="text-[clamp(1.75rem,4vw,2.5rem)] leading-tight font-extrabold tracking-tight">
-          {caption.title}
-        </h2>
+        <h2 className={headingClasses("page")}>{caption.title}</h2>
         <p className="mt-1 text-[15px] font-semibold text-paper/80">{caption.sub}</p>
       </div>
       <div className="relative h-[min(52vh,420px)] w-[min(78vw,340px)]">
@@ -765,19 +769,25 @@ function RoomBar({ conn, snap, me }: { conn: RoomConnection; snap: RoomSnapshot;
               <MoreHorizontal size={18} />
             </DropdownMenu.Trigger>
             <DropdownMenu.Portal>
-              <DropdownMenu.Content align="end" sideOffset={8} className={menuContent}>
+              <DropdownMenu.Content align="end" sideOffset={8} className={menuClasses.content}>
                 {room.mode === "relay" && room.status === "live" && (
-                  <DropdownMenu.Item className={menuItem} onSelect={() => void act("pause")}>
+                  <DropdownMenu.Item
+                    className={menuClasses.item}
+                    onSelect={() => void act("pause")}
+                  >
                     <Pause size={16} aria-hidden /> Pause the game
                   </DropdownMenu.Item>
                 )}
                 {room.mode === "relay" && room.status === "paused" && (
-                  <DropdownMenu.Item className={menuItem} onSelect={() => void act("resume")}>
+                  <DropdownMenu.Item
+                    className={menuClasses.item}
+                    onSelect={() => void act("resume")}
+                  >
                     <Play size={16} aria-hidden /> Resume
                   </DropdownMenu.Item>
                 )}
                 {room.mode === "relay" && (
-                  <DropdownMenu.Item className={menuItem} onSelect={() => void act("next")}>
+                  <DropdownMenu.Item className={menuClasses.item} onSelect={() => void act("next")}>
                     <SkipForward size={16} aria-hidden />
                     {room.round + 1 >= room.totalRounds
                       ? "Finish the last round"
@@ -785,7 +795,7 @@ function RoomBar({ conn, snap, me }: { conn: RoomConnection; snap: RoomSnapshot;
                   </DropdownMenu.Item>
                 )}
                 <DropdownMenu.Item
-                  className={cn(menuItem, "text-danger")}
+                  className={cn(menuClasses.item, menuClasses.danger)}
                   onSelect={() => void act("end")}
                 >
                   <Square size={16} aria-hidden /> End for everyone
@@ -827,7 +837,7 @@ function JoinRequests({ conn, room }: { conn: RoomConnection; room: RoomDTO }) {
         <div
           key={q.userId}
           role="alert"
-          className="pop-in flex items-center gap-3 rounded-[24px] bg-midnight p-2.5 pl-3 text-paper shadow-[0_12px_32px_-12px_rgba(16,16,20,0.5)]"
+          className="pop-in flex items-center gap-3 rounded-panel bg-midnight p-2.5 pl-3 text-paper shadow-[0_12px_32px_-12px_rgba(16,16,20,0.5)]"
         >
           <span className="flex size-10 shrink-0 items-center justify-center overflow-hidden rounded-full bg-sunshine text-[15px] font-bold text-midnight">
             {q.image ? (
@@ -860,7 +870,7 @@ function JoinRequests({ conn, room }: { conn: RoomConnection; room: RoomDTO }) {
             onClick={() => void decide(q.userId, q.name, "admit")}
             className="flex h-11 shrink-0 items-center gap-1 rounded-full bg-sunshine px-4 text-[13px] font-bold text-midnight active:scale-95 disabled:opacity-50"
           >
-            {busy === q.userId && <Loader2 size={14} className="animate-spin" aria-hidden />}
+            {busy === q.userId && <Spinner size={14} />}
             Admit
           </button>
         </div>
@@ -1068,7 +1078,7 @@ function WatchedCanvas({
       data-dragging={dragging ? "true" : undefined}
       onPointerDownCapture={onFront}
       className={cn(
-        "pointer-events-auto absolute flex flex-col rounded-[24px] bg-paper p-1.5 will-change-transform",
+        "pointer-events-auto absolute flex flex-col rounded-panel bg-paper p-1.5 will-change-transform",
         "top-[128px] right-2 w-[min(46vw,260px)] min-[1600px]:right-[372px] md:top-[134px] md:right-3 md:w-[340px] lg:right-[332px]",
         "shadow-[0_10px_30px_-14px_rgba(16,16,20,0.35)] transition-shadow duration-200",
         "data-[dragging=true]:shadow-[0_24px_60px_-18px_rgba(16,16,20,0.55)]",
@@ -1153,7 +1163,7 @@ function MiniCanvas({
   if (!project.data) {
     return (
       <div className="flex size-full items-center justify-center">
-        <Loader2 size={18} className="animate-spin text-dim" aria-label="Loading" />
+        <Spinner size={18} className="text-dim" label="Loading" />
       </div>
     );
   }
@@ -1274,9 +1284,9 @@ function RoomGallery({
         >
           <ArrowLeft size={16} aria-hidden /> Your canvases
         </Link>
-        <div className={cn("mt-4 rounded-[32px] px-6 py-8 sm:px-10", MODE_COPY[room.mode].bg)}>
+        <div className={cn("mt-4 rounded-slab px-6 py-8 sm:px-10", MODE_COPY[room.mode].bg)}>
           <p className="text-[13px] font-semibold">{room.name}</p>
-          <h1 className="mt-1 text-[clamp(2rem,5vw,3.5rem)] leading-none font-extrabold tracking-tight">
+          <h1 className={headingClasses("page", "mt-1")}>
             {room.mode === "relay" ? "That's a wrap!" : "Room ended"}
           </h1>
           <p className="mt-3 max-w-xl text-[15px] font-medium">
@@ -1296,7 +1306,7 @@ function RoomGallery({
             person={person}
           />
         </div>
-        <h2 className="mt-8 mb-3 px-1 text-lg font-extrabold tracking-tight">All the canvases</h2>
+        <h2 className={headingClasses("section", "mt-8 mb-3 px-1")}>All the canvases</h2>
         <ul className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
           {canvases.map((p, i) => (
             <GalleryCard
@@ -1391,10 +1401,13 @@ function ResultsCarousel({
         else return;
         e.preventDefault();
       }}
-      className="mt-6 scroll-mt-4 rounded-[32px] bg-paper p-3 outline-offset-4 sm:p-4"
+      className={cardClasses({
+        padding: "none",
+        className: "mt-6 scroll-mt-4 p-3 outline-offset-4 sm:p-4",
+      })}
     >
       <div
-        className="relative touch-pan-y overflow-hidden rounded-[24px]"
+        className="relative touch-pan-y overflow-hidden rounded-panel"
         onPointerDown={(e) => {
           swipe.current = { x: e.clientX, id: e.pointerId };
         }}
@@ -1598,7 +1611,10 @@ function GalleryCard({
   const mine = participant.userId === me.id;
   const artists = artistsOf(room, participant);
   return (
-    <li className="overflow-hidden rounded-[28px] bg-paper" data-testid="gallery-card">
+    <li
+      className={cardClasses({ radius: "card", padding: "none", className: "overflow-hidden" })}
+      data-testid="gallery-card"
+    >
       {/* The real artwork, rendered live (thumbnails can lag the last stroke). */}
       <div className="relative aspect-[4/3] bg-[#e9e9f1]">
         <WhenVisible>

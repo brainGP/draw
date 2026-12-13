@@ -4,6 +4,7 @@ import { ApiError } from "@/lib/api/errors";
 import { connectDB } from "@/lib/db/connect";
 import { storage } from "@/lib/storage";
 import { Project, PROJECT_NAME_COLLATION, type ProjectDoc } from "@/models/Project";
+import { CanvasDoc } from "@/models/CanvasDoc";
 import { CanvasUpdate } from "@/models/CanvasUpdate";
 import { ProjectOpen } from "@/models/ProjectOpen";
 import { User } from "@/models/User";
@@ -577,11 +578,19 @@ export async function renameProject(userId: string, projectId: string, raw: unkn
   return updateProject(userId, projectId, { name });
 }
 
-/** Copies a project into the caller's lobby (counts toward their limit). */
+/**
+ * Copies a project into the caller's canvases (counts toward their limit). `copyArtwork`
+ * (lib/sync/service.ts `copyCanvas`, passed in by the route) copies the server copy of the
+ * artwork; it returns whether there was any.
+ */
 export async function duplicateProject(
   userId: string,
   projectId: string,
   raw: unknown,
+  copyArtwork?: (
+    src: { _id: unknown; roomId?: unknown },
+    copyId: Types.ObjectId,
+  ) => Promise<boolean>,
 ): Promise<ProjectDTO> {
   const input = DuplicateProjectInput.parse(raw);
   const { project: src } = await loadForAction(userId, projectId, "duplicate");
@@ -602,11 +611,8 @@ export async function duplicateProject(
           backgroundColor: src.backgroundColor,
           backgroundTransparent: src.backgroundTransparent,
           // Collaborators and sharing settings are not copied: the copy is private.
-          // The thumbnail is not copied either: artwork isn't copied until Phase 6, so the
-          // source's thumbnail could show art the copy doesn't contain. The copy shows its
-          // background preview, and its first open renders a matching thumbnail.
-          // drawingStartedAt is not copied either: no artwork is copied, so the copy starts
-          // with no drawing (and its canvas settings stay editable).
+          // The artwork is copied below (the server copy, as last saved). The thumbnail
+          // isn't: the copy's first open renders one from the copied artwork.
           lastEditedBy: me,
         },
       ],
@@ -615,6 +621,22 @@ export async function duplicateProject(
     const openedAt = await recordOpen(me, doc._id, session);
     return { project: doc.toObject() as LeanProject, openedAt };
   });
+  if (copyArtwork) {
+    const copied = await copyArtwork(src, copy.project._id as Types.ObjectId).catch((err) => {
+      logWarn("duplicate: artwork not copied", err);
+      return false;
+    });
+    if (copied) {
+      // It has a drawing now, so its size and background are fixed like the source's.
+      const now = new Date();
+      await Project.updateOne(
+        { _id: copy.project._id },
+        { $set: { drawingStartedAt: now } },
+        { timestamps: false },
+      );
+      copy.project.drawingStartedAt = now;
+    }
+  }
   return (
     await toDTOs([copy.project], userId, new Map([[copy.project._id.toString(), copy.openedAt]]))
   )[0];
@@ -667,8 +689,9 @@ export async function purgeProject(userId: string, projectId: string): Promise<v
   if (!removed) return; // already purged by a concurrent request
 
   await ProjectOpen.deleteMany({ projectId: removed._id });
-  // A room canvas's server copy goes with it.
+  // The canvas's server copy goes with it (room history or solo document).
   await CanvasUpdate.deleteMany({ projectId: removed._id });
+  await CanvasDoc.deleteOne({ _id: removed._id });
   // The project no longer exists, so no file of it can be referenced: remove them all,
   // including any left by an upload that lost a race. In-flight uploads fail their
   // reference update and delete their own file.

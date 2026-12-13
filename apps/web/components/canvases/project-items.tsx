@@ -17,6 +17,9 @@ import { formatDate, formatDimensions, timeAgo } from "@/lib/format";
 import type { ProjectDTO } from "@/lib/projects/schemas";
 import { cn } from "@/lib/utils";
 import { iconButtonClasses } from "@/components/ui/icon-button";
+import { menuClasses } from "@/components/ui/menu";
+import { headingClasses } from "@/components/ui/typography";
+import { cardClasses } from "@/components/ui/card";
 
 export type ProjectAction = "rename" | "duplicate" | "delete" | "restore" | "purge";
 
@@ -72,7 +75,7 @@ export function ProjectPreview({
     <div
       className={cn(
         "relative flex aspect-[4/3] items-center justify-center overflow-hidden",
-        bare ? "rounded-none" : ["rounded-[24px]", pasteboard(project.id)],
+        bare ? "rounded-none" : ["rounded-panel", pasteboard(project.id)],
         className,
       )}
     >
@@ -174,11 +177,6 @@ function menuEntries(
   return out;
 }
 
-const menuItemClass =
-  "flex h-11 cursor-default items-center gap-3 rounded-full px-4 text-sm font-semibold outline-none data-highlighted:bg-paper/15 data-disabled:opacity-40";
-const menuPanelClass =
-  "z-50 min-w-52 rounded-[24px] bg-midnight p-2 text-paper data-[state=closed]:animate-[pop-out_90ms_ease-in_both] data-[state=open]:animate-[pop-in_150ms_cubic-bezier(.2,.9,.3,1.15)]";
-
 /** A ⋯ button that opens a list of actions (canvases, rooms). */
 export function ActionsDropdown({
   label,
@@ -207,13 +205,16 @@ export function ActionsDropdown({
         <DropdownMenu.Content
           align="end"
           sideOffset={6}
-          className={cn(menuPanelClass, "origin-(--radix-dropdown-menu-content-transform-origin)")}
+          className={cn(
+            menuClasses.content,
+            "origin-(--radix-dropdown-menu-content-transform-origin)",
+          )}
         >
           {entries.map((e) =>
             "separator" in e ? (
-              <DropdownMenu.Separator key={e.key} className="mx-3 my-1 h-px bg-paper/15" />
+              <DropdownMenu.Separator key={e.key} className={menuClasses.separator} />
             ) : e.href ? (
-              <DropdownMenu.Item key={e.key} asChild className={menuItemClass}>
+              <DropdownMenu.Item key={e.key} asChild className={menuClasses.item}>
                 <Link href={e.href}>
                   <e.icon size={15} aria-hidden /> {e.label}
                 </Link>
@@ -221,7 +222,7 @@ export function ActionsDropdown({
             ) : (
               <DropdownMenu.Item
                 key={e.key}
-                className={cn(menuItemClass, e.danger && "text-tangerine")}
+                className={cn(menuClasses.item, e.danger && menuClasses.danger)}
                 onSelect={e.onSelect}
               >
                 <e.icon size={15} aria-hidden /> {e.label}
@@ -255,16 +256,19 @@ export function ActionsContextMenu({
       <ContextMenu.Portal>
         <ContextMenu.Content
           aria-label={label}
-          className={cn(menuPanelClass, "origin-(--radix-context-menu-content-transform-origin)")}
+          className={cn(
+            menuClasses.content,
+            "origin-(--radix-context-menu-content-transform-origin)",
+          )}
         >
           <div className="truncate px-4 pt-1.5 pb-1 text-[12px] font-semibold text-paper/60">
             {title}
           </div>
           {entries.map((e) =>
             "separator" in e ? (
-              <ContextMenu.Separator key={e.key} className="mx-3 my-1 h-px bg-paper/15" />
+              <ContextMenu.Separator key={e.key} className={menuClasses.separator} />
             ) : e.href ? (
-              <ContextMenu.Item key={e.key} asChild className={menuItemClass}>
+              <ContextMenu.Item key={e.key} asChild className={menuClasses.item}>
                 <Link href={e.href}>
                   <e.icon size={15} aria-hidden /> {e.label}
                 </Link>
@@ -272,7 +276,7 @@ export function ActionsContextMenu({
             ) : (
               <ContextMenu.Item
                 key={e.key}
-                className={cn(menuItemClass, e.danger && "text-tangerine")}
+                className={cn(menuClasses.item, e.danger && menuClasses.danger)}
                 onSelect={e.onSelect}
               >
                 <e.icon size={15} aria-hidden /> {e.label}
@@ -406,7 +410,11 @@ export function ProjectCard({
       <article
         data-testid="project-card"
         aria-label={project.name}
-        className="pop-in lift group relative overflow-hidden rounded-[32px] bg-paper p-2 focus-within:ring-[3px] focus-within:ring-midnight"
+        className={cardClasses({
+          padding: "sm",
+          className:
+            "pop-in lift group relative overflow-hidden focus-within:ring-[3px] focus-within:ring-midnight",
+        })}
         style={order}
       >
         {trashed ? (
@@ -429,7 +437,7 @@ export function ProjectCard({
           />
         </div>
         <div className="px-3 pt-3 pb-2">
-          <h3 className="truncate text-lg font-bold" title={project.name}>
+          <h3 className={headingClasses("section", "truncate")} title={project.name}>
             {project.name}
           </h3>
           <p className="mt-0.5 truncate text-[13px] text-dim">{editedLine(project)}</p>
@@ -464,7 +472,7 @@ export function ProjectRow({
       <li
         data-testid="project-row"
         aria-label={project.name}
-        className="pop-in group flex items-center gap-3 rounded-[24px] px-2 py-2 hover:bg-daylight sm:gap-4 sm:px-3"
+        className="pop-in group flex items-center gap-3 rounded-panel px-2 py-2 hover:bg-daylight sm:gap-4 sm:px-3"
         style={order}
       >
         <div className="w-16 shrink-0 sm:w-20">

@@ -1,6 +1,7 @@
 /**
  * Artwork saved on this device: one IndexedDB database per canvas (`dt-doc:<projectId>`) plus
- * the shared `dt-blobs` store. Client only. Nothing here talks to a server.
+ * the shared `dt-blobs` store. Client only. Nothing here talks to a server; the server copy
+ * is kept in step by CanvasSync.
  */
 const DOC_PREFIX = "dt-doc:";
 const BLOB_DB = "dt-blobs";
@@ -42,4 +43,18 @@ export async function clearLocalDrawings(): Promise<number | null> {
   for (const n of names ?? []) await deleteDb(n);
   await deleteDb(BLOB_DB);
   return names ? names.length : null;
+}
+
+/** How many canvases have changes on this device that haven't reached the server yet. */
+export function unsentCanvasCount(): number {
+  if (typeof localStorage === "undefined") return 0;
+  try {
+    let n = 0;
+    for (let i = 0; i < localStorage.length; i++) {
+      if (localStorage.key(i)?.startsWith("dt-unsent:")) n++;
+    }
+    return n;
+  } catch {
+    return 0;
+  }
 }

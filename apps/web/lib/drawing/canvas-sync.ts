@@ -10,7 +10,13 @@ export type SyncProblem =
   /** Changes are waiting for the connection to come back. */
   | { kind: "pending" };
 
-const FLUSH_MS = 120;
+/** Rooms: others see your strokes within ~120 ms. */
+const ROOM_FLUSH_MS = 120;
+/** Solo canvases: a save 2 s after you pause, at least every 10 s while you keep drawing. */
+const SOLO_FLUSH_MS = 2_000;
+const SOLO_MAX_WAIT_MS = 10_000;
+/** Bodies above this are gzipped before sending (when the browser can). */
+const GZIP_OVER = 8 * 1024;
 const UNSENT_KEY = (id: string) => `dt-unsent:${id}`;
 
 function b64ToBytes(s: string): Uint8Array {
@@ -20,19 +26,46 @@ function b64ToBytes(s: string): Uint8Array {
   return out;
 }
 
+/** Gzipped bytes, or null when this browser can't compress streams. */
+async function gzipped(bytes: Uint8Array): Promise<Uint8Array | null> {
+  if (typeof CompressionStream === "undefined") return null;
+  try {
+    const stream = new Blob([bytes as BlobPart])
+      .stream()
+      .pipeThrough(new CompressionStream("gzip"));
+    return new Uint8Array(await new Response(stream).arrayBuffer());
+  } catch {
+    return null;
+  }
+}
+
+/** Gunzipped bytes (the server gzips large replies when asked). */
+async function gunzipped(bytes: Uint8Array): Promise<Uint8Array> {
+  const stream = new Blob([bytes as BlobPart])
+    .stream()
+    .pipeThrough(new DecompressionStream("gzip"));
+  return new Uint8Array(await new Response(stream).arrayBuffer());
+}
+
 /**
- * Keeps one room canvas's local copy (YDocStore, also saved in IndexedDB) in step with the
+ * Keeps one canvas's local copy (YDocStore, also saved in IndexedDB) in step with the
  * server copy:
  *   pull: POST our state vector → apply what we lack (origin "remote": never in our undo).
- *   push: our own changes, batched every ~120 ms → POST /updates; failed sends are retried
- *         and remembered (localStorage flag) so a reload sends what the server lacks.
- *   live: other people's changes arrive on the room connection and are applied at once.
+ *   push: our own changes, batched → POST /updates (gzipped when large); failed sends are
+ *         retried and remembered (localStorage flag) so a reload sends what the server lacks.
+ *         Rooms batch every ~120 ms; solo canvases save 2 s after a pause (≤ 10 s apart).
+ *   live: rooms: other people's changes arrive on the room connection and are applied at
+ *         once. Solo canvases catch up when the tab comes back into view.
+ * The first open of a canvas the server doesn't have yet (drawn before server saves) sends
+ * the whole local copy, so every canvas ends up saved online.
  */
 export class CanvasSync {
   private queue: Uint8Array[] = [];
   private flushTimer: ReturnType<typeof setTimeout> | null = null;
   private sending: Promise<void> | null = null;
   private retryMs = 1000;
+  /** When the oldest unsent change was queued (solo: caps the debounce). */
+  private firstQueuedAt = 0;
   private disposed = false;
   private closing = false;
   private readonly offs: (() => void)[] = [];
@@ -41,8 +74,10 @@ export class CanvasSync {
     private readonly opts: {
       store: Engine.YDocStore;
       projectId: string;
-      /** The room's live connection; null when the room is gone (sync on open/close only). */
+      /** The room's live connection; null for solo canvases and rooms that are gone. */
       connection: RoomConnection | null;
+      /** "solo": a canvas outside any room (debounced saves). Default "room". */
+      mode?: "room" | "solo";
       onProblem?: (p: SyncProblem | null) => void;
       /** False while this person may not change the canvas (nothing is sent then). */
       canWrite?: () => boolean;
@@ -54,18 +89,25 @@ export class CanvasSync {
     return this.opts.fetchImpl ?? fetch.bind(globalThis);
   }
 
+  private get solo() {
+    return this.opts.mode === "solo";
+  }
+
   /** Fetches what the server has and this copy lacks. Returns the server's state vector. */
   async pull(signal?: AbortSignal): Promise<Uint8Array> {
     const { store, projectId } = this.opts;
+    const headers: Record<string, string> = { "Content-Type": "application/octet-stream" };
+    if (typeof DecompressionStream !== "undefined") headers["X-Accept-Body-Encoding"] = "gzip";
     const res = await this.fetch(`/api/projects/${projectId}/sync`, {
       method: "POST",
-      headers: { "Content-Type": "application/octet-stream" },
+      headers,
       body: store.encodeStateVector() as BodyInit,
       credentials: "same-origin",
       signal,
     });
     if (!res.ok) throw new Error(`sync failed (${res.status})`);
-    const update = new Uint8Array(await res.arrayBuffer());
+    const sent = new Uint8Array(await res.arrayBuffer());
+    const update = res.headers.get("X-Body-Encoding") === "gzip" ? await gunzipped(sent) : sent;
     if (this.disposed) return new Uint8Array();
     if (update.byteLength > 0) store.applyRemoteUpdate(update);
     const sv = res.headers.get("X-State-Vector");
@@ -78,11 +120,29 @@ export class CanvasSync {
     this.offs.push(
       store.onUpdate((u, remote) => {
         if (remote || this.disposed) return;
+        if (this.queue.length === 0) this.firstQueuedAt = Date.now();
         this.queue.push(u);
         this.markUnsent(true);
-        this.schedule(FLUSH_MS);
+        if (!this.solo) return this.schedule(ROOM_FLUSH_MS);
+        // Debounced: each change pushes the save back, but never past the max wait.
+        const waited = Date.now() - this.firstQueuedAt;
+        this.reschedule(Math.max(0, Math.min(SOLO_FLUSH_MS, SOLO_MAX_WAIT_MS - waited)));
       }),
     );
+    if (this.solo && typeof window !== "undefined") {
+      // Leaving or hiding the tab saves now; coming back fetches changes from other devices.
+      const onHide = () => {
+        if (document.visibilityState === "hidden") void this.flush({ keepalive: true });
+        else void this.catchUp();
+      };
+      const onPageHide = () => void this.flush({ keepalive: true });
+      document.addEventListener("visibilitychange", onHide);
+      window.addEventListener("pagehide", onPageHide);
+      this.offs.push(() => {
+        document.removeEventListener("visibilitychange", onHide);
+        window.removeEventListener("pagehide", onPageHide);
+      });
+    }
     if (connection) {
       this.offs.push(
         connection.onUpdate(projectId, (u) => {
@@ -91,14 +151,17 @@ export class CanvasSync {
         connection.onSynced(() => void this.catchUp()),
       );
     }
-    // Changes made here earlier that never reached the server (closed while offline).
-    if (this.opts.canWrite?.() !== false) {
-      if (serverSV.byteLength > 0) this.sendMissing(serverSV);
-      else
-        void this.pull().then(
-          (sv) => this.sendMissing(sv),
-          () => {},
-        );
+    // Changes made here earlier that never reached the server (closed while offline). With
+    // no state vector yet (opened from this device's copy, or the first sync timed out),
+    // pull first: that also brings in what other devices saved.
+    const canWrite = () => this.opts.canWrite?.() !== false;
+    if (serverSV.byteLength > 0) {
+      if (canWrite()) this.sendMissing(serverSV);
+    } else {
+      void this.pull().then(
+        (sv) => canWrite() && this.sendMissing(sv),
+        () => {},
+      );
     }
   }
 
@@ -122,6 +185,13 @@ export class CanvasSync {
     }
   }
 
+  /** Like schedule, but moves a pending save to `ms` from now. */
+  private reschedule(ms: number) {
+    if (this.flushTimer) clearTimeout(this.flushTimer);
+    this.flushTimer = null;
+    this.schedule(ms);
+  }
+
   private schedule(ms: number) {
     if (this.flushTimer || this.disposed || this.closing) return;
     this.flushTimer = setTimeout(() => {
@@ -139,12 +209,21 @@ export class CanvasSync {
     this.sending = (async () => {
       let res: Response | null = null;
       try {
+        // Compress large saves; a page that's closing can't wait for that, so small ones go
+        // as they are (keepalive bodies are capped at 64 KB anyway).
+        const packed =
+          update.byteLength > GZIP_OVER && !(opts.keepalive && update.byteLength < 60_000)
+            ? await gzipped(update)
+            : null;
+        const body = packed ?? update;
+        const headers: Record<string, string> = { "Content-Type": "application/octet-stream" };
+        if (packed) headers["X-Body-Encoding"] = "gzip";
         res = await this.fetch(`/api/projects/${this.opts.projectId}/updates`, {
           method: "POST",
-          headers: { "Content-Type": "application/octet-stream" },
-          body: update as BodyInit,
+          headers,
+          body: body as BodyInit,
           credentials: "same-origin",
-          keepalive: opts.keepalive && update.byteLength < 60_000,
+          keepalive: opts.keepalive && body.byteLength < 60_000,
         });
       } catch {
         res = null;
@@ -166,8 +245,10 @@ export class CanvasSync {
         }
         return;
       }
-      // Refused (403 not your turn / view only, 400, 409, 413): it can't be shared.
-      let message = "Some changes couldn't be shared";
+      // Refused (403 not your turn / view only, 400, 409, 413): it can't be sent.
+      let message = this.solo
+        ? "Some changes couldn't be saved online"
+        : "Some changes couldn't be shared";
       try {
         const body = (await res.json()) as { error?: { message?: string } };
         if (body.error?.message) message = body.error.message;

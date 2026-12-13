@@ -2,7 +2,7 @@
 
 This guide covers the web app, `apps/web`. It's a single Next.js project: the pages (frontend) and the `/api/*` route handlers (backend) deploy together as one Vercel project, and the backend runs as Vercel Functions. MongoDB Atlas holds the data and Google provides sign-in.
 
-> Solo canvases are saved in each browser (IndexedDB). **Drawing together** (rooms) runs on Vercel itself: Server-Sent Events plus MongoDB change streams, no extra server. Room canvases are stored on the server (`canvasupdates`). The server also stores accounts, sessions, projects and thumbnails.
+> Every canvas is saved in the browser (IndexedDB, works offline) and on the server. Solo canvases: one compressed document each in `canvasdocs` (created automatically on the first save; it needs no index besides `_id`). **Drawing together** (rooms) runs on Vercel itself: Server-Sent Events plus MongoDB change streams, no extra server; room canvases are stored in `canvasupdates`. The server also stores accounts, sessions, projects and thumbnails.
 
 ## What's already prepared in the repo
 

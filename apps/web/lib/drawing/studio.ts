@@ -12,8 +12,8 @@ import { comboFromEvent, matchShortcut, shortcutStore, type ShortcutId } from ".
  * path: input goes straight from the canvas to the engine.
  *
  * Honest by construction:
- *  - saving is local (LocalPersistence); room canvases are also synced through the server
- *    (CanvasSync) and say so when changes are waiting or were refused;
+ *  - saving is local first (LocalPersistence), then to the server (CanvasSync): room canvases
+ *    live, solo canvases debounced; problems (offline, refused) are shown;
  *  - pen pressure is the device's or nothing (the engine never simulates it);
  *  - features the engine doesn't implement have no controls here.
  */
@@ -96,6 +96,8 @@ type Opts = {
   onThumbnail?: (blob: Blob) => Promise<void>;
   /** False for a secondary canvas on the page (side-by-side viewer): no shortcuts. */
   keyboard?: boolean;
+  /** False: a solo canvas stays on this device (tests, dev pages). Default true. */
+  serverSave?: boolean;
   /** A draw-together room canvas: synced through the server, with live strokes. */
   room?: {
     roomId: string;
@@ -225,21 +227,27 @@ export class Studio {
       // its first state; initialize() below then changes nothing).
       let serverSV: Uint8Array | null = null;
       const room = this.opts.room;
-      const sync = room
-        ? new CanvasSync({
-            store,
-            projectId: project.id,
-            connection: room.connection,
-            canWrite: () => this.opts.project.role !== "viewer" && this.lock === null,
-            onProblem: (p) =>
-              this.set({
-                sync: p?.kind === "pending" ? "pending" : "live",
-                ...(p?.kind === "rejected" ? { syncProblem: p.message } : {}),
-              }),
-          })
-        : null;
+      // Every canvas has a server copy: rooms share theirs live, solo canvases save theirs
+      // (debounced). The device copy (IndexedDB) keeps working offline either way.
+      const sync =
+        this.opts.serverSave !== false || room
+          ? new CanvasSync({
+              store,
+              projectId: project.id,
+              mode: room ? "room" : "solo",
+              connection: room?.connection ?? null,
+              canWrite: () => this.opts.project.role !== "viewer" && this.lock === null,
+              onProblem: (p) =>
+                this.set({
+                  sync: p?.kind === "pending" ? "pending" : "live",
+                  ...(p?.kind === "rejected" ? { syncProblem: p.message } : {}),
+                }),
+            })
+          : null;
       this.sync = sync;
-      if (sync) {
+      // Rooms, and canvases not on this device yet, wait for the server copy; a solo canvas
+      // already here opens at once and syncs in the background.
+      if (sync && (room || !store.initialized)) {
         try {
           serverSV = await Promise.race([
             sync.pull(),
@@ -247,10 +255,15 @@ export class Studio {
           ]);
         } catch {
           if (!live()) return;
-          if (!store.initialized) {
+          // Nothing on this device, and the server may have the drawing: starting a blank
+          // copy now would add a second "Layer 1" once both meet. A canvas never drawn on
+          // (solo, no drawingStartedAt) is safe to start offline.
+          if (!store.initialized && (room || project.drawingStartedAt)) {
             this.set({
               status: "error",
-              error: "Couldn't load this room canvas. Check your connection, then reload.",
+              error: room
+                ? "Couldn't load this room canvas. Check your connection, then reload."
+                : "Couldn't load this canvas. Check your connection, then reload.",
             });
             return;
           }
@@ -406,7 +419,7 @@ export class Studio {
       this.set({ status: "ready", loadResult, save: persistence.status });
       refresh();
       // First open of a canvas without a thumbnail: upload one (background, or artwork
-      // restored on this device) so the lobby card shows it.
+      // restored on this device) so its card on the canvases page shows it.
       if (!project.thumbnailUrl) {
         this.thumbDirty = true;
         this.scheduleThumbnail(800);

@@ -255,7 +255,7 @@ describe("update and rename", () => {
 });
 
 describe("duplicate", () => {
-  it("copies settings into the caller's lobby, private and counted", async () => {
+  it("copies settings into the caller's canvases, private and counted", async () => {
     const ada = await makeUser("Ada");
     const bob = await makeUser("Bob");
     const src = await createProject(
@@ -315,7 +315,7 @@ describe("duplicate", () => {
 });
 
 describe("delete, restore, purge", () => {
-  it("soft-deletes (owner only), frees a slot, and hides the project from the lobby", async () => {
+  it("soft-deletes (owner only), frees a slot, and hides the project from the canvases page", async () => {
     const ada = await makeUser("Ada");
     const ed = await makeUser("Ed");
     const p = await createProject(ada, input("Temp"));

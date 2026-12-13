@@ -58,7 +58,7 @@ describe("Project model", () => {
     expect(badRole?.name).toBe("ValidationError");
   });
 
-  it("has the lobby indexes (one per sort order + shared lookup)", async () => {
+  it("has the canvases-page indexes (one per sort order + shared lookup)", async () => {
     const keys = (await Project.collection.indexes()).map((i) => JSON.stringify(i.key));
     expect(keys).toEqual(
       expect.arrayContaining([

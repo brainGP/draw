@@ -6,6 +6,7 @@ import { JoinRoomScreen } from "@/components/rooms/join-screen";
 import { getCurrentUser } from "@/lib/auth/session";
 import { findRoomByCode } from "@/lib/rooms/service";
 import { PageTransition } from "@/components/page-transition";
+import { RoomSkeleton } from "@/components/rooms/room-skeleton";
 
 const INVITE_TITLE = "You're invited to draw together";
 const INVITE_TEXT =
@@ -34,7 +35,7 @@ export const metadata: Metadata = {
 export default function RoomPage({ params }: PageProps<"/room/[code]">) {
   return (
     <PageTransition>
-      <Suspense fallback={<div className="min-h-dvh bg-daylight" aria-busy="true" />}>
+      <Suspense fallback={<RoomSkeleton />}>
         <Room params={params} />
       </Suspense>
     </PageTransition>

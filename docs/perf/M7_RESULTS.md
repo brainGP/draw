@@ -6,7 +6,7 @@ Date: 2026-12-12. Same machine and browsers as [M4_RESULTS.md](M4_RESULTS.md).
 
 - The workspace renders the composited artwork with `Renderer.snapshot(512)` (the view is restored afterwards) and uploads WebP (PNG when WebP encoding isn't available) through the existing `PUT /api/projects/[id]/thumbnail` (256 KB cap; 30 uploads a minute per user, per server instance).
 - When: 4 s after a confirmed local save that changed artwork, once on leaving the canvas if something changed, and on the first open of a canvas that has no thumbnail. Viewers never upload.
-- Verified by `e2e/lobby.spec.ts` (a new canvas's card shows a decodable image) and `e2e/engine-m4.spec.ts` (snapshot size and view restore).
+- Verified by `e2e/canvases.spec.ts` (was `lobby.spec.ts`) (a new canvas's card shows a decodable image) and `e2e/engine-m4.spec.ts` (snapshot size and view restore).
 
 ## Local data on this device (F9 closed for this browser)
 

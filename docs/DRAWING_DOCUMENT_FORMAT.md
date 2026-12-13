@@ -183,7 +183,9 @@ interface BlobRef {
 - **Worst-case loss on a crash: the stroke in progress.**
 - Local data is per browser profile. **On sign-out or sign-out-everywhere, the client deletes the `dt-doc:*` and `dt-blobs` databases**, so private artwork doesn't linger on shared computers.
 
-**Server save (Phase 6):**
+**Server save (as built 2026-12-13, without a realtime server):** solo canvases are saved through `POST /api/projects/[id]/updates` (debounced 2 s, at most 10 s apart; on tab hide and page close too) and merged on the server into one document in `canvasdocs`, compressed with zstd-3 (lossless). Opening pulls what the device lacks; a canvas already on the device opens at once and syncs in the background, a new device waits for the server copy. Canvases drawn before this upload their whole local copy on their next open. Details: [DATABASE_DESIGN §3.2 canvasdocs](DATABASE_DESIGN.md) and §3.5.
+
+**Server save (Phase 6 plan):**
 
 - The realtime server (single-user mode first) persists `Y.encodeStateAsUpdate(doc)`, zstd-compressed, to `canvasdocs`. States over 12 MB spill to GridFS `docstates`.
 - Saves are debounced 2 s, with at most 10 s between them.

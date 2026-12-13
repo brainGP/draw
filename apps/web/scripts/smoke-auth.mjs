@@ -95,7 +95,7 @@ try {
   }
 
   // 2. Protected routes when signed out
-  for (const path of ["/lobby", "/settings", "/canvas/abc"]) {
+  for (const path of ["/canvas", "/settings", "/canvas/abc"]) {
     const res = await get(path);
     const loc = res.headers.get("location") ?? "";
     check(
@@ -118,7 +118,7 @@ try {
     );
   }
   {
-    const res = await get("/login?callbackUrl=%2Flobby");
+    const res = await get("/login?callbackUrl=%2Fcanvas");
     check(
       "login page renders",
       res.status === 200 && (await res.text()).includes("Continue with Google"),
@@ -137,7 +137,7 @@ try {
       method: "POST",
       redirect: "manual",
       headers: { "content-type": "application/x-www-form-urlencoded", cookie: csrfCookie },
-      body: new URLSearchParams({ csrfToken, callbackUrl: "/lobby" }),
+      body: new URLSearchParams({ csrfToken, callbackUrl: "/canvas" }),
     });
     const loc = new URL(res.headers.get("location") ?? "http://x");
     const setCookies = res.headers.getSetCookie();
@@ -197,10 +197,10 @@ try {
     );
   }
   {
-    const res = await get("/lobby", cookie);
+    const res = await get("/canvas", cookie);
     const html = await res.text();
     check(
-      "lobby renders for signed-in user",
+      "the canvases page renders for a signed-in user",
       res.status === 200 && html.includes("Welcome back, Ada"),
     );
   }
@@ -221,8 +221,8 @@ try {
     const res = await get("/login", cookie);
     const html = await res.text();
     check(
-      "signed-in visit to /login redirects to the lobby",
-      /\/lobby/.test(res.headers.get("location") ?? "") || html.includes("/lobby"),
+      "signed-in visit to /login redirects to the canvases page",
+      /\/canvas/.test(res.headers.get("location") ?? "") || html.includes("/canvas"),
     );
   }
 
@@ -257,12 +257,12 @@ try {
     );
     const me = await get("/api/me", cookie);
     check("old cookie no longer authenticates after sign-out", me.status === 401);
-    const lobby = await get("/lobby", cookie);
-    const html = await lobby.text();
+    const home = await get("/canvas", cookie);
+    const html = await home.text();
     check(
       "protected page with a revoked cookie redirects to /login",
       html.includes("/login?callbackUrl=") ||
-        (lobby.headers.get("location") ?? "").includes("/login"),
+        (home.headers.get("location") ?? "").includes("/login"),
     );
   }
 

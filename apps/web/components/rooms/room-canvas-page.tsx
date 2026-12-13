@@ -8,7 +8,7 @@ import type { RoomDTO } from "@/lib/rooms/schemas";
 import { useRoom } from "./room-view";
 
 /**
- * A room canvas opened from the lobby after its room has ended (or expired): it keeps
+ * A room canvas opened from the canvases page after its room has ended (or expired): it keeps
  * syncing through the server; while the room still exists, live updates continue too.
  */
 export function RoomCanvasPage({

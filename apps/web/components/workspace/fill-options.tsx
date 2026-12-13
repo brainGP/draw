@@ -1,12 +1,13 @@
 "use client";
 
 import { Popover } from "radix-ui";
-import { Loader2, SlidersHorizontal } from "lucide-react";
+import { SlidersHorizontal } from "lucide-react";
 import { hex } from "@/lib/drawing/color";
 import type { FillSettings, Studio, StudioState } from "@/lib/drawing/studio";
 import { cn } from "@/lib/utils";
 import { Slider } from "./panels";
 import { iconButtonClasses } from "@/components/ui/icon-button";
+import { Spinner } from "@/components/ui/spinner";
 
 const STYLES: { id: FillSettings["style"]; label: string }[] = [
   { id: "solid", label: "Solid" },
@@ -126,9 +127,7 @@ export function FillOptionsBar({ studio, state }: { studio: Studio; state: Studi
     <>
       <FillStylePicker studio={studio} state={state} compact />
       <span className="flex-1" />
-      {state.filling && (
-        <Loader2 size={18} className="shrink-0 animate-spin text-dim" aria-label="Filling…" />
-      )}
+      {state.filling && <Spinner size={18} className="text-dim" label="Filling…" />}
       <Popover.Root>
         <Popover.Trigger
           aria-label="Fill options"
@@ -147,7 +146,7 @@ export function FillOptionsBar({ studio, state }: { studio: Studio; state: Studi
             sideOffset={14}
             collisionPadding={12}
             aria-label="Fill options"
-            className="z-40 w-[280px] origin-(--radix-popover-content-transform-origin) rounded-[28px] bg-paper p-4 outline-none data-[state=closed]:animate-[pop-out_90ms_ease-in_both] data-[state=open]:animate-[pop-in_150ms_cubic-bezier(.2,.9,.3,1.15)]"
+            className="z-40 w-[280px] origin-(--radix-popover-content-transform-origin) rounded-card bg-paper p-4 outline-none data-[state=closed]:animate-[pop-out_90ms_ease-in_both] data-[state=open]:animate-[pop-in_150ms_cubic-bezier(.2,.9,.3,1.15)]"
           >
             <FillSettingsFields studio={studio} state={state} />
           </Popover.Content>

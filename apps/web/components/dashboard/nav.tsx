@@ -104,7 +104,7 @@ export function MobileNav() {
       </D.Trigger>
       <D.Portal>
         <D.Overlay className="fixed inset-0 z-50 bg-midnight/45 data-[state=closed]:animate-[fade-out_140ms_ease-in_both] data-[state=open]:animate-[fade-in_150ms_ease-out]" />
-        <D.Content className="fixed inset-y-2 left-2 z-50 flex w-[min(84vw,300px)] flex-col rounded-[32px] bg-paper pt-[env(safe-area-inset-top)] outline-none data-[state=closed]:animate-[drawer-out_160ms_ease-in_both] data-[state=open]:animate-[drawer-in_220ms_cubic-bezier(.2,.9,.3,1)]">
+        <D.Content className="fixed inset-y-2 left-2 z-50 flex w-[min(84vw,300px)] flex-col rounded-slab bg-paper pt-[env(safe-area-inset-top)] outline-none data-[state=closed]:animate-[drawer-out_160ms_ease-in_both] data-[state=open]:animate-[drawer-in_220ms_cubic-bezier(.2,.9,.3,1)]">
           <D.Title className="sr-only">Navigation</D.Title>
           <D.Description className="sr-only">Main navigation and quota</D.Description>
           <div className="flex h-20 items-center justify-between px-5">
@@ -120,7 +120,7 @@ export function MobileNav() {
             <NewCanvasLink onNavigate={close} />
             <NavList onNavigate={close} />
           </div>
-          <div className="m-3 rounded-[24px] bg-daylight p-4 pb-[max(1rem,env(safe-area-inset-bottom))]">
+          <div className="m-3 rounded-panel bg-daylight p-4 pb-[max(1rem,env(safe-area-inset-bottom))]">
             <QuotaMeter />
           </div>
         </D.Content>

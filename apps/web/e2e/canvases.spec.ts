@@ -1,13 +1,13 @@
 import { expect, test } from "./fixtures";
 
-test.describe("lobby workflows", () => {
+test.describe("canvases page workflows", () => {
   test("signed-out visitors are sent to sign-in", async ({ page }) => {
     await page.goto("/canvas");
     await expect(page).toHaveURL(/\/login\?callbackUrl=%2Fcanvas/);
     await expect(page.getByRole("button", { name: "Continue with Google" })).toBeVisible();
   });
 
-  test("create a canvas from the dialog, open the workspace, and see it in the lobby", async ({
+  test("create a canvas from the dialog, open the workspace, and see it on the canvases page", async ({
     page,
     makeUser,
     signIn,
@@ -108,7 +108,7 @@ test.describe("lobby workflows", () => {
     await expect(cards).toHaveCount(4);
 
     // Sort by name (case-insensitive)
-    await page.getByTestId("lobby-sort").click();
+    await page.getByTestId("canvases-sort").click();
     await page.getByRole("menuitemradio", { name: "Name" }).click();
     await expect(cards.locator("h3")).toHaveText([
       "apple sketch",
@@ -122,7 +122,7 @@ test.describe("lobby workflows", () => {
     await expect(page.getByTestId("project-row")).toHaveCount(4);
     await page.reload();
     await expect(page.getByTestId("project-row")).toHaveCount(4);
-    await expect(page.getByTestId("lobby-sort")).toHaveAccessibleName(/Sort by: Name/);
+    await expect(page.getByTestId("canvases-sort")).toHaveAccessibleName(/Sort by: Name/);
     await page.getByRole("button", { name: "Grid view" }).click();
     await expect(cards).toHaveCount(4);
   });

@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useState, useSyncExternalStore } from "react";
-import { ArrowLeft, Check, Copy, Crown, Loader2, Minus, Plus, Share2, X } from "lucide-react";
+import { ArrowLeft, Check, Copy, Crown, Minus, Plus, Share2, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { useToast } from "@/components/ui/toast";
 import { ApiError } from "@/lib/api/errors";
@@ -23,6 +23,9 @@ import { RECOMMENDED_SIZE, ROOM_CANVAS_SIZES } from "@/lib/rooms/canvas-sizes";
 import { ModeArt, MODE_COPY } from "./mode-art";
 import type { Me } from "./room-view";
 import { iconButtonClasses } from "@/components/ui/icon-button";
+import { Spinner } from "@/components/ui/spinner";
+import { headingClasses } from "@/components/ui/typography";
+import { cardClasses } from "@/components/ui/card";
 
 /**
  * Before the start: the code to share, who's here (live), the mode and its settings (the
@@ -114,15 +117,12 @@ export function WaitingRoom({
           <section
             aria-labelledby="invite-h"
             className={cn(
-              "relative overflow-hidden rounded-[32px] p-6 sm:p-8",
+              "relative overflow-hidden rounded-slab p-6 sm:p-8",
               MODE_COPY[room.mode].bg,
             )}
           >
             <p className="text-[13px] font-semibold">{MODE_COPY[room.mode].title}</p>
-            <h1
-              id="invite-h"
-              className="mt-1 text-[clamp(1.75rem,4vw,2.75rem)] leading-tight font-extrabold tracking-tight"
-            >
+            <h1 id="invite-h" className={headingClasses("page", "mt-1")}>
               {room.name}
             </h1>
             <p className="mt-6 text-[13px] font-semibold">Room code</p>
@@ -157,9 +157,9 @@ export function WaitingRoom({
           </section>
 
           {/* People */}
-          <section aria-labelledby="people-h" className="rounded-[32px] bg-paper p-6 sm:p-8">
+          <section aria-labelledby="people-h" className={cardClasses()}>
             <div className="flex items-baseline justify-between">
-              <h2 id="people-h" className="text-xl font-bold">
+              <h2 id="people-h" className={headingClasses("section")}>
                 Who&apos;s here
               </h2>
               <span className="text-[13px] font-semibold text-dim tabular-nums">
@@ -235,10 +235,10 @@ export function WaitingRoom({
         </div>
 
         {/* Mode and settings */}
-        <section aria-labelledby="settings-h" className="mt-3 rounded-[32px] bg-paper p-6 sm:p-8">
+        <section aria-labelledby="settings-h" className={cardClasses({ className: "mt-3" })}>
           <div className="flex flex-wrap items-start justify-between gap-4">
             <div>
-              <h2 id="settings-h" className="text-xl font-bold">
+              <h2 id="settings-h" className={headingClasses("section")}>
                 How you&apos;ll draw
               </h2>
               <p className="mt-1 text-[14px] text-dim">
@@ -361,13 +361,12 @@ export function WaitingRoom({
                 onClick={() => void act({ action: "start" })}
                 data-testid="start-room"
               >
-                {busy === "start" && <Loader2 size={18} className="animate-spin" aria-hidden />}
+                {busy === "start" && <Spinner size={18} />}
                 Start drawing
               </Button>
             ) : (
               <p className="flex items-center gap-2 rounded-full bg-daylight px-5 py-3 text-[14px] font-semibold">
-                <Loader2 size={16} className="animate-spin" aria-hidden /> Waiting for the host to
-                start
+                <Spinner size={16} /> Waiting for the host to start
               </p>
             )}
           </div>

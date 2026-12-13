@@ -8,18 +8,19 @@ import { requireUser } from "@/lib/auth/session";
 import { getProject } from "@/lib/projects/service";
 import { getRoom } from "@/lib/rooms/service";
 import { PageTransition } from "@/components/page-transition";
+import { WorkspaceSkeleton } from "@/components/workspace/workspace-skeleton";
 
 export const metadata: Metadata = { title: "Canvas" };
 
 /**
- * The drawing workspace. Solo canvases are saved on this device; canvases made by a
- * draw-together room are also synced through the server (and open inside their room while
- * it's running).
+ * The drawing workspace. Every canvas is saved on this device and online (lossless, see
+ * lib/sync/codec.ts); canvases made by a draw-together room sync live (and open inside their
+ * room while it's running).
  */
 export default function CanvasPage({ params }: PageProps<"/canvas/[id]">) {
   return (
     <PageTransition>
-      <Suspense fallback={<div className="flex-1 bg-app" aria-busy="true" />}>
+      <Suspense fallback={<WorkspaceSkeleton />}>
         <Workspace params={params} />
       </Suspense>
     </PageTransition>

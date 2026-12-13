@@ -29,7 +29,7 @@ export default async function globalSetup() {
       string,
       { key: Record<string, 1 | -1>; options?: Record<string, unknown> }[]
     >;
-    for (const coll of ["rooms", "canvasupdates", "roomlive", "roompresence"]) {
+    for (const coll of ["rooms", "canvasupdates", "canvasdocs", "roomlive", "roompresence"]) {
       await client.db(dbName).createCollection(coll);
       for (const ix of spec[coll])
         await client.db(dbName).collection(coll).createIndex(ix.key, ix.options);

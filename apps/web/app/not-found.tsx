@@ -3,6 +3,7 @@ import Link from "next/link";
 import { Brand } from "@/components/brand";
 import { LostArt } from "@/components/lost-art";
 import { buttonClasses } from "@/components/ui/button";
+import { MessageCard } from "@/components/ui/message-card";
 import { PageTransition } from "@/components/page-transition";
 
 export const metadata: Metadata = {
@@ -19,27 +20,24 @@ export default function NotFound() {
           <Brand />
         </header>
         <main className="flex flex-1 items-center justify-center px-4 pb-16">
-          <div className="w-full max-w-xl rounded-[32px] bg-paper px-6 py-10 text-center sm:px-12">
-            <LostArt className="mx-auto w-56" />
-            <p className="mt-4 font-mono text-[13px] font-semibold tracking-[0.2em] text-dim">
-              ERROR 404
-            </p>
-            <h1 className="mt-2 text-[clamp(2rem,6vw,3rem)] leading-tight font-extrabold tracking-tight">
-              This page wandered off
-            </h1>
-            <p className="mx-auto mt-3 max-w-sm text-[16px] text-dim">
-              The link may be old or mistyped. Your canvases are safe, and so is everything you
-              drew.
-            </p>
-            <div className="mt-7 flex flex-wrap justify-center gap-2">
-              <Link href="/canvas" className={buttonClasses({ size: "lg" })}>
-                Your canvases
-              </Link>
-              <Link href="/" className={buttonClasses({ size: "lg", variant: "secondary" })}>
-                Home
-              </Link>
-            </div>
-          </div>
+          <MessageCard
+            size="lg"
+            art={<LostArt className="w-56" />}
+            eyebrow="ERROR 404"
+            title="This page wandered off"
+            actions={
+              <>
+                <Link href="/canvas" className={buttonClasses({ size: "lg" })}>
+                  Your canvases
+                </Link>
+                <Link href="/" className={buttonClasses({ size: "lg", variant: "secondary" })}>
+                  Home
+                </Link>
+              </>
+            }
+          >
+            The link may be old or mistyped. Your canvases are safe, and so is everything you drew.
+          </MessageCard>
         </main>
       </div>
     </PageTransition>

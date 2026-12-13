@@ -55,6 +55,7 @@
   --font-display: var(--font-outfit), var(--font-inter), ui-sans-serif, system-ui, sans-serif;
   --radius-control: 9999px;
   --radius-panel: 24px;
+  --radius-card: 28px;
   --radius-slab: 32px;
 }
 
@@ -415,4 +416,60 @@ canvas[data-brush-cursor="ring"] {
     opacity: 1;
     transform: scale(1);
   }
+}
+
+/* Skeletons (components/ui/skeleton.tsx): the placeholder's fill with a soft band of light
+   sweeping across. Reduced motion: the band stays still (the fill alone shows it's loading). */
+.skeleton {
+  --sk-base: var(--bg-elev);
+  --sk-shine: #f4f4fc;
+  background: linear-gradient(
+      100deg,
+      transparent 30%,
+      color-mix(in srgb, var(--sk-shine) 85%, transparent) 50%,
+      transparent 70%
+    )
+    var(--sk-base);
+  background-size: 220% 100%;
+  background-repeat: no-repeat;
+  animation: shimmer 1.6s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+}
+.skeleton[data-tone="paper"] {
+  --sk-base: var(--paper);
+  --sk-shine: var(--daylight);
+}
+@keyframes shimmer {
+  from {
+    background-position: 160% 0;
+  }
+  to {
+    background-position: -60% 0;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .skeleton {
+    animation: none;
+  }
+}
+
+/* Pop-ups grow from where they open (Radix sets one of these origins). */
+.dt-float {
+  transform-origin: var(
+    --radix-dropdown-menu-content-transform-origin,
+    var(
+      --radix-context-menu-content-transform-origin,
+      var(--radix-select-content-transform-origin, var(--radix-popover-content-transform-origin))
+    )
+  );
+}
+
+/* Content that arrives after loading fades and settles in (replacing a skeleton). */
+@keyframes settle-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+}
+.settle-in {
+  animation: settle-in 320ms cubic-bezier(0.2, 0.9, 0.3, 1) backwards;
 }

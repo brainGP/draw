@@ -5,12 +5,23 @@ import { ApiError } from "@/lib/api/errors";
 import { loadProjectAccess } from "@/lib/projects/service";
 import { loadRoomFresh, scheduleOf } from "@/lib/rooms/service";
 import { mayDrawOnRelayCanvas } from "@/lib/rooms/schedule";
+import { CanvasDoc } from "@/models/CanvasDoc";
 import { CanvasUpdate } from "@/models/CanvasUpdate";
 import { Project } from "@/models/Project";
+import { MAX_CANVAS_RAW_BYTES, packState, unpackState, type StoredCodec } from "./codec";
 import { inspectUpdate } from "./inspect";
 
 /** One update (a batch of strokes) may be at most this big. */
 export const MAX_UPDATE_BYTES = 1_000_000;
+/**
+ * A solo canvas save may be bigger: the first save of a canvas drawn before server saves
+ * existed carries the whole canvas. Limits are for the bytes as sent (gzipped, under the
+ * 4.5 MB request limit of Vercel Functions) and once unzipped.
+ */
+export const MAX_SOLO_SAVE_WIRE_BYTES = 4_000_000;
+export const MAX_SOLO_SAVE_RAW_BYTES = 32 * 1024 * 1024;
+/** A stored canvas must fit in one MongoDB document (16 MB) with room to spare. */
+const MAX_STORED_BYTES = 15_000_000;
 /** Above this many stored updates, reading a canvas merges them into one. */
 export const COMPACT_AT = 200;
 /** A merged canvas larger than this stays in pieces (a document is at most 16 MB). */
@@ -30,26 +41,20 @@ function bytesOf(u: LeanUpdate["update"]): Uint8Array {
   return typeof bin.position === "number" ? b.subarray(0, bin.position) : b;
 }
 
-async function roomCanvas(userId: string, projectId: string, action: "view" | "edit") {
-  const { project, role } = await loadProjectAccess(userId, projectId, action);
-  if (!project.roomId) {
-    // Solo canvases are kept on the device only; nothing to sync.
-    throw ApiError.conflict("This canvas isn't part of a draw-together room");
-  }
-  return { project, role, roomId: project.roomId as Types.ObjectId };
+type StoredCanvas = { codec: StoredCodec; state: LeanUpdate["update"]; rev: number };
+
+/** A solo canvas's server copy (raw Yjs update) and its revision, or null before its first save. */
+async function loadSolo(projectId: Types.ObjectId) {
+  const row = await CanvasDoc.findById(projectId)
+    .select({ codec: 1, state: 1, rev: 1 })
+    .lean<StoredCanvas>();
+  if (!row) return null;
+  return { rev: row.rev, state: await unpackState(row.codec, bytesOf(row.state)) };
 }
 
-/**
- * What the server has that a copy with state vector `sv` lacks, plus the server's own state
- * vector (so the client can send back what the server lacks).
- */
-export async function readCanvas(
-  userId: string,
-  projectId: string,
-  sv: Uint8Array | null,
-): Promise<{ update: Uint8Array; stateVector: Uint8Array }> {
-  const { project } = await roomCanvas(userId, projectId, "view");
-  const rows = await CanvasUpdate.find({ projectId: project._id })
+/** A room canvas's stored updates, merged (and compacted once there are many). */
+async function loadRoomState(project: { _id: unknown; roomId?: unknown }) {
+  const rows = await CanvasUpdate.find({ projectId: project._id as Types.ObjectId })
     .sort({ _id: 1 })
     .select({ update: 1, opIds: 1 })
     .lean<LeanUpdate[]>();
@@ -65,6 +70,29 @@ export async function readCanvas(
       console.error("[sync] compaction skipped", err instanceof Error ? err.name : err),
     );
   }
+  return merged;
+}
+
+/** The whole server copy of a canvas (room or solo), as one Yjs update; empty if none yet. */
+export async function canvasState(project: {
+  _id: unknown;
+  roomId?: unknown;
+}): Promise<Uint8Array> {
+  if (project.roomId) return loadRoomState(project);
+  return (await loadSolo(project._id as Types.ObjectId))?.state ?? Y.mergeUpdates([]);
+}
+
+/**
+ * What the server has that a copy with state vector `sv` lacks, plus the server's own state
+ * vector (so the client can send back what the server lacks).
+ */
+export async function readCanvas(
+  userId: string,
+  projectId: string,
+  sv: Uint8Array | null,
+): Promise<{ update: Uint8Array; stateVector: Uint8Array }> {
+  const { project } = await loadProjectAccess(userId, projectId, "view");
+  const merged = await canvasState(project);
   let update: Uint8Array;
   try {
     update = sv && sv.byteLength > 0 ? Y.diffUpdate(merged, sv) : merged;
@@ -99,7 +127,55 @@ async function compact(
 }
 
 /**
- * Stores a participant's change to a room canvas, after checking that they may change it
+ * Saves a change to a solo canvas: merges it into the stored canvas and stores the result,
+ * compressed. Compare-and-swap on `rev`: if another device saved in between, merge again.
+ *
+ * Unlike rooms (open to anyone with the code), a solo canvas is only changed by its owner and
+ * the editors they chose, so authorship of strokes isn't checked here: undo can bring back
+ * someone else's stroke, and a solo canvas keeps no history of removed strokes to tell that
+ * apart from a forgery. Authors are display data only on solo canvases.
+ */
+async function saveSolo(userId: string, projectId: Types.ObjectId, update: Uint8Array) {
+  inspectUpdate(update); // 400 unless it's a Yjs update
+  for (let attempt = 0; attempt < 10; attempt++) {
+    // Lost a race: wait a little (growing, jittered) so racing saves spread out.
+    if (attempt > 0) await new Promise((r) => setTimeout(r, Math.random() * 8 * attempt));
+    const current = await loadSolo(projectId);
+    const merged = current ? Y.mergeUpdates([current.state, update]) : update;
+    if (merged.byteLength > MAX_CANVAS_RAW_BYTES) throw tooBig();
+    const { codec, bytes } = await packState(merged);
+    if (bytes.byteLength > MAX_STORED_BYTES) throw tooBig();
+    const fields = {
+      codec,
+      state: bytes,
+      rawBytes: merged.byteLength,
+      updatedBy: new Types.ObjectId(userId),
+      updatedAt: new Date(),
+    };
+    if (!current) {
+      try {
+        await CanvasDoc.create({ _id: projectId, rev: 1, ...fields });
+        return 1;
+      } catch (err) {
+        if ((err as { code?: number }).code === 11000) continue; // another device saved first
+        throw err;
+      }
+    }
+    const res = await CanvasDoc.updateOne(
+      { _id: projectId, rev: current.rev },
+      { $set: { ...fields, rev: current.rev + 1 } },
+    );
+    if (res.matchedCount === 1) return current.rev + 1;
+  }
+  throw new ApiError(503, "BUSY", "The canvas is busy. Saving again shortly");
+}
+
+function tooBig() {
+  return new ApiError(413, "PAYLOAD_TOO_LARGE", "This canvas is too big to save online");
+}
+
+/**
+ * Stores a change to a canvas: solo canvases go to `saveSolo`; for a room canvas, checks that they may change it
  * now (role, and for a running relay, whose turn it is) and that every op it adds is theirs,
  * or one that was on this canvas before (an undo bringing back a removed stroke).
  */
@@ -109,10 +185,16 @@ export async function appendUpdate(
   update: Uint8Array,
 ): Promise<{ id: string }> {
   if (update.byteLength === 0) throw ApiError.badRequest("Empty update");
+  const { project } = await loadProjectAccess(userId, projectId, "edit");
+  if (!project.roomId) {
+    const rev = await saveSolo(userId, project._id as Types.ObjectId, update);
+    await touchProject(project._id as Types.ObjectId, userId);
+    return { id: `rev-${rev}` };
+  }
   if (update.byteLength > MAX_UPDATE_BYTES) {
     throw new ApiError(413, "PAYLOAD_TOO_LARGE", "This change is too large to share");
   }
-  const { project, roomId } = await roomCanvas(userId, projectId, "edit");
+  const roomId = project.roomId as Types.ObjectId;
   const room = await loadRoomFresh(roomId);
   if (room?.mode === "relay" && room.status !== "ended") {
     if (!mayDrawOnRelayCanvas(scheduleOf(room), userId, project._id.toString(), Date.now())) {
@@ -144,10 +226,24 @@ export async function appendUpdate(
     update: Buffer.from(update),
     opIds: facts.ops.map((o) => o.id),
   });
-  // "Last modified" in the lobby, at most twice a minute per canvas.
+  await touchProject(project._id as Types.ObjectId, userId);
+  return { id: doc._id.toString() };
+}
+
+/** "Last modified" on the canvases page, at most twice a minute per canvas. */
+async function touchProject(projectId: Types.ObjectId, userId: string) {
   await Project.updateOne(
-    { _id: project._id, updatedAt: trusted({ $lt: new Date(Date.now() - 30_000) }) },
+    { _id: projectId, updatedAt: trusted({ $lt: new Date(Date.now() - 30_000) }) },
     { $set: { lastEditedBy: new Types.ObjectId(userId) } },
   ).catch(() => {});
-  return { id: doc._id.toString() };
+}
+
+/** Gives a new canvas (a duplicate) a copy of another canvas's artwork. */
+export async function copyCanvas(from: { _id: unknown; roomId?: unknown }, to: Types.ObjectId) {
+  const state = await canvasState(from);
+  if (Y.decodeUpdate(state).structs.length === 0) return false;
+  const { codec, bytes } = await packState(state);
+  if (bytes.byteLength > MAX_STORED_BYTES) return false;
+  await CanvasDoc.create({ _id: to, codec, state: bytes, rawBytes: state.byteLength, rev: 1 });
+  return true;
 }

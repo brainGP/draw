@@ -2,7 +2,7 @@
 
 import { useRouter } from "next/navigation";
 import { useId, useMemo, useState } from "react";
-import { ArrowLeftRight, Loader2 } from "lucide-react";
+import { ArrowLeftRight } from "lucide-react";
 import { Switch } from "radix-ui";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent } from "@/components/ui/dialog";
@@ -22,6 +22,7 @@ import {
 } from "@/lib/projects/constants";
 import { CreateProjectInput } from "@/lib/projects/schemas";
 import { cn } from "@/lib/utils";
+import { Spinner } from "@/components/ui/spinner";
 
 type Group = CanvasPreset["group"] | "custom";
 const GROUPS: { id: Group; label: string }[] = [
@@ -247,7 +248,7 @@ function NewCanvasForm({ atLimit, onDone }: { atLimit: boolean; onDone: () => vo
         <div className="flex gap-4">
           <div
             aria-hidden
-            className="flex size-24 shrink-0 items-center justify-center rounded-[24px] bg-daylight"
+            className="flex size-24 shrink-0 items-center justify-center rounded-panel bg-daylight"
           >
             <div
               className={cn("rounded-[4px] ring-2 ring-midnight/10", transparent && "checkerboard")}
@@ -337,7 +338,7 @@ function NewCanvasForm({ atLimit, onDone }: { atLimit: boolean; onDone: () => vo
           Cancel
         </Button>
         <Button type="submit" disabled={!parsed.success || atLimit || create.isPending}>
-          {create.isPending && <Loader2 size={16} className="animate-spin" aria-hidden />}
+          {create.isPending && <Spinner size={16} />}
           Create canvas
         </Button>
       </div>

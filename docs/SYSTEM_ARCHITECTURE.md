@@ -171,8 +171,8 @@ sequenceDiagram
 app/(app)/layout.tsx                 <Providers> (TanStack Query + toasts)
 app/(app)/(dashboard)/layout.tsx     desktop sidebar (≥ lg): Brand · NewCanvasLink · SidebarNav · QuotaMeter · SidebarUser
                                      < lg: sticky header with MobileNav (Radix dialog drawer) · Brand · HeaderUser
-  lobby/page.tsx                     Suspense → requireUser → <LobbyView firstName>
-    components/lobby/lobby-view.tsx  views home|shared|trash · search (debounced, "/" shortcut) · sort + grid/list
+  canvas/page.tsx                    Suspense → requireUser → <CanvasesView firstName>
+    components/canvases/canvases-view.tsx  views home|shared|trash · search (debounced, "/" shortcut) · sort + grid/list
                                      (saved in localStorage) · Recent strip · infinite "Load more" · skeleton/empty/error · mobile FAB
     project-items.tsx                ProjectCard · ProjectRow · ProjectPreview (true aspect ratio, checkerboard) · ProjectMenu
     new-canvas-dialog.tsx            name · Square/Portrait/Landscape/Custom presets · swap · swatches/hex · transparent

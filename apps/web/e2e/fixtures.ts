@@ -36,6 +36,7 @@ export const test = base.extend<Fixtures>({
         "projectopens",
         "rooms",
         "canvasupdates",
+        "canvasdocs",
         "roomlive",
         "roompresence",
       ].map((c) => db.collection(c).deleteMany({})),

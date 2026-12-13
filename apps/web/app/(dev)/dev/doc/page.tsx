@@ -4,6 +4,7 @@ import { connection } from "next/server";
 import { Suspense } from "react";
 import { DocHarness } from "@/components/dev/doc-harness";
 import { devPagesEnabled } from "@/lib/dev-pages";
+import { headingClasses } from "@/components/ui/typography";
 
 export const metadata: Metadata = {
   title: "Document harness",
@@ -29,7 +30,7 @@ async function Gate() {
   return (
     <main className="mx-auto w-full max-w-3xl px-4 py-8 sm:px-6">
       <p className="text-[13px] text-dim">Developer page · not linked from the app</p>
-      <h1 className="mt-1 text-2xl font-semibold">Document harness</h1>
+      <h1 className={headingClasses("title", "mt-1")}>Document harness</h1>
       <DocHarness />
     </main>
   );

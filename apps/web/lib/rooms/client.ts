@@ -32,7 +32,7 @@ export const roomsApi = {
     apiFetch(`/api/projects/${id}`, { schema: ProjectResponse }).then((r) => r.project),
 };
 
-/** Rooms you're in that haven't ended (lobby strip). Refreshed every 20 s while shown. */
+/** Rooms you're in that haven't ended (canvases page). Refreshed every 20 s while shown. */
 export function useMyRooms() {
   return useQuery({
     queryKey: roomKeys.mine(),

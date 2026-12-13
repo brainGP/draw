@@ -15,7 +15,7 @@ import { API_SORTS, NAME_MAX, type ApiSortKey } from "./constants";
  * The signature binds a token to the user it was issued to, and the payload records the
  * sort it belongs to. A token that was altered, forged, issued to someone else, or used with
  * another sort is rejected with the same safe 400, whatever the reason. Tokens don't expire:
- * a lobby left open for days can still load its next page, and access is re-checked on
+ * a canvases page left open for days can still load its next page, and access is re-checked on
  * every query anyway.
  */
 

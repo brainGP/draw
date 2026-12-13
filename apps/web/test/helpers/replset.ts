@@ -1,5 +1,6 @@
 import mongoose from "mongoose";
 import { MongoMemoryReplSet } from "mongodb-memory-server";
+import { CanvasDoc } from "@/models/CanvasDoc";
 import { CanvasUpdate } from "@/models/CanvasUpdate";
 import { Project } from "@/models/Project";
 import { Room } from "@/models/Room";
@@ -30,6 +31,7 @@ export async function startReplSet(dbName = "drawtogether_test") {
     // Room collections are never created automatically (models set autoCreate: false).
     Room.createCollection().then(() => Room.syncIndexes()),
     CanvasUpdate.createCollection().then(() => CanvasUpdate.syncIndexes()),
+    CanvasDoc.createCollection(),
     RoomLive.createCollection().then(() => RoomLive.syncIndexes()),
     RoomPresence.createCollection().then(() => RoomPresence.syncIndexes()),
   ]);
@@ -42,6 +44,7 @@ export async function startReplSet(dbName = "drawtogether_test") {
         ProjectOpen.deleteMany({}),
         Room.deleteMany({}),
         CanvasUpdate.deleteMany({}),
+        CanvasDoc.deleteMany({}),
         RoomLive.deleteMany({}),
         RoomPresence.deleteMany({}),
       ]);

@@ -1,10 +1,10 @@
 "use client";
 
-import { Loader2 } from "lucide-react";
 import { useActionState, useEffect, type ReactNode } from "react";
 import { startGoogleSignIn } from "@/app/actions/auth";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
+import { Spinner } from "@/components/ui/spinner";
 
 /** Where sign-in may send the browser: Google's consent page, or back to this app. */
 const GOOGLE_AUTH_ORIGIN = "https://accounts.google.com";
@@ -56,7 +56,7 @@ export function GoogleSignInForm({ callbackUrl, icon }: { callbackUrl: string; i
         }}
       >
         {busy ? (
-          <Loader2 size={20} className="animate-spin" aria-hidden />
+          <Spinner size={20} />
         ) : (
           <span className="flex size-7 items-center justify-center rounded-full bg-paper">
             {icon}

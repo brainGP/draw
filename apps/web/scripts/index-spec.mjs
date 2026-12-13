@@ -38,6 +38,8 @@ export const INDEX_SPEC = {
     { key: { "participants.userId": 1, updatedAt: -1 } },
     { key: { expiresAt: 1 }, options: { expireAfterSeconds: 0 } },
   ],
+  // One document per solo canvas, keyed by the project id: no index besides _id.
+  canvasdocs: [],
   canvasupdates: [{ key: { projectId: 1, _id: 1 } }, { key: { projectId: 1, opIds: 1 } }],
   roomlive: [{ key: { createdAt: 1 }, options: { expireAfterSeconds: ROOM_LIVE_TTL_SECONDS } }],
   roompresence: [

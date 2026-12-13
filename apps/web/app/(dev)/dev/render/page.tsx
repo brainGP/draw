@@ -4,6 +4,7 @@ import { connection } from "next/server";
 import { Suspense } from "react";
 import { RenderHarness } from "@/components/dev/render-harness";
 import { devPagesEnabled } from "@/lib/dev-pages";
+import { headingClasses } from "@/components/ui/typography";
 
 export const metadata: Metadata = {
   title: "Renderer harness",
@@ -29,7 +30,7 @@ async function Gate() {
   return (
     <main className="px-4 py-6">
       <p className="text-[13px] text-dim">Developer page · not linked from the app</p>
-      <h1 className="mt-1 text-xl font-semibold">Renderer harness</h1>
+      <h1 className={headingClasses("section", "mt-1")}>Renderer harness</h1>
       <RenderHarness />
     </main>
   );
