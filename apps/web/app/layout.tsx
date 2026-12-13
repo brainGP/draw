@@ -1,6 +1,7 @@
 import type { Metadata, Viewport } from "next";
 import { Inter, Outfit } from "next/font/google";
 import { SITE_DESCRIPTION, SITE_NAME, siteUrl } from "@/lib/site/url";
+import { SEO_KEYWORDS, SEO_TITLE } from "@/lib/site/seo";
 import "./globals.css";
 import { OpenInBrowser } from "@/components/open-in-browser";
 
@@ -15,30 +16,27 @@ const outfit = Outfit({
 
 export const metadata: Metadata = {
   metadataBase: siteUrl(),
-  title: { default: "DrawTogether: draw with friends, live", template: "%s · DrawTogether" },
+  title: { default: SEO_TITLE, template: "%s · DrawTogether" },
   description: SITE_DESCRIPTION,
   applicationName: SITE_NAME,
-  keywords: [
-    "draw together",
-    "collaborative drawing",
-    "online drawing with friends",
-    "multiplayer drawing game",
-    "drawing relay game",
-    "browser paint app",
-    "digital art studio",
-  ],
+  keywords: SEO_KEYWORDS,
+  category: "art",
+  // Google Search Console's HTML-tag check (optional): set GOOGLE_SITE_VERIFICATION.
+  verification: process.env.GOOGLE_SITE_VERIFICATION
+    ? { google: process.env.GOOGLE_SITE_VERIFICATION }
+    : undefined,
   formatDetection: { telephone: false, email: false, address: false },
   openGraph: {
     type: "website",
     siteName: SITE_NAME,
-    title: "DrawTogether: draw with friends, live",
+    title: SEO_TITLE,
     description: SITE_DESCRIPTION,
     url: "/",
     locale: "en_US",
   },
   twitter: {
     card: "summary_large_image",
-    title: "DrawTogether: draw with friends, live",
+    title: SEO_TITLE,
     description: SITE_DESCRIPTION,
   },
 };

@@ -10,6 +10,8 @@ import { ModeArt, MODE_COPY } from "@/components/rooms/mode-art";
 import { ROOM_MODES } from "@/lib/rooms/constants";
 import { getCurrentUser } from "@/lib/auth/session";
 import { SITE_DESCRIPTION, SITE_NAME, siteUrl } from "@/lib/site/url";
+import { FAQ, SEO_TITLE } from "@/lib/site/seo";
+import { headingClasses } from "@/components/ui/typography";
 import { PageTransition } from "@/components/page-transition";
 
 /** Only features that exist today. */
@@ -40,24 +42,57 @@ const features = [
   },
 ];
 
-export const metadata: Metadata = { alternates: { canonical: "/" } };
+export const metadata: Metadata = {
+  title: { absolute: SEO_TITLE },
+  alternates: { canonical: "/" },
+};
 
-/** Structured data for search engines: what DrawTogether is. */
+const site = siteUrl().toString();
+
+/**
+ * Structured data for search engines: the site, the app (free, in the browser) and the FAQ
+ * shown on the page (the same text, as Google requires).
+ */
 const JSON_LD = {
   "@context": "https://schema.org",
-  "@type": "WebApplication",
-  name: SITE_NAME,
-  url: siteUrl().toString(),
-  description: SITE_DESCRIPTION,
-  applicationCategory: "DesignApplication",
-  operatingSystem: "Any (web browser)",
-  browserRequirements: "Requires WebGL 2",
-  offers: { "@type": "Offer", price: "0", priceCurrency: "USD" },
-  featureList: [
-    "Draw live with friends using a room code",
-    "One shared canvas, side by side, or a timed relay game",
-    "Pressure-sensitive brushes and layers",
-    "Export drawings as full-resolution PNG, JPEG or WebP",
+  "@graph": [
+    {
+      "@type": "WebSite",
+      "@id": `${site}#website`,
+      name: SITE_NAME,
+      alternateName: ["Draw Together", "DrawTogether online drawing"],
+      url: site,
+      inLanguage: "en",
+    },
+    {
+      "@type": "WebApplication",
+      "@id": `${site}#app`,
+      name: SITE_NAME,
+      url: site,
+      description: SITE_DESCRIPTION,
+      applicationCategory: "DesignApplication",
+      applicationSubCategory: "Online drawing canvas",
+      operatingSystem: "Any (web browser)",
+      browserRequirements: "Requires WebGL 2",
+      isAccessibleForFree: true,
+      offers: { "@type": "Offer", price: "0", priceCurrency: "USD" },
+      featureList: [
+        "Draw online on a canvas up to 8192 px, in the browser",
+        "Draw live with friends using a room code",
+        "One shared canvas, side by side, or a timed relay game",
+        "Pressure-sensitive brushes and layers",
+        "Export drawings as full-resolution PNG, JPEG or WebP",
+      ],
+    },
+    {
+      "@type": "FAQPage",
+      "@id": `${site}#faq`,
+      mainEntity: FAQ.map(({ q, a }) => ({
+        "@type": "Question",
+        name: q,
+        acceptedAnswer: { "@type": "Answer", text: a },
+      })),
+    },
   ],
 };
 
@@ -86,20 +121,21 @@ export default function LandingPage() {
               />
               <p className="rise relative inline-flex items-center gap-1.5 rounded-full bg-paper px-4 py-1.5 text-sm font-semibold">
                 <Sparkles size={15} aria-hidden className="text-tangerine" />
-                Grab a pen, call your friends!
+                Free online drawing canvas
               </p>
               <h1
                 className="rise relative mt-6 max-w-[14ch] text-[clamp(2.75rem,8vw,7.5rem)] leading-[0.95] font-extrabold tracking-[-0.03em] text-white"
                 style={{ "--d": "120ms" } as React.CSSProperties}
               >
-                Draw big. Play loud.
+                Draw online, together.
               </h1>
               <p
                 className="rise relative mt-6 max-w-xl text-lg font-medium sm:text-xl"
                 style={{ "--d": "240ms" } as React.CSSProperties}
               >
-                Pressure-sensitive brushes, layers and up to 100 canvases of your own, and live
-                drawing with friends. On desktop, tablet or phone.
+                A big drawing canvas right in your browser: pressure-sensitive brushes, layers and
+                up to 100 canvases of your own. Draw alone or with friends, live, on desktop, tablet
+                or phone. Nothing to download.
               </p>
               <div
                 className="rise relative mt-10 flex flex-wrap gap-3"
@@ -169,6 +205,35 @@ export default function LandingPage() {
                   </li>
                 ))}
               </ul>
+            </div>
+          </section>
+
+          <section className="mx-auto max-w-[1440px] px-3 pb-6 sm:px-6" aria-labelledby="faq-h">
+            <div className="reveal grid gap-8 rounded-slab bg-daylight px-6 py-12 sm:px-14 lg:grid-cols-[minmax(0,2fr)_minmax(0,3fr)]">
+              <div>
+                <h2 id="faq-h" className={headingClasses("page")}>
+                  Drawing online, explained
+                </h2>
+                <p className="mt-3 max-w-md text-[15px] text-dim">
+                  Everything you need to know before you pick up the pen.
+                </p>
+              </div>
+              <div className="space-y-3">
+                {FAQ.map(({ q, a }) => (
+                  <details key={q} className="faq group rounded-panel bg-paper px-5 sm:px-6">
+                    <summary className="flex min-h-14 cursor-pointer list-none items-center justify-between gap-4 py-3 text-[17px] font-bold [&::-webkit-details-marker]:hidden">
+                      <h3>{q}</h3>
+                      <span
+                        aria-hidden
+                        className="flex size-8 shrink-0 items-center justify-center rounded-full bg-elev text-lg transition-transform duration-300 group-open:rotate-45"
+                      >
+                        +
+                      </span>
+                    </summary>
+                    <p className="pb-5 text-[15px] leading-relaxed text-dim">{a}</p>
+                  </details>
+                ))}
+              </div>
             </div>
           </section>
         </main>

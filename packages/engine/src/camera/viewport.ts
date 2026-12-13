@@ -56,16 +56,26 @@ export function backingStoreSize(
 /**
  * Watches an element's size and the screen's resolution (moving the window between monitors).
  * Browser only. Returns a disposer.
+ *
+ * `maxDpr` caps the device pixels per CSS px (phones at 3× draw 2.25× the pixels of 2× for a
+ * difference hard to see at arm's length); strokes are stored in canvas px, so nothing else
+ * changes.
  */
 export function observeViewport(
   el: Element,
   onChange: (size: ViewportSize) => void,
   win: Window = window,
+  maxDpr = Infinity,
 ): () => void {
   let last: ViewportSize | null = null;
   let mq: MediaQueryList | null = null;
   const emit = (cssW: number, cssH: number, devicePx: { w: number; h: number } | null) => {
-    const next = backingStoreSize(cssW, cssH, win.devicePixelRatio || 1, devicePx);
+    const next = backingStoreSize(
+      cssW,
+      cssH,
+      Math.min(win.devicePixelRatio || 1, maxDpr),
+      devicePx,
+    );
     if (
       !last ||
       last.deviceW !== next.deviceW ||

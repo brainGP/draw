@@ -20,7 +20,7 @@ export const metadata: Metadata = {
     title: INVITE_TITLE,
     description: INVITE_TEXT,
     images: [
-      { url: "/og/invite", width: 1200, height: 630, alt: "DrawTogether: Draw big. Play loud." },
+      { url: "/og/invite", width: 1200, height: 630, alt: "DrawTogether: draw online, together" },
     ],
   },
   twitter: {

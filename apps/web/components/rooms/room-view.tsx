@@ -342,7 +342,14 @@ function SurfaceCanvases({
                   }}
                 >
                   <WhenVisible>
-                    <MiniCanvas canvasId={p.canvasId!} conn={conn} me={me} person={person} />
+                    {/* Shown small and scaled: 1× is all the screen can show (GPU memory). */}
+                    <MiniCanvas
+                      canvasId={p.canvasId!}
+                      conn={conn}
+                      me={me}
+                      person={person}
+                      maxDpr={1}
+                    />
                   </WhenVisible>
                 </div>
               </div>
@@ -1149,6 +1156,7 @@ function MiniCanvas({
   follow = null,
   onStopFollow,
   authors = null,
+  maxDpr,
 }: {
   canvasId: string;
   conn: RoomConnection;
@@ -1158,6 +1166,8 @@ function MiniCanvas({
   onStopFollow?: () => void;
   /** Only these people's strokes (null: everyone's). */
   authors?: readonly string[] | null;
+  /** Pixel ratio cap for previews shown small (see Studio `maxDpr`). */
+  maxDpr?: number;
 }) {
   const project = useProject(canvasId);
   if (!project.data) {
@@ -1176,6 +1186,7 @@ function MiniCanvas({
       follow={follow}
       onStopFollow={onStopFollow}
       authors={authors}
+      maxDpr={maxDpr}
     />
   );
 }
@@ -1188,6 +1199,7 @@ function MiniCanvasInner({
   follow,
   onStopFollow,
   authors,
+  maxDpr,
 }: {
   project: ProjectDTO;
   conn: RoomConnection;
@@ -1196,6 +1208,7 @@ function MiniCanvasInner({
   follow: string | null;
   onStopFollow?: () => void;
   authors: readonly string[] | null;
+  maxDpr?: number;
 }) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const liveRef = useRef<HTMLCanvasElement>(null);
@@ -1206,6 +1219,7 @@ function MiniCanvasInner({
         userId: me.id,
         room: { roomId: conn.id, connection: conn, person },
         keyboard: false,
+        maxDpr,
       }),
   );
   const state = useSyncExternalStore(studio.subscribe, studio.getState, studio.getState);

@@ -175,3 +175,22 @@ Budgets: pre-images cover the last 50 local ops or 256 MiB (tier-scaled). Keyfra
 | Long histories make opening slow before compaction exists (Phases 3–5)             | Chunked replay with the viewport first, a progress indicator, P9 tracked; compaction in Phase 6 |
 | `getCoalescedEvents` missing or buggy (older Safari, the iOS 18.2 `pointerId` bug) | Feature detection; trust the parent event's `pointerId`                                         |
 | The worker host is slower on some browsers                                         | Measured per browser in M6; the main-thread host remains                                        |
+
+## 8.11 Phones while drawing together (2026-12-13)
+
+**Problem:** drawing together froze on phones while computers were fine. Measured on an emulated phone (390×844 CSS px, DPR 3, touch, CPU slowed 4×, headless Chromium) in a 4-person room, two friends drawing:
+
+| Mode, phase | Before: blocked time / worst task | After |
+| --- | --- | --- |
+| Together, watching | 3.1 s / 562 ms, frames p50 33 ms | 2.0 s / 488 ms, frames p50 17 ms |
+| Together, drawing yourself | 4.5 s / 732 ms, ~17 fps | 1.4 s / 551 ms, ~43 fps |
+| Side by side, drawing yourself | 3.5 s / 305 ms | 0.4 s / 202 ms |
+
+What remains in the long tasks is all `GLES2::ReadPixels` in the compositor: headless Chromium has no GPU and reads every canvas frame back in software. Real phones composite on the GPU and don't pay that; no JavaScript work is left in those tasks.
+
+**Causes and fixes:**
+
+1. **A friend's stroke replayed everything under it.** A remote stroke invalidated every tile it touched, and each tile then replayed all of its strokes, so the cost grew with the drawing. Now, when the change is only new strokes at the end of a layer (the usual case when drawing together), the renderer draws just those strokes onto the tiles already built (`mergeAppendedStrokes`, counted in `stats().tilesAppended`). Tiles merge sources in order, so the result is identical; the Together e2e test checks `liveVsRebuild()` gives 0 different pixels. Anything else (undo of an older stroke, reordering, fills) still takes the full path.
+2. **3× pixel density.** Touch devices render the canvas at 2× at most (`lib/drawing/pixel-ratio.ts`, `observeViewport(…, maxDpr)`): 2.25× fewer pixels per frame, hard to see at arm's length. Computers keep full resolution.
+3. **The live overlay redrew a full-screen 3× canvas every frame.** On touch devices it now draws at 1.5× and at most ~30 times a second; playback still follows elapsed time.
+4. **Friends' canvases on the side-by-side surface** are separate WebGL canvases shown small and scaled: they render at 1× (`Studio` `maxDpr`). The bigger "watch live" panel keeps full resolution.

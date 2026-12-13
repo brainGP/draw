@@ -199,3 +199,26 @@ test("in-app browsers (Instagram) are asked to open the page in Safari", async (
   await expect(normal.getByTestId("open-in-browser")).toHaveCount(0);
   await normal.close();
 });
+
+test("search engines get the drawing keywords, structured data and the FAQ", async ({ page }) => {
+  await page.goto("/");
+  await expect(page).toHaveTitle("Draw Online: Free Drawing Canvas · DrawTogether");
+  await expect(page.getByRole("heading", { level: 1 })).toHaveText("Draw online, together.");
+  const description = await page.locator('meta[name="description"]').getAttribute("content");
+  expect(description).toMatch(/Draw online/);
+  expect(description).toMatch(/canvas/);
+  expect(description!.length).toBeLessThanOrEqual(160);
+
+  const ld = JSON.parse(
+    (await page.locator('script[type="application/ld+json"]').textContent()) ?? "{}",
+  ) as { "@graph": { "@type": string; mainEntity?: { name: string }[] }[] };
+  const types = ld["@graph"].map((n) => n["@type"]);
+  expect(types).toEqual(["WebSite", "WebApplication", "FAQPage"]);
+  const questions = ld["@graph"][2].mainEntity!.map((q) => q.name);
+
+  // The FAQ is on the page too (Google requires it to be visible), and opens on click.
+  const faq = page.getByRole("region", { name: "Drawing online, explained" });
+  for (const q of questions) await expect(faq.getByText(q, { exact: true })).toBeVisible();
+  await faq.getByText(questions[2], { exact: true }).click();
+  await expect(faq.getByText(/Start a room and share its 8-character code/)).toBeVisible();
+});

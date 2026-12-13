@@ -1,4 +1,5 @@
 import type * as Engine from "@drawtogether/engine";
+import { renderDpr, renderMaxDpr } from "./pixel-ratio";
 import type { ProjectDTO } from "@/lib/projects/schemas";
 import type { RoomConnection } from "@/lib/rooms/connection";
 import { CanvasSync } from "./canvas-sync";
@@ -106,6 +107,12 @@ type Opts = {
     /** Name and colour of a participant, for the name tag on their live strokes. */
     person: (userId: string) => { name: string; color: string } | null;
   };
+  /**
+   * Upper bound on device pixels per CSS px (canvas and overlays). Friends' canvases shown
+   * small in a room use 1: they're scaled down on screen, so more pixels would be invisible
+   * and cost GPU memory (each preview is its own WebGL canvas).
+   */
+  maxDpr?: number;
 };
 
 export type PerfSample = { stats: Engine.RendererStats; fps: number; gpu: string };
@@ -313,14 +320,19 @@ export class Studio {
       }
       this.cleanups.push(() => renderer.destroy());
       this.cleanups.push(
-        engine.observeViewport(canvas, (s) => {
-          renderer.resize(s);
-          if (!this.fitted && s.cssW > 0 && s.cssH > 0) {
-            this.fitted = true;
-            this.fit();
-          } else if (this.fittedView) this.fit();
-          this.emitView();
-        }),
+        engine.observeViewport(
+          canvas,
+          (s) => {
+            renderer.resize(s);
+            if (!this.fitted && s.cssW > 0 && s.cssH > 0) {
+              this.fitted = true;
+              this.fit();
+            } else if (this.fittedView) this.fit();
+            this.emitView();
+          },
+          window,
+          Math.min(renderMaxDpr(), this.opts.maxDpr ?? Infinity),
+        ),
       );
 
       const tool = new engine.BrushTool({ store, renderer, author: userId });
@@ -347,6 +359,7 @@ export class Studio {
           camera: () => this.renderer?.camera ?? null,
           canvasToView: engine.canvasToView,
           person: room.person,
+          maxDpr: this.opts.maxDpr,
         });
         this.cleanups.push(
           room.connection.onLive(project.id, (s) => remote.add(s)),
@@ -1231,7 +1244,7 @@ export class Studio {
       const c = this.overlay;
       const r = this.renderer;
       if (!c || !r || !this.engine) return;
-      const dpr = window.devicePixelRatio || 1;
+      const dpr = renderDpr();
       const w = Math.round(c.clientWidth * dpr);
       const h = Math.round(c.clientHeight * dpr);
       if (c.width !== w || c.height !== h) {
@@ -1355,7 +1368,7 @@ export class Studio {
       const r = this.renderer;
       const d = this.fillDrag;
       if (!c || !r || !this.engine || !d) return;
-      const dpr = window.devicePixelRatio || 1;
+      const dpr = renderDpr();
       const w = Math.round(c.clientWidth * dpr);
       const h = Math.round(c.clientHeight * dpr);
       if (c.width !== w || c.height !== h) {

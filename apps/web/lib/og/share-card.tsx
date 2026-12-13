@@ -72,8 +72,8 @@ export async function shareCard() {
           textShadow: "0 6px 0 rgba(16,16,20,0.18)",
         }}
       >
-        <span>Draw big.</span>
-        <span>Play loud.</span>
+        <span>Draw online,</span>
+        <span>together.</span>
       </div>
     </div>,
     {

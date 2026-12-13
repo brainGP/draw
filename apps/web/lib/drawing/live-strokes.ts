@@ -1,5 +1,6 @@
 "use client";
 
+import { isTouchFirst, overlayDpr, TOUCH_OVERLAY_FRAME_MS } from "./pixel-ratio";
 import type * as Engine from "@drawtogether/engine";
 import type { LiveSlice } from "@/lib/rooms/connection";
 
@@ -153,6 +154,8 @@ export class RemoteLiveLayer {
       camera: () => Engine.Camera | null;
       canvasToView: (c: Engine.Camera, p: { x: number; y: number }) => { x: number; y: number };
       person: (userId: string) => { name: string; color: string } | null;
+      /** Upper bound on the overlay's pixel ratio (small preview canvases). */
+      maxDpr?: number;
     },
   ) {}
 
@@ -207,8 +210,16 @@ export class RemoteLiveLayer {
     if (!this.raf) this.raf = requestAnimationFrame(this.frame);
   }
 
+  /** Touch devices redraw the overlay at most every TOUCH_OVERLAY_FRAME_MS (set on first use). */
+  private minFrameMs: number | null = null;
+
   private readonly frame = (t: number) => {
     this.raf = 0;
+    this.minFrameMs ??= isTouchFirst() ? TOUCH_OVERLAY_FRAME_MS : 0;
+    if (this.last && t - this.last < this.minFrameMs - 2) {
+      this.kick(); // too soon: wait for a later frame (playback catches up by elapsed time)
+      return;
+    }
     const dt = this.last ? Math.min(100, t - this.last) : 16;
     this.last = t;
     const c = this.opts.canvas();
@@ -217,7 +228,7 @@ export class RemoteLiveLayer {
       this.last = 0;
       return;
     }
-    const dpr = window.devicePixelRatio || 1;
+    const dpr = Math.min(overlayDpr(), this.opts.maxDpr ?? Infinity);
     const w = Math.round(c.clientWidth * dpr);
     const h = Math.round(c.clientHeight * dpr);
     if (c.width !== w || c.height !== h) {

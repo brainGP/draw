@@ -90,6 +90,8 @@ export type RendererStats = {
   tileBudget: number;
   atlasPages: number;
   tilesRasterized: number;
+  /** Layer tiles updated by drawing someone else's new stroke on top (no rebuild). */
+  tilesAppended: number;
   evictions: number;
   mipsBuilt: number;
   cacheRebuilds: number;
@@ -245,6 +247,7 @@ export class Renderer {
     lastFrameMs: 0,
     drawCalls: 0,
     tilesRasterized: 0,
+    tilesAppended: 0,
     mipsBuilt: 0,
     cacheRebuilds: 0,
     contextRestores: 0,
@@ -613,6 +616,7 @@ export class Renderer {
       tileBudget: this.residency.budget,
       atlasPages: this.res?.pages.length ?? 0,
       tilesRasterized: this.stats_.tilesRasterized,
+      tilesAppended: this.stats_.tilesAppended,
       evictions: this.residency.evictions,
       mipsBuilt: this.stats_.mipsBuilt,
       cacheRebuilds: this.stats_.cacheRebuilds,
@@ -717,6 +721,15 @@ export class Renderer {
     // removed are rebuilt, so undo/redo of one stroke costs its own footprint, not the layer.
     // Every rebuilt tile replays all of its current sources, so order changes are safe too.
     const dirty = this.changedSources(l.plan.sources, next.plan.sources);
+    // Someone else's stroke added on top (drawing together, undo/redo elsewhere): draw just
+    // that stroke over the tiles that are already built, instead of replaying every stroke
+    // under it. Tiles merge their sources one after another, so this is the same result.
+    if (!live && dirty && this.mergeAppendedStrokes(id, l.plan, next.plan, dirty)) {
+      this.layers[i] = next;
+      if (id !== this.activeId) this.dirtyCaches();
+      this.requestFrame();
+      return;
+    }
     if (dirty === null) {
       this.dropLayerTiles(id);
     } else {
@@ -756,6 +769,54 @@ export class Renderer {
     for (const [k, s] of b) if (!a.has(k)) out.push(s);
     // Bulk changes (load, clear, migrations): a full rebuild is simpler and no slower.
     return out.length > 256 ? null : out;
+  }
+
+  /**
+   * The fast path for strokes appended to a layer by someone else: when the change is only
+   * new stroke sources at the very end of the layer's order (nothing removed, nothing
+   * reordered), replays each new stroke onto the layer tiles that are already built, the
+   * way `rasterize` would as the last step. Tiles not built yet are left to `rasterize`.
+   * Returns false (nothing done) when the change isn't such an append.
+   */
+  private mergeAppendedStrokes(
+    id: string,
+    before: LayerState["plan"],
+    after: LayerState["plan"],
+    dirty: RenderSource[],
+  ): boolean {
+    if (!dirty.length || !this.res || !this.meta || this.lost || this.gl.isContextLost()) {
+      return false;
+    }
+    if (after.opIds.length <= before.opIds.length) return false;
+    for (let k = 0; k < before.opIds.length; k++) {
+      if (before.opIds[k] !== after.opIds[k]) return false;
+    }
+    // The changed sources must be exactly the last sources of the new plan, all strokes.
+    const tail = after.sources.slice(after.sources.length - dirty.length);
+    if (tail.length !== dirty.length) return false;
+    for (let k = 0; k < dirty.length; k++) {
+      if (tail[k] !== dirty[k] || dirty[k].kind !== "stroke") return false;
+    }
+    const W = this.meta.width;
+    const H = this.meta.height;
+    for (const src of dirty as StrokeSource[]) {
+      for (const [tx, ty] of eachTile(tilesInRect(src, W, H))) {
+        const key = lkey(id, tileKey(tx, ty));
+        if (!this.ready.has(key)) continue;
+        const slot = this.residency.get(key);
+        if (!slot) {
+          this.ready.delete(key);
+          this.mipsReady.delete(key);
+          continue;
+        }
+        this.replayStroke(src, tx, ty);
+        this.bindTileTarget(slot.page, slot.index);
+        this.mergeStrokeTile(this.res.replayStroke, 0, src.brush);
+        this.mipsReady.delete(key);
+        this.stats_.tilesAppended++;
+      }
+    }
+    return true;
   }
 
   private isExpectedAppend(before: string[], after: string[], added: Set<string>) {

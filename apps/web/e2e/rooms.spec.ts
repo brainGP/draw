@@ -126,10 +126,29 @@ test("together: a friend joins by code, sees strokes live, and undo stays person
     await scribble(bo.page, { dy: 0.15 });
     await expect.poll(() => opCount(ada.page), { timeout: 10_000 }).toBe(2);
 
+    // A friend's stroke right over yours is drawn on top of the tiles already built (no
+    // replay of everything under it), and the result is exactly a full rebuild's.
+    await scribble(bo.page);
+    await expect.poll(() => opCount(ada.page), { timeout: 10_000 }).toBe(3);
+    type Handle = {
+      __dtStudio: {
+        stats(): { tilesAppended: number } | null;
+        liveVsRebuild(): Promise<{ bad: number }>;
+      };
+    };
+    const appended = await ada.page.evaluate(
+      () => (window as unknown as Handle).__dtStudio.stats()?.tilesAppended ?? 0,
+    );
+    expect(appended).toBeGreaterThan(0);
+    const diff = await ada.page.evaluate(() =>
+      (window as unknown as Handle).__dtStudio.liveVsRebuild(),
+    );
+    expect(diff.bad).toBe(0);
+
     // A reload loads the server copy (and the local one) without duplicating anything.
     await bo.page.reload();
     await ready(bo.page);
-    expect(await opCount(bo.page)).toBe(2);
+    expect(await opCount(bo.page)).toBe(3);
   } finally {
     await ada.close();
     await bo.close();

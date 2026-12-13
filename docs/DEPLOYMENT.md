@@ -100,6 +100,7 @@ Set these in Project Settings → Environment Variables. Mark the secret ones **
 | `AUTH_GOOGLE_SECRET` | Production, Preview              | OAuth client secret                                                                                                        |
 | `AUTH_FACEBOOK_ID`, `AUTH_FACEBOOK_SECRET` | Production (optional) | Facebook app ID and secret (§2b) |
 | `AUTH_APPLE_ID`, `AUTH_APPLE_SECRET` | Production (optional) | Apple Services ID and the generated client secret (§2b) |
+| `GOOGLE_SITE_VERIFICATION` | Production (optional) | The `content` value of Google Search Console's HTML tag |
 | `CONTACT_EMAIL` | Production (optional) | Public support address shown on /privacy, /terms and /data-deletion |
 | `MONGODB_URI`        | Production, Preview              | Atlas connection string (`mongodb+srv://…`)                                                                                |
 | `MONGODB_DB`         | Production, Preview              | Production database name. Use a separate one (for example `draw_dev`) for Preview so previews never write production data. |
@@ -164,6 +165,18 @@ npm run test:e2e     # production build + browser tests (in-memory MongoDB; neve
 - Share images and canonical links use the site's address. On Vercel it comes from `VERCEL_PROJECT_PRODUCTION_URL` (set by Vercel automatically). Elsewhere it comes from `AUTH_URL`, or `http://localhost:3000` as a fallback.
 - `/robots.txt` and `/sitemap.xml` are generated. Signed-in pages are `noindex`, and robots.txt keeps crawlers out of the API, lobby, canvases, rooms and settings.
 - **Room invite links** (`/room/CODE`) show signed-out visitors, including link-preview bots, an invite card. Its title and image (`/og/invite`) are the same for every room, so a preview never reveals a room's name or people.
+
+### Getting found on Google ("draw online", "online drawing canvas", …)
+
+The site is ready for search: the title, description, `<h1>` and FAQ use the words people search for (`lib/site/seo.ts`); the landing page carries WebSite, WebApplication and FAQPage structured data; the sitemap lists the public pages. What only you can do:
+
+1. **Use a custom domain** (Vercel → Domains). A `*.vercel.app` address works, but a short own domain ranks and gets clicked better, and every link earned goes to an address you keep.
+2. **Google Search Console** (search.google.com/search-console): add the site. Easiest: a Domain property verified by DNS. Or the URL-prefix property with the HTML tag: copy the tag's `content` value into the `GOOGLE_SITE_VERIFICATION` environment variable, redeploy, then press Verify.
+3. **Submit the sitemap** there: `https://<your-domain>/sitemap.xml`. Then "URL inspection" → `/` → "Request indexing".
+4. **Check the rich result** at search.google.com/test/rich-results with your address.
+5. **Links from elsewhere** count the most for competitive words like "draw online": list the app in directories (Product Hunt, alternativeTo, art and teacher communities) and share drawings with the link.
+
+New sites take days to appear and weeks to move up; Search Console's Performance report shows the words people found you with.
 
 ## Sign-in fails on Vercel ("Sign-in couldn't be completed", `?error=Configuration`)
 1. **The error appears right after clicking, before Google's page opens:** the server couldn't start sign-in.
