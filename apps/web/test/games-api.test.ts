@@ -1,0 +1,418 @@
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import * as Y from "yjs";
+import type { CurrentUser } from "@/lib/auth/session";
+import { Room } from "@/models/Room";
+import { makeUser, startReplSet } from "./helpers/replset";
+
+/**
+ * Party games (Draw Battle, Impostor, Telephone) through the real route handlers against an
+ * isolated replica set: phases, turn rules on canvas writes, hidden canvases, per-person
+ * secrets in the room responses, votes and the end. Only the session is faked.
+ */
+const currentUser = vi.hoisted(() => ({ value: null as CurrentUser | null }));
+vi.mock("@/lib/auth/session", () => ({
+  getCurrentUser: async () => currentUser.value,
+  requireUser: async () => currentUser.value,
+}));
+vi.mock("next/server", async (orig) => ({
+  ...(await orig<typeof import("next/server")>()),
+  connection: async () => {},
+}));
+
+const rooms = await import("@/app/api/rooms/route");
+const join = await import("@/app/api/rooms/join/route");
+const item = await import("@/app/api/rooms/[id]/route");
+const live = await import("@/app/api/rooms/[id]/live/route");
+const sync = await import("@/app/api/projects/[id]/sync/route");
+const updates = await import("@/app/api/projects/[id]/updates/route");
+const engine = await import("@drawtogether/engine");
+
+const ORIGIN = "http://localhost:3000";
+const ctx = (id = "") => ({ params: Promise.resolve({ id }) });
+const noParams = { params: Promise.resolve({}) } as never;
+
+function req(path: string, init: RequestInit & { json?: unknown; bytes?: Uint8Array } = {}) {
+  const headers = new Headers(init.headers);
+  headers.set("host", "localhost:3000");
+  if (init.method && init.method !== "GET") headers.set("origin", ORIGIN);
+  let body = init.body;
+  if (init.json !== undefined) {
+    headers.set("content-type", "application/json");
+    body = JSON.stringify(init.json);
+  }
+  if (init.bytes !== undefined) {
+    headers.set("content-type", "application/octet-stream");
+    body = init.bytes as BodyInit;
+  }
+  return new Request(ORIGIN + path, { ...init, headers, body });
+}
+
+type U = CurrentUser;
+async function user(name: string, projectCount = 0): Promise<U> {
+  const id = await makeUser(name, projectCount);
+  return { id, name, email: `${name.toLowerCase()}@example.com`, image: null, username: null };
+}
+function as(u: U) {
+  currentUser.value = u;
+}
+
+type RoomJson = {
+  id: string;
+  code: string;
+  status: string;
+  round: number;
+  totalRounds: number;
+  roundEndsAt: string | null;
+  settings: { roundSeconds: number };
+  participants: { userId: string; canvasId: string | null; color: string }[];
+};
+
+async function createRoom(host: U, json: Record<string, unknown>) {
+  as(host);
+  const res = await rooms.POST(req("/api/rooms", { method: "POST", json }), noParams);
+  expect(res.status).toBe(201);
+  return ((await res.json()) as { room: RoomJson }).room;
+}
+async function joinRoom(u: U, code: string) {
+  as(u);
+  return join.POST(req("/api/rooms/join", { method: "POST", json: { code } }), noParams);
+}
+async function act(u: U, roomId: string, json: Record<string, unknown>) {
+  as(u);
+  return item.PATCH(req(`/api/rooms/${roomId}`, { method: "PATCH", json }), ctx(roomId));
+}
+async function started(host: U, roomId: string) {
+  const res = await act(host, roomId, { action: "start" });
+  expect(res.status).toBe(200);
+  return ((await res.json()) as { room: RoomJson }).room;
+}
+
+/** A local copy of a room canvas, loaded through /sync like the browser does. */
+async function openCanvas(u: U, projectId: string) {
+  as(u);
+  const res = await sync.POST(
+    req(`/api/projects/${projectId}/sync`, { method: "POST", bytes: new Uint8Array() }),
+    ctx(projectId),
+  );
+  expect(res.status).toBe(200);
+  const store = engine.createDocStore();
+  store.applyRemoteUpdate(new Uint8Array(await res.arrayBuffer()));
+  return store;
+}
+
+/** Adds a filled shape by `author` and returns the Yjs update it made. */
+function drawShape(store: ReturnType<typeof engine.createDocStore>, author: string, x = 0) {
+  const sent: Uint8Array[] = [];
+  const off = store.onUpdate((u, remote) => {
+    if (!remote) sent.push(u);
+  });
+  const op = engine.lassoFillOp([x, 0, x + 100, 0, x + 100, 100, x, 100], 0xff0000, author)!;
+  const layer = store.layers()[0].id;
+  store.transact("local", (tx) => tx.addOp(layer, op));
+  off();
+  return { update: Y.mergeUpdates(sent), opId: op.id };
+}
+
+async function push(u: U, projectId: string, bytes: Uint8Array) {
+  as(u);
+  return updates.POST(
+    req(`/api/projects/${projectId}/updates`, { method: "POST", bytes }),
+    ctx(projectId),
+  );
+}
+
+let db: Awaited<ReturnType<typeof startReplSet>>;
+beforeAll(async () => {
+  db = await startReplSet("drawtogether_games_test");
+}, 120_000);
+afterAll(async () => {
+  await db?.stop();
+});
+beforeEach(async () => {
+  await db.reset();
+});
+afterEach(() => {
+  vi.useRealTimers();
+});
+
+type Game = {
+  phase: string;
+  step: number;
+  totalSteps: number;
+  done: string[];
+  word: string | null;
+  category: string | null;
+  role: string | null;
+  turnUserId: string | null;
+  task: {
+    kind: string;
+    book: number;
+    prompt: string | null;
+    promptCanvasId: string | null;
+    canvasId: string | null;
+  } | null;
+  books: { book: number; entries: { step: number; text: string | null }[] }[];
+  results: {
+    ranking: { userId: string; average: number; place: number }[];
+    winner: string | null;
+    caught: boolean;
+    impostorId: string | null;
+  } | null;
+};
+type GameRoom = RoomJson & { game: Game | null };
+
+async function view(u: U, roomId: string): Promise<GameRoom> {
+  as(u);
+  const res = await item.GET(req(`/api/rooms/${roomId}`), ctx(roomId));
+  expect(res.status).toBe(200);
+  return ((await res.json()) as { room: GameRoom }).room;
+}
+async function move(u: U, roomId: string, json: Record<string, unknown>, status = 200) {
+  const res = await act(u, roomId, json);
+  if (res.status !== status) throw new Error(`${res.status}: ${await res.text()}`);
+  return res.status === 200 ? ((await res.json()) as { room: GameRoom }).room : null;
+}
+/** Can `u` load canvas `id` (the browser's first /sync)? */
+async function canOpen(u: U, id: string) {
+  as(u);
+  const res = await sync.POST(
+    req(`/api/projects/${id}/sync`, { method: "POST", bytes: new Uint8Array() }),
+    ctx(id),
+  );
+  return res.status === 200;
+}
+async function draws(u: U, id: string) {
+  const store = await openCanvas(u, id);
+  return (await push(u, id, drawShape(store, u.id).update)).status;
+}
+/** Moves the server's clock forward (the next read advances the game). */
+function later(ms: number) {
+  vi.useFakeTimers({ toFake: ["Date"], now: Date.now() + ms });
+}
+
+/** Each person's view, one after another (the faked session is shared). */
+async function viewsOf(people: U[], roomId: string) {
+  const out: GameRoom[] = [];
+  for (const u of people) out.push(await view(u, roomId));
+  return out;
+}
+
+async function gameWith(mode: string, names: string[]) {
+  const people = await Promise.all(names.map((n) => user(n)));
+  const [host, ...rest] = people;
+  const room = await createRoom(host, { mode });
+  for (const p of rest) expect((await joinRoom(p, room.code)).status).toBe(200);
+  await started(host, room.id);
+  return { people, host, room };
+}
+
+describe("Draw Battle", () => {
+  it("hidden drawing, early end on Done, star votes (not your own), podium", async () => {
+    const { people, host, room } = await gameWith("battle", ["Ada", "Bo", "Cy"]);
+    const [ada, bo, cy] = people;
+    let r = await view(ada, room.id);
+    expect(r.game!.phase).toBe("word");
+    expect(r.game!.word).toBeTruthy();
+    expect(r.settings.roundSeconds).toBe(180);
+    const canvas = (u: U) => r.participants.find((p) => p.userId === u.id)!.canvasId!;
+
+    // Nobody draws during the theme reveal; then each draws only on their own canvas.
+    expect(await draws(ada, canvas(ada))).toBe(403);
+    later(6_000);
+    r = await view(ada, room.id);
+    expect(r.game!.phase).toBe("draw");
+    expect(await draws(ada, canvas(ada))).toBe(201);
+    // The others' drawings stay hidden until the vote.
+    expect(await canOpen(bo, canvas(ada))).toBe(false);
+
+    // Joining is closed once a game has started.
+    const late = await user("Dee");
+    expect((await joinRoom(late, room.code)).status).toBe(409);
+
+    for (const u of people) await move(u, room.id, { action: "done" });
+    r = await view(bo, room.id);
+    expect(r.game!.phase).toBe("vote");
+    expect(await canOpen(bo, canvas(ada))).toBe(true);
+    expect(await draws(ada, canvas(ada))).toBe(201); // a stroke finished on the bell
+    later(6_000 + 6_000);
+    expect(await draws(ada, canvas(ada))).toBe(403);
+
+    await move(ada, room.id, { action: "vote", target: canvas(ada), stars: 5 }, 400);
+    await move(ada, room.id, { action: "vote", target: canvas(bo), stars: 9 }, 400);
+    const votes: [U, U, number][] = [
+      [ada, bo, 5],
+      [ada, cy, 2],
+      [bo, ada, 4],
+      [bo, cy, 3],
+      [cy, ada, 4],
+    ];
+    for (const [by, of, stars] of votes)
+      await move(by, room.id, { action: "vote", target: canvas(of), stars });
+    // Votes are private until the end.
+    r = await view(cy, room.id);
+    expect(r.game!.results).toBeNull();
+    expect(JSON.stringify(r)).not.toContain('"stars":5');
+    const last = await move(cy, room.id, { action: "vote", target: canvas(bo), stars: 3 });
+    expect(last!.status).toBe("ended");
+    expect(last!.game!.phase).toBe("results");
+    expect(last!.game!.results!.ranking.map((x) => [x.userId, x.average, x.place])).toEqual([
+      [ada.id, 4, 1],
+      [bo.id, 4, 1],
+      [cy.id, 2.5, 3],
+    ]);
+    void host;
+  });
+});
+
+describe("Impostor", () => {
+  it("one secret impostor, turn-by-turn strokes, a vote and a last guess", async () => {
+    const { people, host, room } = await gameWith("impostor", ["Ada", "Bo", "Cy"]);
+    const views = await viewsOf(people, room.id);
+    const impostors = views.filter((v) => v.game!.role === "impostor");
+    expect(impostors).toHaveLength(1);
+    const stored = (await Room.findById(room.id).lean())!.game!;
+    for (const v of views) {
+      if (v.game!.role === "impostor") {
+        expect(v.game!.word).toBeNull();
+        expect(JSON.stringify(v)).not.toContain(`"${stored.word}"`);
+      } else expect(v.game!.word).toBe(stored.word);
+      // Nobody is told who the impostor is.
+      expect(JSON.stringify(v)).not.toContain('"impostorId":"');
+    }
+    const imp = people.find((u) => u.id === stored.impostorId)!;
+    const shared = views[0].participants[0].canvasId!;
+
+    later(8_000);
+    let r = await view(host, room.id);
+    expect(r.game!.phase).toBe("turns");
+    const first = people.find((u) => u.id === r.game!.turnUserId)!;
+    const other = people.find((u) => u !== first)!;
+    expect(await draws(other, shared)).toBe(403);
+    // A stroke in progress is relayed only from whoever's turn it is.
+    const slice = {
+      projectId: shared,
+      strokeId: "s1",
+      seq: 0,
+      pts: [1, 2, 0.5, 3, 4, 0.6],
+      style: { color: 0x112233, size: 12, opacity: 1, erase: false },
+      done: false,
+    };
+    for (const [u, status] of [
+      [other, 403],
+      [first, 204],
+    ] as const) {
+      as(u);
+      const res = await live.POST(
+        req(`/api/rooms/${room.id}/live`, { method: "POST", json: slice }),
+        ctx(room.id),
+      );
+      expect(res.status).toBe(status);
+    }
+    expect(await draws(first, shared)).toBe(201);
+    r = (await move(first, room.id, { action: "done" }))!;
+    expect(r.game!.step).toBe(1);
+    expect(r.game!.turnUserId).not.toBe(first.id);
+    // Only the person whose turn it is can end it.
+    await move(first, room.id, { action: "done" }, 409);
+
+    // The host skips through the remaining turns.
+    while (r.game!.phase === "turns") r = (await move(host, room.id, { action: "next" }))!;
+    expect(r.game!.phase).toBe("vote");
+    await move(imp, room.id, { action: "vote", target: imp.id }, 400);
+    for (const u of people) {
+      const target = u === imp ? people.find((x) => x !== imp)! : imp;
+      r = (await move(u, room.id, { action: "vote", target: target.id }))!;
+    }
+    expect(r.game!.phase).toBe("guess");
+    expect(r.game!.results!.caught).toBe(true);
+    await move(other === imp ? first : other, room.id, { action: "guess", text: "cat" }, 403);
+    const end = (await move(imp, room.id, { action: "guess", text: stored.word!.toUpperCase() }))!;
+    expect(end.status).toBe("ended");
+    expect(end.game!.results).toMatchObject({
+      winner: "impostor",
+      caught: true,
+      impostorId: imp.id,
+    });
+    // The shared drawing is view-only afterwards.
+    expect(await draws(host, shared)).toBe(201); // the owner keeps their canvas
+    const nonOwner = people.find((u) => u !== host)!;
+    expect(await draws(nonOwner, shared)).toBe(403);
+  });
+});
+
+describe("Telephone", () => {
+  it("passes sentences and drawings along, each seeing only the step before", async () => {
+    const { people, host, room } = await gameWith("telephone", ["Ada", "Bo", "Cy"]);
+    let r = await view(host, room.id);
+    expect(r.game!.phase).toBe("write");
+    expect(r.game!.totalSteps).toBe(3);
+    expect(r.participants.every((p) => p.canvasId === null)).toBe(true);
+
+    const sentence = (u: U) => `${u.name} rides a llama`;
+    for (const u of people) await move(u, room.id, { action: "submit", text: sentence(u) });
+    // Everyone wrote: a drawing step, with a fresh canvas for each book.
+    const drawTasks = await viewsOf(people, room.id);
+    expect(drawTasks[0].game!.phase).toBe("draw");
+    const tasks = drawTasks.map((v) => v.game!.task!);
+    expect(new Set(tasks.map((t) => t.canvasId)).size).toBe(3);
+    for (let i = 0; i < 3; i++) {
+      const t = tasks[i];
+      expect(t.kind).toBe("draw");
+      // You get exactly one other person's sentence, never anyone else's.
+      expect(t.prompt).toBe(sentence(people[t.book]));
+      expect(t.book).not.toBe(i);
+      const others = people.filter((_, j) => j !== t.book).map(sentence);
+      for (const s of others) expect(JSON.stringify(drawTasks[i])).not.toContain(s);
+    }
+    const [ada, bo, cy] = people;
+    const adaCanvas = tasks[0].canvasId!;
+    expect(await draws(ada, adaCanvas)).toBe(201);
+    expect(await canOpen(bo, adaCanvas)).toBe(false); // not even visible to others yet
+    for (const u of people) await move(u, room.id, { action: "done" });
+
+    // The guess step: each describes the drawing made from the sentence before theirs.
+    const guessViews = await viewsOf(people, room.id);
+    expect(guessViews[0].game!.phase).toBe("guess");
+    const seesAda = people.find((_, i) => guessViews[i].game!.task!.promptCanvasId === adaCanvas)!;
+    expect(seesAda).toBeTruthy();
+    expect(seesAda).not.toBe(ada);
+    expect(await canOpen(seesAda, adaCanvas)).toBe(true);
+    const third = people.find((u) => u !== ada && u !== seesAda)!;
+    expect(await canOpen(third, adaCanvas)).toBe(false);
+    // Drawing is over for that canvas, after the grace moment.
+    later(6_000);
+    expect(await draws(ada, adaCanvas)).toBe(403);
+
+    for (const u of [ada, bo]) await move(u, room.id, { action: "submit", text: "a llama" });
+    // Cy never answers: the clock ends the step and the chain keeps an empty entry.
+    later(6_000 + 50_000);
+    r = await view(cy, room.id);
+    expect(r.game!.phase).toBe("reveal");
+    expect(r.game!.books).toHaveLength(1);
+    expect(r.game!.books[0].entries).toHaveLength(1);
+
+    // Only the host reveals; 3 chains × 3 steps, then it's over.
+    await move(bo, room.id, { action: "reveal-next" }, 403);
+    for (let i = 0; i < 8; i++) r = (await move(host, room.id, { action: "reveal-next" }))!;
+    expect(r.game!.phase).toBe("reveal");
+    expect(r.game!.books).toHaveLength(3);
+    r = (await move(host, room.id, { action: "reveal-next" }))!;
+    expect(r.status).toBe("ended");
+    expect(r.game!.books.every((b) => b.entries.length === 3)).toBe(true);
+    expect(
+      r.game!.books.flatMap((b) => b.entries).filter((e) => e.step === 2 && e.text === null),
+    ).toHaveLength(1);
+    // At the end everyone can look at every drawing.
+    expect(await canOpen(third, adaCanvas)).toBe(true);
+  });
+
+  it("needs at least 3 people", async () => {
+    const ada = await user("Ada");
+    const bo = await user("Bo");
+    const room = await createRoom(ada, { mode: "telephone" });
+    expect((await joinRoom(bo, room.code)).status).toBe(200);
+    const res = await act(ada, room.id, { action: "start" });
+    expect(res.status).toBe(409);
+    expect(await res.text()).toContain("at least 3");
+  });
+});

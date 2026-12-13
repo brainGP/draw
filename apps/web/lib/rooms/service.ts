@@ -15,10 +15,30 @@ import { CanvasUpdate } from "@/models/CanvasUpdate";
 import { Room, type RoomDoc } from "@/models/Room";
 import { generateRoomCode, normalizeRoomCode } from "./codes";
 import {
+  bookHandler,
+  bookOf,
+  entryAt,
+  GAME_SECONDS_DEFAULT,
+  nextPhase,
+  phaseDue,
+  revealNext,
+  startGame,
+  stepKind,
+  turnUser,
+  type GameState,
+  type PhaseEffects,
+} from "@/lib/games/game";
+import { gameCtxOf, gameStateOf, storedGame, type StoredGame } from "@/lib/games/stored";
+import { gameView } from "@/lib/games/view";
+import {
+  isGameMode,
+  MIN_PLAYERS,
+  MODE_LABEL,
   MAX_OPEN_ROOMS_PER_HOST,
   PARTICIPANT_COLORS,
   ROOM_MAX_PARTICIPANTS,
   ROOM_TTL_MS,
+  ROUND_GRACE_MS,
   ROUND_MINUTES_DEFAULT,
   ROUND_SECONDS_DEFAULT,
   roundSecondsOf,
@@ -41,10 +61,11 @@ type JoinRequest = {
   at: Date;
   status: "pending" | "declined";
 };
-export type LeanRoom = Omit<RoomDoc, "participants" | "requests"> & {
+export type LeanRoom = Omit<RoomDoc, "participants" | "requests" | "game"> & {
   _id: Types.ObjectId;
   participants: Participant[];
   requests?: JoinRequest[];
+  game?: StoredGame | null;
   createdAt: Date;
   updatedAt: Date;
 };
@@ -54,6 +75,9 @@ const DEFAULT_ROOM_NOUN = {
   shared: "drawing room",
   "side-by-side": "studio",
   relay: "relay game",
+  battle: "draw battle",
+  impostor: "impostor game",
+  telephone: "telephone game",
 } as const;
 
 function roomOid(id: string): Types.ObjectId {
@@ -93,7 +117,13 @@ export async function renameInRooms(userId: string, name: string): Promise<void>
 
 /* -------------------------------------------------------------------- DTOs */
 
-export function toRoomDTO(r: LeanRoom, now = new Date()): RoomDTO {
+/**
+ * The room as `viewer` may see it. A party game's secrets differ per person, so the game
+ * part is made per viewer (`gameView`); without a viewer it is left out.
+ */
+export function toRoomDTO(r: LeanRoom, now = new Date(), viewer?: string): RoomDTO {
+  const ctx = gameCtxOf(r);
+  const state = ctx ? gameStateOf(r) : null;
   return {
     id: r._id.toString(),
     code: r.code,
@@ -129,6 +159,7 @@ export function toRoomDTO(r: LeanRoom, now = new Date()): RoomDTO {
     startedAt: r.startedAt ? r.startedAt.toISOString() : null,
     endedAt: r.endedAt ? r.endedAt.toISOString() : null,
     expiresAt: r.expiresAt.toISOString(),
+    game: ctx && state && viewer ? gameView(state, ctx, viewer) : null,
     serverNow: now.toISOString(),
     rev: r.rev ?? 0,
   };
@@ -169,6 +200,7 @@ export async function loadRoomFresh(
   for (let attempt = 0; attempt < 4; attempt++) {
     const room = await Room.findById(roomId).lean<LeanRoom>();
     if (!room) return null;
+    if (isGameMode(room.mode)) return freshGame(room, now);
     if (room.mode !== "relay" || room.status !== "live") return room;
     const s = scheduleOf(room);
     const a = advance(s, now.getTime());
@@ -198,13 +230,350 @@ async function finishRoom(room: LeanRoom, now: Date): Promise<LeanRoom | null> {
     },
     { returnDocument: "after" },
   ).lean<LeanRoom>();
-  if (ended && ended.mode === "relay") {
+  if (ended && (ended.mode === "relay" || ended.mode === "impostor")) {
     await setRoomCollaboratorRole(
       ended.participants.map((p) => p.canvasId).filter((c): c is Types.ObjectId => !!c),
       "viewer",
     );
   }
   return ended;
+}
+
+/* ----------------------------------------------------------------- games */
+
+/** A CAS lost inside a transaction: abort it (nothing it did is kept). */
+class LostRace extends Error {}
+
+const roomSettingsOf = (room: LeanRoom) => ({
+  canvasWidth: room.settings?.canvasWidth ?? DEFAULT_CANVAS.width,
+  canvasHeight: room.settings?.canvasHeight ?? DEFAULT_CANVAS.height,
+  backgroundColor: room.settings?.backgroundColor ?? "#ffffff",
+});
+
+/** Creates room canvases and their first state (inside the caller's transaction). */
+async function createCanvasesWithFirstState(
+  specs: RoomCanvasSpec[],
+  session: ClientSession,
+  roomId: Types.ObjectId,
+  now: Date,
+): Promise<Types.ObjectId[]> {
+  if (specs.length === 0) return [];
+  const ids = await createRoomCanvases(specs, session);
+  await CanvasUpdate.create(
+    specs.map((s, i) => ({
+      projectId: ids[i],
+      roomId,
+      by: s.ownerId,
+      update: Buffer.from(
+        initialCanvasUpdate({
+          width: s.canvasWidth,
+          height: s.canvasHeight,
+          backgroundColor: s.backgroundColor,
+          ownerId: s.ownerId.toString(),
+        }),
+      ),
+      compacted: true, // everyone reads it on load; never broadcast
+      createdAt: now,
+    })),
+    { session, ordered: true },
+  );
+  return ids;
+}
+
+/**
+ * Lets people see game canvases as a phase opens them (battle vote, telephone steps, the
+ * reveal). Adding a viewer twice is a no-op, so a lost race repeating it is harmless.
+ */
+async function openGameCanvases(room: LeanRoom, state: GameState, effects: PhaseEffects) {
+  const ctx = gameCtxOf(room)!;
+  const grants: [string, string][] = [];
+  const everyone = ctx.players.map((p) => p.userId);
+  if (effects.openBattleCanvases) {
+    for (const p of ctx.players) {
+      if (!p.canvasId) continue;
+      for (const u of everyone) if (u !== p.userId) grants.push([p.canvasId, u]);
+    }
+  }
+  if (effects.shareTelephoneStep !== undefined) {
+    const step = effects.shareTelephoneStep;
+    for (let b = 0; b < ctx.players.length; b++) {
+      const prev = entryAt(state, b, step - 1);
+      if (prev?.canvasId) grants.push([prev.canvasId, bookHandler(ctx, b, step)]);
+    }
+  }
+  if (effects.openTelephoneCanvases) {
+    for (const e of state.entries) {
+      if (!e.canvasId) continue;
+      for (const u of everyone) if (u !== e.by) grants.push([e.canvasId, u]);
+    }
+  }
+  await Promise.all(
+    grants.map(([projectId, userId]) =>
+      addRoomCollaborator(
+        new Types.ObjectId(projectId),
+        new Types.ObjectId(userId),
+        "viewer",
+        room.hostId,
+      ),
+    ),
+  );
+}
+
+/**
+ * Moves a live game to its next phase (when it's due, or now with `force`): one phase per
+ * call, compare-and-set on `rev`. Returns the room unchanged when nothing was due, the
+ * updated room, or null when someone else changed it first (read it again).
+ */
+async function advanceGameRoom(room: LeanRoom, now: Date, force = false): Promise<LeanRoom | null> {
+  const ctx = gameCtxOf(room);
+  const state = gameStateOf(room);
+  if (!ctx || !state || room.status !== "live" || state.phase === "results") return room;
+  const t = now.getTime();
+  if (!force && !phaseDue(state, ctx, t)) return room;
+  // Ended on the clock: the next phase starts when this one ended (missed phases catch up).
+  const at = !force && state.phaseEndsAt !== null && t >= state.phaseEndsAt ? state.phaseEndsAt : t;
+  const moved = nextPhase(state, ctx, at);
+  let next = moved.state;
+  const { effects } = moved;
+  const write = (session?: ClientSession) => {
+    const set: Record<string, unknown> = { game: storedGame(next) };
+    if (effects.end) {
+      Object.assign(set, {
+        status: "ended",
+        endedAt: now,
+        roundEndsAt: null,
+        pausedRemainingMs: null,
+      });
+    }
+    return Room.findOneAndUpdate(
+      { _id: room._id, rev: room.rev, status: "live" },
+      { $set: set, $inc: { rev: 1 } },
+      { returnDocument: "after", session },
+    ).lean<LeanRoom>();
+  };
+
+  let updated: LeanRoom | null;
+  if (effects.createTelephoneCanvases !== undefined) {
+    const step = effects.createTelephoneCanvases;
+    updated = await inTransaction(async (session) => {
+      const owners = ctx.players.map((_, b) => {
+        const by = bookHandler(ctx, b, step);
+        return room.participants.find((p) => p.userId.toString() === by)!;
+      });
+      const ids = await createCanvasesWithFirstState(
+        owners.map((o) => ({
+          ownerId: o.userId,
+          ownerName: o.name,
+          name: `${room.name} · ${o.name || "Someone"} · drawing ${Math.ceil(step / 2)}`,
+          roomId: room._id,
+          ...roomSettingsOf(room),
+          collaborators: [],
+          addedBy: room.hostId,
+        })),
+        session,
+        room._id,
+        now,
+      );
+      next = {
+        ...next,
+        entries: [
+          ...next.entries,
+          ...ids.map((id, b) => ({
+            book: b,
+            step,
+            by: bookHandler(ctx, b, step),
+            text: null,
+            canvasId: id.toString(),
+          })),
+        ],
+      };
+      const res = await write(session);
+      if (!res) throw new LostRace();
+      return res;
+    }).catch((err) => {
+      if (err instanceof LostRace) return null;
+      throw err;
+    });
+  } else {
+    // Open canvases before the phase shows them, so nobody loads one they can't read yet.
+    await openGameCanvases(room, next, effects);
+    updated = await write();
+  }
+  if (!updated) return null;
+  if (effects.end && room.mode === "impostor") {
+    await setRoomCollaboratorRole(
+      [...new Set(room.participants.map((p) => p.canvasId?.toString()).filter(Boolean))].map(
+        (id) => new Types.ObjectId(id!),
+      ),
+      "viewer",
+    );
+  }
+  return updated;
+}
+
+/** Reads through every phase that is due (players away for a while catch up at once). */
+async function freshGame(room: LeanRoom, now: Date): Promise<LeanRoom | null> {
+  let current: LeanRoom | null = room;
+  for (let i = 0; i < 80 && current; i++) {
+    const res: LeanRoom | null = await advanceGameRoom(current, now);
+    if (res === current) return current;
+    current = res ?? (await Room.findById(room._id).lean<LeanRoom>());
+  }
+  return current;
+}
+
+/** Host "End for everyone" in a game: straight to the results, every canvas shown. */
+async function endGame(room: LeanRoom, now: Date): Promise<LeanRoom> {
+  const state = gameStateOf(room);
+  if (!state || room.status === "ended") return (await finishRoom(room, now)) ?? room;
+  const effects: PhaseEffects =
+    room.mode === "battle"
+      ? { openBattleCanvases: true }
+      : room.mode === "telephone"
+        ? { openTelephoneCanvases: true }
+        : {};
+  await openGameCanvases(room, state, effects);
+  const ended = await Room.findOneAndUpdate(
+    { _id: room._id, rev: room.rev, status: trusted({ $ne: "ended" }) },
+    {
+      $set: {
+        status: "ended",
+        endedAt: now,
+        roundEndsAt: null,
+        pausedRemainingMs: null,
+        game: storedGame({
+          ...state,
+          phase: "results",
+          phaseEndsAt: null,
+          phaseStartedAt: now.getTime(),
+        }),
+      },
+      $inc: { rev: 1 },
+    },
+    { returnDocument: "after" },
+  ).lean<LeanRoom>();
+  if (!ended) throw ApiError.conflict("The room changed. Try again.");
+  if (room.mode === "impostor") {
+    const shared = room.participants[0]?.canvasId;
+    if (shared) await setRoomCollaboratorRole([shared], "viewer");
+  }
+  return ended;
+}
+
+/** A player's move in a game (vote, guess, submit, done, reveal-next). */
+async function gameAction(
+  room: LeanRoom,
+  userId: string,
+  isHost: boolean,
+  input: Extract<RoomActionInput, { action: "vote" | "guess" | "submit" | "done" | "reveal-next" }>,
+  now: Date,
+): Promise<LeanRoom> {
+  const ctx = gameCtxOf(room);
+  const state = gameStateOf(room);
+  if (!ctx || !state) throw ApiError.conflict("This room isn't playing a game");
+  if (room.status !== "live") throw ApiError.conflict("The game isn't running");
+  const t = now.getTime();
+  const tooLate = () => ApiError.conflict("Too late: that part of the game is over");
+  let next: GameState;
+
+  switch (input.action) {
+    case "vote": {
+      if (state.phase !== "vote") throw tooLate();
+      if (ctx.mode === "battle") {
+        const owner = ctx.players.find((p) => p.canvasId === input.target);
+        if (!owner) throw ApiError.badRequest("That drawing isn't in this game");
+        if (owner.userId === userId) throw ApiError.badRequest("You can't rate your own drawing");
+        if (!input.stars) throw ApiError.badRequest("Pick 1 to 5 stars");
+        next = {
+          ...state,
+          votes: [
+            ...state.votes.filter((v) => !(v.by === userId && v.target === input.target)),
+            { by: userId, target: input.target, stars: input.stars },
+          ],
+        };
+      } else if (ctx.mode === "impostor") {
+        if (!ctx.players.some((p) => p.userId === input.target))
+          throw ApiError.badRequest("That person isn't in this game");
+        if (input.target === userId) throw ApiError.badRequest("You can't vote for yourself");
+        next = {
+          ...state,
+          votes: [
+            ...state.votes.filter((v) => v.by !== userId),
+            { by: userId, target: input.target, stars: 0 },
+          ],
+        };
+      } else throw ApiError.badRequest("There's no vote in this game");
+      break;
+    }
+
+    case "guess": {
+      if (ctx.mode !== "impostor" || state.phase !== "guess") throw tooLate();
+      if (state.impostorId !== userId) throw ApiError.forbidden("Only the impostor guesses");
+      if (state.guess !== null) throw ApiError.conflict("You already guessed");
+      next = { ...state, guess: input.text.trim().slice(0, 60) };
+      break;
+    }
+
+    case "submit": {
+      if (ctx.mode !== "telephone") throw ApiError.badRequest("Nothing to write in this game");
+      // The current step, or (for a draft sent on the bell) the text step that just ended.
+      const grace = t < state.phaseStartedAt + ROUND_GRACE_MS;
+      const step =
+        (state.phase === "write" || state.phase === "guess") && stepKind(state.step) !== "draw"
+          ? state.step
+          : grace && state.step > 0 && stepKind(state.step - 1) !== "draw"
+            ? state.step - 1
+            : -1;
+      if (step < 0) throw tooLate();
+      const book = bookOf(ctx, userId, step);
+      const text = input.text.trim().slice(0, 140) || null;
+      next = {
+        ...state,
+        entries: [
+          ...state.entries.filter((e) => !(e.book === book && e.step === step)),
+          { book, step, by: userId, text, canvasId: null },
+        ],
+        done:
+          step === state.step && !state.done.includes(userId)
+            ? [...state.done, userId]
+            : state.done,
+      };
+      break;
+    }
+
+    case "done": {
+      const drawing =
+        (ctx.mode === "battle" && state.phase === "draw") ||
+        (ctx.mode === "telephone" && state.phase === "draw") ||
+        (ctx.mode === "impostor" && state.phase === "turns" && turnUser(state) === userId);
+      if (!drawing) throw tooLate();
+      if (state.done.includes(userId)) return room;
+      next = { ...state, done: [...state.done, userId] };
+      break;
+    }
+
+    case "reveal-next": {
+      if (!isHost) throw ApiError.forbidden("Only the host can do that");
+      if (ctx.mode !== "telephone" || state.phase !== "reveal") throw tooLate();
+      const r = revealNext(state, ctx);
+      if (r.finished) {
+        const res = await advanceGameRoom(room, now, true);
+        if (!res) throw ApiError.conflict("The room changed. Try again.");
+        return res;
+      }
+      next = r.state;
+      break;
+    }
+  }
+
+  const updated = await Room.findOneAndUpdate(
+    { _id: room._id, rev: room.rev, status: "live" },
+    { $set: { game: storedGame(next) }, $inc: { rev: 1 } },
+    { returnDocument: "after" },
+  ).lean<LeanRoom>();
+  if (!updated) throw ApiError.conflict("The room changed. Try again.");
+  // Everyone done? The phase moves on now.
+  return (await freshGame(updated, now)) ?? updated;
 }
 
 async function participantRoom(userId: string, roomId: string): Promise<LeanRoom> {
@@ -215,7 +584,7 @@ async function participantRoom(userId: string, roomId: string): Promise<LeanRoom
 }
 
 export async function getRoom(userId: string, roomId: string): Promise<RoomDTO> {
-  return toRoomDTO(await participantRoom(userId, roomId));
+  return toRoomDTO(await participantRoom(userId, roomId), undefined, userId);
 }
 
 /** The room for a participant (used by the stream and write checks). */
@@ -240,7 +609,7 @@ export async function findRoomByCode(
   if (!found) return null;
   const room = await loadRoomFresh(found._id);
   if (!room) return null;
-  if (isParticipant(room, userId)) return { room: toRoomDTO(room) };
+  if (isParticipant(room, userId)) return { room: toRoomDTO(room, undefined, userId) };
   const host = room.participants.find((p) => p.userId.equals(room.hostId));
   return {
     preview: {
@@ -268,7 +637,7 @@ export async function listMyRooms(userId: string): Promise<RoomDTO[]> {
     .sort({ updatedAt: -1 })
     .limit(10)
     .lean<LeanRoom[]>();
-  return rooms.map((r) => toRoomDTO(r));
+  return rooms.map((r) => toRoomDTO(r, undefined, userId));
 }
 
 /* --------------------------------------------------------------- changes */
@@ -301,7 +670,11 @@ export async function createRoom(user: CurrentUser, raw: unknown): Promise<RoomD
             roundMinutes: input.roundMinutes ?? ROUND_MINUTES_DEFAULT,
             roundSeconds:
               input.roundSeconds ??
-              (input.roundMinutes ? input.roundMinutes * 60 : ROUND_SECONDS_DEFAULT),
+              (input.roundMinutes
+                ? input.roundMinutes * 60
+                : isGameMode(input.mode)
+                  ? GAME_SECONDS_DEFAULT[input.mode]
+                  : ROUND_SECONDS_DEFAULT),
             rounds: input.rounds ?? 0,
             canvasWidth: input.canvasWidth ?? DEFAULT_CANVAS.width,
             canvasHeight: input.canvasHeight ?? DEFAULT_CANVAS.height,
@@ -319,7 +692,7 @@ export async function createRoom(user: CurrentUser, raw: unknown): Promise<RoomD
           expiresAt: new Date(now.getTime() + ROOM_TTL_MS),
         },
       ]);
-      return toRoomDTO(doc.toObject() as LeanRoom);
+      return toRoomDTO(doc.toObject() as LeanRoom, undefined, user.id);
     } catch (err) {
       // A code collision (unique index): try another code.
       if ((err as { code?: number }).code === 11000) continue;
@@ -333,8 +706,8 @@ function joinableReason(room: LeanRoom): string | null {
   if (room.status === "ended") return "This room has ended.";
   if (room.participants.length >= ROOM_MAX_PARTICIPANTS)
     return `This room is full (${ROOM_MAX_PARTICIPANTS} people).`;
-  if (room.status !== "lobby" && room.mode === "relay")
-    return "This relay game has already started. Ask the host to make a new room.";
+  if (room.status !== "lobby" && (room.mode === "relay" || isGameMode(room.mode)))
+    return `This ${MODE_LABEL[room.mode].toLowerCase()} has already started. Ask the host to make a new room.`;
   return null;
 }
 
@@ -359,7 +732,7 @@ export async function joinRoom(
       expiresAt: trusted({ $gt: new Date() }),
     }).lean<LeanRoom>();
     if (!room) throw ApiError.notFound("No room has that code. Check it and try again.");
-    if (isParticipant(room, user.id)) return { room: toRoomDTO(room) };
+    if (isParticipant(room, user.id)) return { room: toRoomDTO(room, undefined, user.id) };
     const why = joinableReason(room);
     if (why) throw ApiError.conflict(why);
 
@@ -417,7 +790,7 @@ export async function joinRoom(
     ).lean<LeanRoom>();
     if (!updated) continue; // someone else changed the room first: re-check and retry
     if (shared) await addRoomCollaborator(shared, me, "editor", room.hostId);
-    return { room: toRoomDTO(updated) };
+    return { room: toRoomDTO(updated, undefined, user.id) };
   }
   throw ApiError.conflict("The room is busy. Try again.");
 }
@@ -434,6 +807,7 @@ export async function roomAction(
     if (!isHost) throw ApiError.forbidden("Only the host can do that");
   };
   const now = new Date();
+  const dto = (r: LeanRoom) => toRoomDTO(r, now, user.id);
   const cas = async (update: Record<string, unknown>) => {
     const res = await Room.findOneAndUpdate(
       { _id: room._id, rev: room.rev },
@@ -445,8 +819,15 @@ export async function roomAction(
   };
 
   switch (input.action) {
+    case "vote":
+    case "guess":
+    case "submit":
+    case "done":
+    case "reveal-next":
+      return dto(await gameAction(room, user.id, isHost, input, now));
+
     case "tick":
-      return toRoomDTO(room);
+      return dto(room);
 
     case "settings": {
       hostOnly();
@@ -465,38 +846,36 @@ export async function roomAction(
       ] as const) {
         if (input[k] !== undefined) set[`settings.${k}`] = input[k];
       }
-      return toRoomDTO(await cas({ $set: set }));
+      return dto(await cas({ $set: set }));
     }
 
     case "leave": {
       if (room.status !== "lobby") {
         throw ApiError.conflict("The game has started: close the page to stop drawing");
       }
-      if (isHost) return toRoomDTO((await finishRoom(room, now)) ?? room); // host leaving closes it
-      return toRoomDTO(
-        await cas({ $pull: { participants: { userId: new Types.ObjectId(user.id) } } }),
-      );
+      if (isHost) return dto((await finishRoom(room, now)) ?? room); // host leaving closes it
+      return dto(await cas({ $pull: { participants: { userId: new Types.ObjectId(user.id) } } }));
     }
 
     case "remove": {
       hostOnly();
       if (room.status !== "lobby") throw ApiError.conflict("People can't be removed once started");
       if (input.userId === user.id) throw ApiError.badRequest("Use Leave to leave your own room");
-      return toRoomDTO(
+      return dto(
         await cas({ $pull: { participants: { userId: new Types.ObjectId(input.userId) } } }),
       );
     }
 
     case "admit": {
       hostOnly();
-      return toRoomDTO(await admit(room, input.userId, now));
+      return dto(await admit(room, input.userId, now));
     }
 
     case "decline": {
       hostOnly();
       const who = new Types.ObjectId(input.userId);
-      if (!room.requests?.some((q) => q.userId.equals(who))) return toRoomDTO(room);
-      return toRoomDTO(
+      if (!room.requests?.some((q) => q.userId.equals(who))) return dto(room);
+      return dto(
         await cas({
           $set: {
             requests: (room.requests ?? []).map((q) =>
@@ -509,17 +888,24 @@ export async function roomAction(
 
     case "start":
       hostOnly();
-      return toRoomDTO(await startRoom(room, now));
+      return dto(await startRoom(room, now));
 
     case "next": {
       hostOnly();
+      if (isGameMode(room.mode)) {
+        // Skip ahead: the current phase ends now.
+        if (room.status !== "live") throw ApiError.conflict("There's nothing to skip");
+        const res = await advanceGameRoom(room, now, true);
+        if (!res) throw ApiError.conflict("The room changed. Try again.");
+        return dto((await freshGame(res, now)) ?? res);
+      }
       if (room.mode !== "relay" || (room.status !== "live" && room.status !== "paused"))
         throw ApiError.conflict("There's no round to skip");
       const s = scheduleOf(room);
       if (room.round + 1 >= s.totalRounds) {
-        return toRoomDTO((await finishRoom(room, now)) ?? room);
+        return dto((await finishRoom(room, now)) ?? room);
       }
-      return toRoomDTO(
+      return dto(
         await cas({
           $set: {
             status: "live",
@@ -535,7 +921,7 @@ export async function roomAction(
       hostOnly();
       if (room.mode !== "relay" || room.status !== "live" || !room.roundEndsAt)
         throw ApiError.conflict("Only a running relay round can be paused");
-      return toRoomDTO(
+      return dto(
         await cas({
           $set: {
             status: "paused",
@@ -549,7 +935,7 @@ export async function roomAction(
     case "resume": {
       hostOnly();
       if (room.status !== "paused") throw ApiError.conflict("The game isn't paused");
-      return toRoomDTO(
+      return dto(
         await cas({
           $set: {
             status: "live",
@@ -562,8 +948,9 @@ export async function roomAction(
 
     case "end":
       hostOnly();
-      if (room.status === "ended") return toRoomDTO(room);
-      return toRoomDTO((await finishRoom(room, now)) ?? room);
+      if (room.status === "ended") return dto(room);
+      if (isGameMode(room.mode)) return dto(await endGame(room, now));
+      return dto((await finishRoom(room, now)) ?? room);
   }
 }
 
@@ -663,6 +1050,7 @@ async function admit(room: LeanRoom, userId: string, now: Date): Promise<LeanRoo
 
 async function startRoom(room: LeanRoom, now: Date): Promise<LeanRoom> {
   if (room.status !== "lobby") throw ApiError.conflict("This room has already started");
+  if (isGameMode(room.mode)) return startGameRoom(room, now);
   const people = room.participants;
   if (room.mode === "relay" && people.length < 2) {
     throw ApiError.conflict("A relay needs at least 2 people. Share the code first.");
@@ -732,6 +1120,76 @@ async function startRoom(room: LeanRoom, now: Date): Promise<LeanRoom> {
           totalRounds: relay ? resolveRounds(room.settings?.rounds ?? 0, people.length) : 0,
           roundEndsAt: relay ? new Date(now.getTime() + roundMs) : null,
           // The room (and its code) stays usable for a week of play from the start.
+          expiresAt: new Date(now.getTime() + ROOM_TTL_MS),
+        },
+        $inc: { rev: 1 },
+      },
+      { session, returnDocument: "after" },
+    ).lean<LeanRoom>();
+    if (!started) throw ApiError.conflict("The room changed while starting. Try again.");
+    return started;
+  });
+}
+
+/**
+ * Starts a party game. Battle: everyone gets a canvas nobody else can open until the vote.
+ * Impostor: one shared canvas everyone draws on in turn. Telephone: canvases are made at each
+ * drawing step. The game's secrets are picked here and stored on the room.
+ */
+async function startGameRoom(room: LeanRoom, now: Date): Promise<LeanRoom> {
+  const people = room.participants;
+  const need = MIN_PLAYERS[room.mode];
+  if (people.length < need) {
+    throw ApiError.conflict(
+      `${MODE_LABEL[room.mode]} needs at least ${need} people. Share the code first.`,
+    );
+  }
+  const settings = roomSettingsOf(room);
+  const host = people.find((p) => p.userId.equals(room.hostId)) ?? people[0];
+  const specs: RoomCanvasSpec[] =
+    room.mode === "battle"
+      ? people.map((p) => ({
+          ownerId: p.userId,
+          ownerName: p.name,
+          name: `${room.name} · ${p.name || "Someone"}`,
+          roomId: room._id,
+          ...settings,
+          collaborators: [],
+          addedBy: room.hostId,
+        }))
+      : room.mode === "impostor"
+        ? [
+            {
+              ownerId: host.userId,
+              ownerName: host.name,
+              name: room.name,
+              roomId: room._id,
+              ...settings,
+              collaborators: people
+                .filter((p) => !p.userId.equals(host.userId))
+                .map((p) => ({ userId: p.userId, role: "editor" as const })),
+              addedBy: room.hostId,
+            },
+          ]
+        : [];
+  return inTransaction(async (session) => {
+    const ids = await createCanvasesWithFirstState(specs, session, room._id, now);
+    const participants = people.map((p, i) => ({
+      ...p,
+      canvasId: room.mode === "battle" ? ids[i] : room.mode === "impostor" ? ids[0] : null,
+    }));
+    const ctx = gameCtxOf({ ...room, participants })!;
+    const started = await Room.findOneAndUpdate(
+      { _id: room._id, rev: room.rev, status: "lobby" },
+      {
+        $set: {
+          status: "live",
+          participants,
+          startedAt: now,
+          round: 0,
+          totalRounds: 0,
+          roundEndsAt: null,
+          game: storedGame(startGame(ctx, now.getTime())),
           expiresAt: new Date(now.getTime() + ROOM_TTL_MS),
         },
         $inc: { rev: 1 },

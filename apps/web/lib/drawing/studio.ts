@@ -384,7 +384,7 @@ export class Studio {
         },
         onStroke: (r) => {
           if (r.committed) {
-            this.strokeCounts.committed++;
+            this.noteCommit();
             if (r.recovered) {
               this.strokeCounts.recovered[r.recovered] =
                 (this.strokeCounts.recovered[r.recovered] ?? 0) + 1;
@@ -1307,7 +1307,7 @@ export class Studio {
     const op = this.engine.lassoFillOp(lasso.pts, this.state.color, this.opts.userId);
     if (!op) return;
     this.tx((tx) => tx.addOp(layerId, op));
-    this.strokeCounts.committed++;
+    this.noteCommit();
     this.rememberColor();
     this.refreshDoc();
   }
@@ -1523,7 +1523,7 @@ export class Studio {
         for (const p of pieces) tx.putBlobRef(p.hash, p.ref);
         for (const p of pieces) tx.addOp(layerId, p.op);
       });
-      this.strokeCounts.committed++;
+      this.noteCommit();
       this.rememberColor();
       this.refreshDoc();
       return true;
@@ -1558,6 +1558,20 @@ export class Studio {
     recovered: {} as Record<string, number>,
   };
   private debugTileBudget: number | undefined;
+
+  private readonly commitListeners = new Set<() => void>();
+
+  /** A stroke, shape or fill of yours reached the document (counted once each). */
+  private noteCommit() {
+    this.strokeCounts.committed++;
+    for (const cb of this.commitListeners) cb();
+  }
+
+  /** Calls `cb` after each stroke, shape or fill of yours is added (Impostor: one per turn). */
+  onCommit(cb: () => void): () => void {
+    this.commitListeners.add(cb);
+    return () => this.commitListeners.delete(cb);
+  }
 
   /**
    * `?e2e=1`: exposes `window.__dtStudio` for Playwright (stroke counts, document op count,

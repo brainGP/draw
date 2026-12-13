@@ -28,6 +28,18 @@ export const RECOMMENDED_SIZE: Record<RoomMode, { id: RoomCanvasSizeId; why: str
     id: "quick",
     why: "Smaller canvases suit short turns and open quickly on every device.",
   },
+  battle: {
+    id: "square",
+    why: "Squares look fair side by side when everyone votes.",
+  },
+  impostor: {
+    id: "quick",
+    why: "One stroke at a time: a small canvas keeps the drawing together.",
+  },
+  telephone: {
+    id: "quick",
+    why: "Quick drawings, many of them: small canvases open fast on every device.",
+  },
 };
 
 export function roomCanvasSize(id: RoomCanvasSizeId) {

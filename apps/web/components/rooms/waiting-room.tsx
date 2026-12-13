@@ -10,8 +10,12 @@ import { ApiError } from "@/lib/api/errors";
 import { formatRoomCode } from "@/lib/rooms/codes";
 import type { RoomConnection, RoomSnapshot } from "@/lib/rooms/connection";
 import {
+  GAME_MODES,
+  isGameMode,
+  MIN_PLAYERS,
+  MODE_LABEL,
   ROOM_MAX_PARTICIPANTS,
-  ROOM_MODES,
+  ROUND_SECONDS_DEFAULT,
   ROUND_SECONDS_MAX,
   ROUND_SECONDS_MIN,
   ROUND_SECONDS_STEPS,
@@ -19,6 +23,13 @@ import {
   type RoomMode,
 } from "@/lib/rooms/constants";
 import { cn } from "@/lib/utils";
+import { DRAW_MODES } from "@/lib/games/labels";
+import {
+  battleVoteMs,
+  GAME_SECONDS_DEFAULT,
+  IMPOSTOR_ROUNDS_DEFAULT,
+  IMPOSTOR_ROUNDS_MAX,
+} from "@/lib/games/game";
 import { RECOMMENDED_SIZE, ROOM_CANVAS_SIZES } from "@/lib/rooms/canvas-sizes";
 import { ModeArt, MODE_COPY } from "./mode-art";
 import type { Me } from "./room-view";
@@ -86,7 +97,7 @@ export function WaitingRoom({
     () => false,
   );
   const n = room.participants.length;
-  const needs = room.mode === "relay" && n < 2;
+  const needs = n < MIN_PLAYERS[room.mode];
   const s = room.settings;
   const rounds = s.rounds === 0 ? n : s.rounds;
 
@@ -248,31 +259,57 @@ export function WaitingRoom({
               </p>
             </div>
           </div>
-          <div className="mt-4 grid grid-cols-3 gap-2" role="radiogroup" aria-label="Mode">
-            {ROOM_MODES.map((m: RoomMode) => (
-              <button
-                key={m}
-                type="button"
-                role="radio"
-                aria-checked={room.mode === m}
-                disabled={!isHost || busy !== null}
-                onClick={() => room.mode !== m && void act({ action: "settings", mode: m })}
-                className={cn(
-                  "flex flex-col items-center gap-1.5 rounded-[20px] border-2 bg-daylight p-1.5 pb-2 text-center text-[13px] font-bold transition-[opacity,border-color,background-color]",
-                  room.mode === m ? "border-midnight" : "border-transparent",
-                  isHost && room.mode !== m && "hover:bg-elev",
-                  !isHost && room.mode !== m && "opacity-45",
-                )}
-              >
-                <span
-                  className={cn("flex w-full justify-center rounded-[14px] py-1", MODE_COPY[m].bg)}
-                >
-                  <ModeArt mode={m} className="max-w-[110px]" />
-                </span>
-                {MODE_COPY[m].title}
-              </button>
-            ))}
-          </div>
+          {(
+            [
+              ["Draw together", DRAW_MODES],
+              ["Party games", GAME_MODES],
+            ] as const
+          ).map(([group, modes]) => (
+            <div key={group} className="mt-4">
+              <p className="px-1 pb-2 text-[13px] font-bold text-dim">{group}</p>
+              <div className="grid grid-cols-3 gap-2" role="radiogroup" aria-label={group}>
+                {modes.map((m: RoomMode) => (
+                  <button
+                    key={m}
+                    type="button"
+                    role="radio"
+                    aria-checked={room.mode === m}
+                    disabled={!isHost || busy !== null}
+                    data-testid={`mode-${m}`}
+                    onClick={() =>
+                      room.mode !== m &&
+                      void act({
+                        action: "settings",
+                        mode: m,
+                        // Each game has its own sensible clock; drawing modes keep theirs.
+                        ...(isGameMode(m)
+                          ? { roundSeconds: GAME_SECONDS_DEFAULT[m], rounds: 0 }
+                          : m === "relay" && isGameMode(room.mode)
+                            ? { roundSeconds: ROUND_SECONDS_DEFAULT, rounds: 0 }
+                            : {}),
+                      })
+                    }
+                    className={cn(
+                      "flex flex-col items-center gap-1.5 rounded-[20px] border-2 bg-daylight p-1.5 pb-2 text-center text-[13px] font-bold transition-[opacity,border-color,background-color]",
+                      room.mode === m ? "border-midnight" : "border-transparent",
+                      isHost && room.mode !== m && "hover:bg-elev",
+                      !isHost && room.mode !== m && "opacity-45",
+                    )}
+                  >
+                    <span
+                      className={cn(
+                        "flex w-full justify-center rounded-[14px] py-1",
+                        MODE_COPY[m].bg,
+                      )}
+                    >
+                      <ModeArt mode={m} className="max-w-[110px]" />
+                    </span>
+                    {MODE_COPY[m].title}
+                  </button>
+                ))}
+              </div>
+            </div>
+          ))}
           <p className="mt-3 text-[14px]">{MODE_COPY[room.mode].blurb}</p>
 
           <div className="mt-4 rounded-[20px] bg-daylight p-3" data-testid="room-canvas-size">
@@ -350,9 +387,114 @@ export function WaitingRoom({
             </div>
           )}
 
+          {room.mode === "battle" && (
+            <div className="mt-4 grid gap-2 sm:grid-cols-2">
+              <Setting
+                label="Drawing time"
+                value={formatTurn(s.roundSeconds)}
+                editable={isHost}
+                disabled={busy !== null}
+                onDec={() =>
+                  void act({ action: "settings", roundSeconds: turnStep(s.roundSeconds, -1) })
+                }
+                onInc={() =>
+                  void act({ action: "settings", roundSeconds: turnStep(s.roundSeconds, 1) })
+                }
+                canDec={s.roundSeconds > ROUND_SECONDS_MIN}
+                canInc={s.roundSeconds < ROUND_SECONDS_MAX}
+              />
+              <p className="self-center text-[13px] text-dim">
+                Everyone gets the same theme. Then about{" "}
+                {formatTurn(battleVoteMs(Math.max(2, n)) / 1000)} to rate each other&apos;s drawings
+                with stars.
+              </p>
+            </div>
+          )}
+
+          {room.mode === "impostor" && (
+            <div className="mt-4 grid gap-2 sm:grid-cols-2">
+              <Setting
+                label="Time per stroke"
+                value={formatTurn(s.roundSeconds)}
+                editable={isHost}
+                disabled={busy !== null}
+                onDec={() =>
+                  void act({ action: "settings", roundSeconds: turnStep(s.roundSeconds, -1) })
+                }
+                onInc={() =>
+                  void act({ action: "settings", roundSeconds: turnStep(s.roundSeconds, 1) })
+                }
+                canDec={s.roundSeconds > ROUND_SECONDS_MIN}
+                canInc={s.roundSeconds < 120}
+              />
+              <Setting
+                label="Strokes each"
+                value={String(s.rounds === 0 ? IMPOSTOR_ROUNDS_DEFAULT : s.rounds)}
+                editable={isHost}
+                disabled={busy !== null}
+                onDec={() =>
+                  void act({
+                    action: "settings",
+                    rounds: Math.max(1, (s.rounds || IMPOSTOR_ROUNDS_DEFAULT) - 1),
+                  })
+                }
+                onInc={() =>
+                  void act({
+                    action: "settings",
+                    rounds: Math.min(
+                      IMPOSTOR_ROUNDS_MAX,
+                      (s.rounds || IMPOSTOR_ROUNDS_DEFAULT) + 1,
+                    ),
+                  })
+                }
+                canDec={(s.rounds || IMPOSTOR_ROUNDS_DEFAULT) > 1}
+                canInc={(s.rounds || IMPOSTOR_ROUNDS_DEFAULT) < IMPOSTOR_ROUNDS_MAX}
+              />
+              <p className="text-[13px] text-dim sm:col-span-2">
+                Everyone but one secret impostor sees the word. Take turns adding one stroke each,
+                then vote on who was faking it.
+              </p>
+            </div>
+          )}
+
+          {room.mode === "telephone" && (
+            <div className="mt-4 grid gap-2 sm:grid-cols-2">
+              <Setting
+                label="Drawing time"
+                value={formatTurn(s.roundSeconds)}
+                editable={isHost}
+                disabled={busy !== null}
+                onDec={() =>
+                  void act({ action: "settings", roundSeconds: turnStep(s.roundSeconds, -1) })
+                }
+                onInc={() =>
+                  void act({ action: "settings", roundSeconds: turnStep(s.roundSeconds, 1) })
+                }
+                canDec={s.roundSeconds > ROUND_SECONDS_MIN}
+                canInc={s.roundSeconds < ROUND_SECONDS_MAX}
+              />
+              <Setting
+                label="Steps"
+                value={s.rounds === 0 ? `Everyone (${Math.max(n, 2)})` : String(s.rounds)}
+                editable={isHost}
+                disabled={busy !== null}
+                onDec={() => void act({ action: "settings", rounds: Math.max(0, s.rounds - 1) })}
+                onInc={() => void act({ action: "settings", rounds: s.rounds + 1 })}
+                canDec={s.rounds > 0}
+                canInc={s.rounds < 12}
+              />
+              <p className="text-[13px] text-dim sm:col-span-2">
+                Write a sentence, draw a friend&apos;s sentence, guess another&apos;s drawing, and
+                so on. At the end the host shows every chain, step by step.
+              </p>
+            </div>
+          )}
+
           <div className="mt-6 flex flex-wrap items-center justify-end gap-3">
             {needs && (
-              <p className="text-[14px] font-semibold text-dim">A relay needs at least 2 people.</p>
+              <p className="text-[14px] font-semibold text-dim">
+                {MODE_LABEL[room.mode]} needs at least {MIN_PLAYERS[room.mode]} people.
+              </p>
             )}
             {isHost ? (
               <Button
@@ -362,7 +504,7 @@ export function WaitingRoom({
                 data-testid="start-room"
               >
                 {busy === "start" && <Spinner size={18} />}
-                Start drawing
+                {isGameMode(room.mode) ? "Start the game" : "Start drawing"}
               </Button>
             ) : (
               <p className="flex items-center gap-2 rounded-full bg-daylight px-5 py-3 text-[14px] font-semibold">

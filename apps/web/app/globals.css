@@ -478,3 +478,51 @@ canvas[data-brush-cursor="ring"] {
 .faq[open] > p {
   animation: settle-in 320ms cubic-bezier(0.2, 0.9, 0.3, 1) backwards;
 }
+
+/* Party games (components/games): reveals, podium, stars. Reduced motion shortens them all
+   (the rule at the top of this file). */
+@keyframes game-zoom {
+  0% {
+    opacity: 0;
+    transform: scale(0.6) rotate(-4deg);
+  }
+  60% {
+    opacity: 1;
+    transform: scale(1.06) rotate(1deg);
+  }
+  100% {
+    transform: scale(1) rotate(0deg);
+  }
+}
+.game-zoom {
+  animation: game-zoom 620ms cubic-bezier(0.2, 0.9, 0.3, 1.2) backwards;
+  animation-delay: var(--d, 0ms);
+}
+@keyframes game-flip {
+  from {
+    opacity: 0;
+    transform: perspective(800px) rotateY(-90deg);
+  }
+}
+.game-flip {
+  animation: game-flip 560ms cubic-bezier(0.2, 0.9, 0.3, 1) backwards;
+  animation-delay: var(--d, 0ms);
+}
+@keyframes podium-rise {
+  from {
+    transform: scaleY(0);
+  }
+}
+.podium-rise {
+  transform-origin: bottom;
+  animation: podium-rise 700ms cubic-bezier(0.2, 0.9, 0.3, 1) backwards;
+  animation-delay: var(--d, 0ms);
+}
+@keyframes star-pop {
+  40% {
+    transform: scale(1.35) rotate(-8deg);
+  }
+}
+.star-pop {
+  animation: star-pop 360ms ease-out;
+}

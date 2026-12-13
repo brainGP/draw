@@ -1,7 +1,31 @@
 /** Draw-together rooms: limits shared by the server, the client and tests. */
 
-export const ROOM_MODES = ["shared", "side-by-side", "relay"] as const;
+export const ROOM_MODES = [
+  "shared",
+  "side-by-side",
+  "relay",
+  "battle",
+  "impostor",
+  "telephone",
+] as const;
 export type RoomMode = (typeof ROOM_MODES)[number];
+
+/** Party games (lib/games): phases on a clock, secrets per person, no joining once started. */
+export const GAME_MODES = ["battle", "impostor", "telephone"] as const;
+export type GameMode = (typeof GAME_MODES)[number];
+export function isGameMode(mode: string): mode is GameMode {
+  return (GAME_MODES as readonly string[]).includes(mode);
+}
+
+/** Fewest people a mode can start with. */
+export const MIN_PLAYERS: Record<RoomMode, number> = {
+  shared: 1,
+  "side-by-side": 1,
+  relay: 2,
+  battle: 2,
+  impostor: 3,
+  telephone: 3,
+};
 
 /** "lobby" is a room still waiting to start (stored in the database: don't rename). */
 export const ROOM_STATUSES = ["lobby", "live", "paused", "ended"] as const;
@@ -72,4 +96,7 @@ export const MODE_LABEL: Record<RoomMode, string> = {
   shared: "Together",
   "side-by-side": "Side by side",
   relay: "Relay game",
+  battle: "Draw Battle",
+  impostor: "Impostor",
+  telephone: "Telephone",
 };

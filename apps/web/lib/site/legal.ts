@@ -5,7 +5,7 @@ export const LEGAL_UPDATED = "December 13, 2026";
 export const LEGAL_LINKS = [
   { href: "/privacy", label: "Privacy" },
   { href: "/terms", label: "Terms" },
-  { href: "/data-deletion", label: "Delete your data" },
+  // { href: "/data-deletion", label: "Delete your data" },
 ] as const;
 
 /**

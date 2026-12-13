@@ -38,6 +38,8 @@ import { cn } from "@/lib/utils";
 import { LostArt } from "@/components/lost-art";
 import { MODE_COPY } from "./mode-art";
 import { WaitingRoom } from "./waiting-room";
+import { GameRoom } from "@/components/games/game-room";
+import { isGameMode } from "@/lib/rooms/constants";
 import { iconButtonClasses } from "@/components/ui/icon-button";
 import { menuClasses } from "@/components/ui/menu";
 import { MessageCard, MessageScreen } from "@/components/ui/message-card";
@@ -65,7 +67,7 @@ export function useRoom(conn: RoomConnection): RoomSnapshot {
 }
 
 /** Ticks every `ms` while mounted (countdowns). */
-function useNow(conn: RoomConnection, ms = 250) {
+export function useNow(conn: RoomConnection, ms = 250) {
   const [now, setNow] = useState(() => conn.now());
   useEffect(() => {
     const t = setInterval(() => setNow(conn.now()), ms);
@@ -127,6 +129,7 @@ export function RoomView({ initial, me }: { initial: RoomDTO; me: Me }) {
     );
   }
   if (room.status === "lobby") return <WaitingRoom conn={conn} snap={snap} me={me} />;
+  if (isGameMode(room.mode)) return <GameRoom conn={conn} snap={snap} me={me} person={person} />;
   if (room.status === "ended" && room.mode !== "shared") {
     return <RoomGallery conn={conn} room={room} me={me} person={person} />;
   }
@@ -437,7 +440,7 @@ function WhenVisible({ children }: { children: React.ReactNode }) {
 
 /* ------------------------------------------------------------- canvases */
 
-function useProject(canvasId: string) {
+export function useProject(canvasId: string) {
   return useQuery({
     queryKey: ["room-canvas", canvasId],
     queryFn: () => roomsApi.project(canvasId),
@@ -445,7 +448,7 @@ function useProject(canvasId: string) {
   });
 }
 
-function RoomCanvas({
+export function RoomCanvas({
   canvasId,
   conn,
   me,
@@ -656,12 +659,12 @@ function SwapOverlay({
 
 /* -------------------------------------------------------------- room bar */
 
-function fmtClock(ms: number) {
+export function fmtClock(ms: number) {
   const s = Math.max(0, Math.ceil(ms / 1000));
   return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
 }
 
-function RoomBar({ conn, snap, me }: { conn: RoomConnection; snap: RoomSnapshot; me: Me }) {
+export function RoomBar({ conn, snap, me }: { conn: RoomConnection; snap: RoomSnapshot; me: Me }) {
   const { room, online, status } = snap;
   const toast = useToast();
   const isHost = room.hostId === me.id;
@@ -795,6 +798,16 @@ function RoomBar({ conn, snap, me }: { conn: RoomConnection; snap: RoomSnapshot;
                     <Play size={16} aria-hidden /> Resume
                   </DropdownMenu.Item>
                 )}
+                {isGameMode(room.mode) &&
+                  room.status === "live" &&
+                  room.game?.phase !== "reveal" && (
+                    <DropdownMenu.Item
+                      className={menuClasses.item}
+                      onSelect={() => void act("next")}
+                    >
+                      <SkipForward size={16} aria-hidden /> Skip ahead now
+                    </DropdownMenu.Item>
+                  )}
                 {room.mode === "relay" && (
                   <DropdownMenu.Item className={menuClasses.item} onSelect={() => void act("next")}>
                     <SkipForward size={16} aria-hidden />
@@ -898,16 +911,19 @@ function RelayClock({ conn, room }: { conn: RoomConnection; room: RoomDTO }) {
       ? Date.parse(room.roundEndsAt) - now
       : 0;
   // At 0:00 ask the server to move the clock on (it advances once, whoever asks first).
-  const asked = useRef(-1);
+  // Depends on "time's up", not on the time left (which changes 4× a second and would
+  // cancel the request), and asks again every few seconds until the round moves.
+  const due = !paused && left <= 0;
   useEffect(() => {
-    if (paused || left > 0 || asked.current === room.round) return;
-    asked.current = room.round;
-    const t = setTimeout(
-      () => void conn.act({ action: "tick" }).catch(() => {}),
-      Math.random() * 600,
-    );
+    if (!due) return;
+    let t: ReturnType<typeof setTimeout>;
+    const ask = () => {
+      void conn.act({ action: "tick" }).catch(() => {});
+      t = setTimeout(ask, 3_000);
+    };
+    t = setTimeout(ask, Math.random() * 600);
     return () => clearTimeout(t);
-  }, [paused, left, room.round, conn]);
+  }, [due, room.round, conn]);
   // Hurry up near the end: the last 30 s, or the last quarter of a short turn.
   const warn = !paused && left <= Math.min(30_000, room.settings.roundSeconds * 250);
   return (
@@ -1150,7 +1166,7 @@ function WatchedCanvas({
 const FOLLOW_HOLD_MS = 4_000;
 
 /** A small, view-only live canvas (pan and pinch to look around). */
-function MiniCanvas({
+export function MiniCanvas({
   canvasId,
   conn,
   me,

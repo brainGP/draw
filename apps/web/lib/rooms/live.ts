@@ -3,6 +3,9 @@ import { Types } from "mongoose";
 import { z } from "zod";
 import { ApiError } from "@/lib/api/errors";
 import { RoomLive } from "@/models/RoomLive";
+import { mayDrawInGame } from "@/lib/games/game";
+import { gameCtxOf, gameStateOf } from "@/lib/games/stored";
+import { isGameMode } from "./constants";
 import { mayDrawOnRelayCanvas } from "./schedule";
 import { getRoomForParticipant, scheduleOf } from "./service";
 
@@ -35,6 +38,17 @@ export type LiveSliceInput = z.infer<typeof LiveSliceInput>;
 export async function postLiveSlice(userId: string, roomId: string, slice: LiveSliceInput) {
   const room = await getRoomForParticipant(userId, roomId);
   if (room.status === "lobby") throw ApiError.conflict("The room hasn't started");
+  if (isGameMode(room.mode)) {
+    const ctx = gameCtxOf(room);
+    const state = gameStateOf(room);
+    const ok =
+      !!ctx &&
+      !!state &&
+      room.status === "live" &&
+      mayDrawInGame(state, ctx, userId, slice.projectId, Date.now());
+    if (!ok) throw new ApiError(403, "NOT_YOUR_TURN", "You can't draw on this canvas now");
+    return saveSlice(room._id, userId, slice);
+  }
   const canvas = room.participants.find((p) => p.canvasId?.toString() === slice.projectId);
   if (!canvas) throw ApiError.notFound("Canvas not found");
   const allowed =
@@ -46,8 +60,12 @@ export async function postLiveSlice(userId: string, roomId: string, slice: LiveS
           ? canvas.userId.toString() === userId
           : mayDrawOnRelayCanvas(scheduleOf(room), userId, slice.projectId, Date.now());
   if (!allowed) throw new ApiError(403, "NOT_YOUR_TURN", "You can't draw on this canvas now");
+  await saveSlice(room._id, userId, slice);
+}
+
+async function saveSlice(roomId: Types.ObjectId, userId: string, slice: LiveSliceInput) {
   await RoomLive.create({
-    roomId: room._id,
+    roomId,
     projectId: new Types.ObjectId(slice.projectId),
     userId: new Types.ObjectId(userId),
     strokeId: slice.strokeId,

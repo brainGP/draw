@@ -38,6 +38,59 @@ const JoinRequestSchema = new Schema(
 );
 
 /**
+ * A party game's state (lib/games). Secrets (`word`, `impostorId`, everyone's entries and
+ * votes) live here and leave the server only through `gameView`, per person.
+ */
+const GameSchema = new Schema(
+  {
+    phase: { type: String, required: true },
+    phaseStartedAt: { type: Date, required: true },
+    /** Null: the phase waits for the host (telephone reveal). */
+    phaseEndsAt: { type: Date, default: null },
+    /** Impostor: the turn number; telephone: the step number. */
+    step: { type: Number, default: 0 },
+    totalSteps: { type: Number, default: 0 },
+    word: { type: String, default: null },
+    category: { type: String, default: null },
+    impostorId: { type: String, default: null },
+    /** Impostor: the drawing order (user ids). */
+    order: { type: [String], default: [] },
+    /** Who finished the current phase or step. */
+    done: { type: [String], default: [] },
+    votes: {
+      type: [
+        new Schema(
+          { by: String, target: String, stars: { type: Number, default: 0 } },
+          { _id: false },
+        ),
+      ],
+      default: [],
+    },
+    /** Telephone: one per book and step (text, or a canvas for drawing steps). */
+    entries: {
+      type: [
+        new Schema(
+          {
+            book: Number,
+            step: Number,
+            by: String,
+            text: { type: String, default: null },
+            canvasId: { type: String, default: null },
+          },
+          { _id: false },
+        ),
+      ],
+      default: [],
+    },
+    guess: { type: String, default: null },
+    /** Telephone reveal: how far the host has shown (book, then step within it). */
+    revealBook: { type: Number, default: 0 },
+    revealStep: { type: Number, default: 0 },
+  },
+  { _id: false },
+);
+
+/**
  * A draw-together room (docs/REALTIME_COLLABORATION_DESIGN.md, "As built"). The canvases
  * are ordinary projects with `roomId` set; this document holds who is in the room, the mode
  * and, for the relay game, the round clock. `rev` is bumped on every change so concurrent
@@ -85,6 +138,8 @@ const RoomSchema = new Schema(
     /** The code stops working after this; the room document is then removed (TTL). */
     expiresAt: { type: Date, required: true },
     rev: { type: Number, default: 0 },
+    /** Party games only (battle, impostor, telephone). */
+    game: { type: GameSchema, default: null },
   },
   { timestamps: true, collection: "rooms", versionKey: false, autoIndex: false, autoCreate: false },
 );

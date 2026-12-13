@@ -1,6 +1,8 @@
 import { Types } from "mongoose";
 import { withRoute } from "@/lib/api/route";
-import { getRoomForParticipant, toRoomDTO } from "@/lib/rooms/service";
+import { canSeeCanvas } from "@/lib/games/game";
+import { gameCtxOf, gameStateOf } from "@/lib/games/stored";
+import { getRoomForParticipant, toRoomDTO, type LeanRoom } from "@/lib/rooms/service";
 import { roomHub, type HubEvent } from "@/lib/sync/hub";
 import { RoomPresence } from "@/models/RoomPresence";
 
@@ -45,6 +47,14 @@ export const GET = withRoute<Params>({}, async ({ req, params, user }) => {
       const send = (event: string, data: unknown) =>
         write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
 
+      // Party games hide some canvases from some people (battle drawings until the vote,
+      // telephone drawings from all but the next player): their changes aren't sent to them.
+      let latest: LeanRoom = room;
+      const hidden = (projectId: string) => {
+        const ctx = gameCtxOf(latest);
+        const state = ctx ? gameStateOf(latest) : null;
+        return !!ctx && !!state && !canSeeCanvas(state, ctx, me, projectId);
+      };
       const onEvent = (e: HubEvent) => {
         switch (e.type) {
           case "room":
@@ -54,13 +64,16 @@ export const GET = withRoute<Params>({}, async ({ req, params, user }) => {
               stop();
               return;
             }
-            send("room", toRoomDTO(e.room));
+            latest = e.room;
+            send("room", toRoomDTO(e.room, undefined, me));
             return;
           case "update":
+            if (hidden(e.projectId)) return;
             send("update", { projectId: e.projectId, by: e.by, data: e.data });
             return;
           case "live": {
             if (e.userId === me) return; // you see your own stroke already
+            if (hidden(e.projectId)) return;
             send("live", {
               projectId: e.projectId,
               userId: e.userId,
@@ -119,8 +132,9 @@ export const GET = withRoute<Params>({}, async ({ req, params, user }) => {
         stop();
         return;
       }
+      latest = fresh;
       send("hello", {
-        room: toRoomDTO(fresh),
+        room: toRoomDTO(fresh, undefined, me),
         online: online.map((o) => o._id),
         live: live && roomHub.available,
       });

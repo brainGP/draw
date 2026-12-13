@@ -131,11 +131,23 @@ Every page uses the same building blocks from `apps/web/components/ui/` instead 
 - **Empty state:** an illustration (original) and a "Create your first canvas" button.
 - Loading uses skeleton cards. Errors show an inline retry.
 
+### Room cards
+
+- A room card sizes its footer by its own width (container query): up to 4 faces then "+N" when there is room, 3 faces then "+N" on a narrow card, and "N artists" only on a wide one. The Open / Rejoin button never shrinks, so it stays inside the card with any number of people.
+
 ### Username and sign-in (2026-12-13)
 
 - **Pick your username** opens right after the first sign-in (and once for older accounts), over whatever page they landed on, invite rooms included. It's the shared dialog (bottom sheet on phones) without a close button: the one step that must be finished. The field starts with a free suggestion from their name, checks the rules as they type and "is it free?" after a short pause (spinner, then a green check or the reason in red), and shows the name on a cursor tag the way friends will see it. "Let's draw" saves, then a toast says hi.
 - **Profile** shows the username with an Edit button (same dialog, closable, "Save username" / Cancel), the providers the account uses, and "Connect another way to sign in" for configured providers not linked yet. The sidebar account block shows `@username` under the name.
 - **Login and invite cards** list one button per configured provider: the first is the Midnight button, the others secondary, each with the provider's mark on a paper circle.
+
+### Party games (2026-12-13; `components/games/`)
+
+- **Where.** The "Draw together" card has a second row, **Party games** (with a "New" pill): Draw Battle, Impostor, Telephone, each with its own sticker. The waiting room groups the modes the same way and shows each game's settings (drawing time, strokes each, steps) and its minimum players.
+- **While drawing** (battle, impostor turns, telephone drawing steps) the normal workspace is used. Under the room bar a banner shows what to draw, the clock (sunshine, tangerine and pulsing in the last 10 s) and **I'm done** (becomes "Done · 2/3"). In Impostor a strip of avatars shows the drawing order with the current artist raised, and "Your turn: one stroke!" pops in; after your stroke the canvas locks until the next turn.
+- **Between drawing** (theme, secret role, vote, guess, reveal, results) a single card sits under the room bar, and each phase eases in. The theme zooms in; the role card flips (dark for the impostor); stars pop when tapped and the next unrated drawing follows; the podium blocks rise (height by place, so ties stand level) and the drawings zoom in on top; telephone chains appear as chat-like sentence bubbles and drawing cards. Drawing cards are at most about half the screen tall, so the answer box stays in view.
+- Phones get the same screens in one column; animations are shortened by reduced motion.
+- **Mode stickers** (`components/rooms/mode-art.tsx`) each show what happens, not just a theme: Together, two friends' pencils (A, B) on one canvas; Side by side, a canvas each with an eye between them (watching live); Relay, a canvas each with the timer and arrows passing them on; Draw Battle, the same theme (a cat) drawn two ways with a trophy and stars; Impostor, a house drawn stroke by stroke with one stroke that doesn't belong under a magnifier; Telephone, a sentence, a drawing of it and a guess, linked by arrows.
 
 ## 6.5 Editor details
 

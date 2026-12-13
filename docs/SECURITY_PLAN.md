@@ -208,3 +208,12 @@ Designed so adding a paid plan doesn't weaken anything above:
   - The response clears the session cookie; the browser then clears its local canvas copies.
 - **Public pages:** `/privacy`, `/terms`, `/data-deletion` (indexed, in the sitemap, linked from the landing page, login, invite cards and Profile). `/data-deletion` is the "data deletion instructions URL" for Facebook and Apple.
 - `CONTACT_EMAIL` (optional, public) adds a contact address to those pages.
+
+## 7.17 Party games: secrets per person (2026-12-13)
+
+- **One view per person.** Rooms used to send the same `RoomDTO` to everyone. Games hold secrets (the impostor word and who it is, everyone's telephone entries, votes), so `toRoomDTO(room, now, viewer)` adds `game` only through `gameView`, per viewer, on every path: GET, actions, join, "your rooms" and each stream connection (the stream knows its user). With no viewer, `game` is null.
+- **What each person gets.** The impostor never receives the word until the results, and nobody receives `impostorId` before the guess phase. Telephone players receive only the entry before their step (a sentence to draw, or a drawing to describe), and books only during the reveal, up to where the host has shown. Votes stay private (only your own) until the results.
+- **Hidden canvases.** Battle drawings and telephone drawings are created without collaborators, so the existing project access check refuses everyone else (404). Viewers are added only when a phase opens them. The room stream also drops `update` and `live` events for canvases the person may not see (`canSeeCanvas`), because the hub fans out by room.
+- **Turns are enforced on the server.** `mayDrawInGame` decides who may write a canvas update or send a live slice in each phase (403 `NOT_YOUR_TURN`). "One stroke per turn" in Impostor is enforced by the client; the server enforces whose turn it is.
+- **Secrets are picked on the server** with `crypto.getRandomValues` (word, impostor, order).
+- Tests: `test/games.test.ts` (rules and views), `test/games-api.test.ts` (real routes: hidden canvases, turns, private votes, no word for the impostor).

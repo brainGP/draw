@@ -215,6 +215,19 @@ The design above assumed a separate Hocuspocus server (ADR-010). The user chose 
 - The clock advances lazily: any read after `roundEndsAt` (including the clients' "tick" at 0:00) moves it on once, using compare-and-set on `rev`. After the last round, the room ends.
 - At a swap, the client locks the canvas (the stroke in progress is finished and sent within the 5 s grace), shows "Time's up! Next: …" for 2.4 s, then opens the next canvas.
 
+### Party games (2026-12-13; `lib/games/`)
+
+Three more room modes. They reuse rooms as they are (codes, lobby, presence, SSE, sync); what's new is a `game` object on the room and a few actions.
+
+- **Draw Battle** (`battle`, 2+ people): theme (5 s) → draw (room's `roundSeconds`, default 3 min; everyone on their own canvas) → vote (1–5 stars for each other drawing, never your own; ~20 s per drawing, 45 s–2 min) → results (podium by average stars; equal averages share a place).
+- **Impostor** (`impostor`, 3+): role (7 s; everyone sees the word except one random impostor, who sees its category) → turns (one stroke each on one shared canvas, in a shuffled order where the impostor never goes first; `rounds` 1–3, default 2; `roundSeconds` per turn, default 30 s) → vote (60 s, one accusation each, not yourself) → guess (30 s; only if the most-accused is the impostor) → results. A tie or no votes lets the impostor win; a caught impostor still wins by naming the word (case, spaces, punctuation and a plural "s" ignored).
+- **Telephone** (`telephone`, 3+): N steps for N players (or `rounds`, at most N). Book b starts with player b; at step s player (b + s) mod N handles it. Step 0 writes a sentence (60 s), odd steps draw it (`roundSeconds`, default 2 min) on a canvas made for that step, even steps describe the drawing (45 s). Unanswered steps keep an empty entry. Then the host reveals each book step by step for everyone, and the end shows every chain.
+- **Phases.** `nextPhase` (pure) moves one phase at a time; `loadRoomFresh` runs every due phase (clock ran out, or everyone the phase waits for is done) with compare-and-set on `rev`, like the relay clock. Telephone canvases are created in the same transaction as the step change. Clients call `tick` at 0:00 and again every 3 s until the phase moves. The host can skip ahead or end; ending jumps to the results.
+- **Who may draw.** `mayDrawInGame` checks `appendUpdate` and live slices: your own battle canvas while drawing; the shared impostor canvas on your turn; your telephone canvas in its step. Each keeps the 5 s grace after the phase ends. Nobody draws during a reveal, vote or results.
+- **Secrets.** The room's `game` never leaves the server as stored: `gameView(state, ctx, viewer)` makes each person's view (see SECURITY_PLAN §7.17). Battle drawings get viewers only when voting starts; a telephone drawing only for the next player and then everyone at the reveal; the stream also drops canvas updates and live strokes a person may not see (`canSeeCanvas`).
+- **Joining** after the start is closed, as for the relay.
+- Game canvases are ordinary room canvases and count toward their owner's 100 canvases (Telephone makes ~N/2 per player).
+
 ### Limits
 
 - Live previews are approximate (a round line, not the brush); the exact stroke replaces them on release.

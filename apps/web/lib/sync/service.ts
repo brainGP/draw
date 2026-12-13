@@ -5,6 +5,9 @@ import { ApiError } from "@/lib/api/errors";
 import { loadProjectAccess } from "@/lib/projects/service";
 import { loadRoomFresh, scheduleOf } from "@/lib/rooms/service";
 import { mayDrawOnRelayCanvas } from "@/lib/rooms/schedule";
+import { isGameMode } from "@/lib/rooms/constants";
+import { mayDrawInGame } from "@/lib/games/game";
+import { gameCtxOf, gameStateOf } from "@/lib/games/stored";
 import { CanvasDoc } from "@/models/CanvasDoc";
 import { CanvasUpdate } from "@/models/CanvasUpdate";
 import { Project } from "@/models/Project";
@@ -199,6 +202,18 @@ export async function appendUpdate(
   if (room?.mode === "relay" && room.status !== "ended") {
     if (!mayDrawOnRelayCanvas(scheduleOf(room), userId, project._id.toString(), Date.now())) {
       throw new ApiError(403, "NOT_YOUR_TURN", "It's not your turn on this canvas");
+    }
+  }
+  if (room && isGameMode(room.mode) && room.status !== "ended") {
+    const ctx = gameCtxOf(room);
+    const state = gameStateOf(room);
+    if (
+      !ctx ||
+      !state ||
+      room.status !== "live" ||
+      !mayDrawInGame(state, ctx, userId, project._id.toString(), Date.now())
+    ) {
+      throw new ApiError(403, "NOT_YOUR_TURN", "You can't draw on this canvas right now");
     }
   }
 

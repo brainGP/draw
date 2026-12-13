@@ -1,0 +1,232 @@
+import type { Browser, Page } from "@playwright/test";
+import { expect, test, type Seeded } from "./fixtures";
+
+/**
+ * The party games end to end with three real people (three browser contexts, each signed in
+ * as a different user) against the production build and an in-memory replica set.
+ */
+test.describe.configure({ mode: "serial" });
+test.skip(({ browserName }) => browserName !== "chromium", "multi-person flows run in Chromium");
+
+type Person = { page: Page; user: Seeded; name: string; close: () => Promise<void> };
+
+async function person(
+  browser: Browser,
+  user: Seeded,
+  signIn: (page: Page, user: Seeded) => Promise<void>,
+): Promise<Person> {
+  const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+  const page = await context.newPage();
+  await signIn(page, user);
+  return { page, user, name: user.name.toLowerCase(), close: () => context.close() };
+}
+
+async function threePeople(
+  browser: Browser,
+  makeUser: (name: string) => Promise<Seeded>,
+  signIn: (page: Page, user: Seeded) => Promise<void>,
+) {
+  return Promise.all(
+    ["Ada", "Bo", "Cy"].map(async (n) => person(browser, await makeUser(n), signIn)),
+  );
+}
+
+/** The host makes a game room and the others join with its code; the host starts. */
+async function startGame(people: Person[], mode: "battle" | "impostor" | "telephone") {
+  const [host, ...rest] = people;
+  await host.page.goto("/canvas");
+  await host.page.getByTestId(`start-${mode}`).click();
+  await host.page.getByRole("button", { name: "Create room" }).click();
+  await host.page.waitForURL(/\/room\/[A-Z0-9]{8}$/);
+  const code = host.page.url().split("/room/")[1];
+  for (const p of rest) {
+    await p.page.goto(`/room/${code}`);
+    await p.page.getByRole("button", { name: /^Join/ }).click();
+    await expect(p.page.getByTestId("waiting-room")).toBeVisible();
+  }
+  await expect(host.page.getByTestId("participants").getByRole("listitem")).toHaveCount(3);
+  await host.page.getByTestId("start-room").click();
+  for (const p of people) {
+    await expect(p.page.getByTestId("waiting-room")).toBeHidden({ timeout: 20_000 });
+  }
+  return code;
+}
+
+/** The host's "Skip ahead now" (room controls menu). */
+async function skip(host: Page) {
+  await host.getByRole("button", { name: "Room controls" }).click();
+  await host.getByRole("menuitem", { name: "Skip ahead now" }).click();
+}
+
+async function ready(page: Page) {
+  await expect(page.getByTestId("workspace")).toHaveAttribute("data-status", "ready", {
+    timeout: 20_000,
+  });
+}
+
+async function scribble(page: Page, dy = 0) {
+  const box = (await page.getByTestId("artboard").boundingBox())!;
+  const x0 = box.x + box.width * 0.35;
+  const y0 = box.y + box.height * (0.5 + dy);
+  await page.mouse.move(x0, y0);
+  await page.mouse.down();
+  for (let i = 1; i <= 16; i++) await page.mouse.move(x0 + i * 8, y0 + Math.sin(i / 3) * 20);
+  await page.mouse.up();
+}
+
+test("Draw Battle: same theme, hidden drawings, star votes, podium", async ({
+  browser,
+  makeUser,
+  signIn,
+}) => {
+  const people = await threePeople(browser, makeUser, signIn);
+  try {
+    await startGame(people, "battle");
+    // Everyone sees the same theme, then draws on their own canvas.
+    const themes = await Promise.all(
+      people.map(async (p) => {
+        await expect(p.page.getByTestId("battle-theme")).toBeVisible();
+        return p.page.getByTestId("battle-theme").locator("h1").textContent();
+      }),
+    );
+    expect(new Set(themes).size).toBe(1);
+    for (const p of people) {
+      await ready(p.page);
+      await expect(p.page.getByTestId("game-prompt")).toHaveText(themes[0]!);
+      await scribble(p.page);
+    }
+    // Done from everyone ends drawing early.
+    for (const p of people) await p.page.getByTestId("game-done").click();
+    for (const p of people) await expect(p.page.getByTestId("battle-vote")).toBeVisible();
+
+    // Each rates the two other drawings (never their own).
+    for (const p of people) {
+      const others = people.filter((o) => o !== p);
+      for (const o of others) {
+        await expect(p.page.getByRole("button", { name: `${p.name}'s drawing` })).toHaveCount(0);
+        await p.page.getByRole("button", { name: new RegExp(`^${o.name}'s drawing`) }).click();
+        await p.page.getByRole("radio", { name: "4 stars" }).click();
+        // Rated (or, after the very last vote, the results are already up).
+        await expect(
+          p.page
+            .getByRole("button", { name: `${o.name}'s drawing, rated` })
+            .or(p.page.getByTestId("battle-results")),
+        ).toBeVisible();
+      }
+    }
+    for (const p of people) {
+      await expect(p.page.getByTestId("battle-results")).toBeVisible({ timeout: 15_000 });
+    }
+    // All got 4 stars: three drawings share first place.
+    await expect(people[0].page.getByTestId("podium-1")).toHaveCount(3);
+  } finally {
+    for (const p of people) await p.close();
+  }
+});
+
+test("Impostor: one secret impostor, one stroke a turn, vote, last guess", async ({
+  browser,
+  makeUser,
+  signIn,
+}) => {
+  const people = await threePeople(browser, makeUser, signIn);
+  try {
+    await startGame(people, "impostor");
+    const roles = await Promise.all(
+      people.map(async (p) => {
+        const card = p.page.getByTestId("impostor-role");
+        await expect(card).toBeVisible();
+        return card.getAttribute("data-role");
+      }),
+    );
+    expect(roles.filter((r) => r === "impostor")).toHaveLength(1);
+    const impostor = people[roles.indexOf("impostor")];
+    const artist = people.find((p) => p !== impostor)!;
+    const word = await artist.page.getByTestId("impostor-word").textContent();
+    await expect(impostor.page.getByText(word!, { exact: true })).toHaveCount(0);
+
+    await skip(people[0].page);
+    for (const p of people) await ready(p.page);
+    // 2 rounds × 3 people: whoever's turn it is draws one stroke, which passes the turn.
+    for (let turn = 0; turn < 6; turn++) {
+      let drawer: Person | undefined;
+      await expect(async () => {
+        for (const p of people) {
+          if (await p.page.getByTestId("your-turn").isVisible()) drawer = p;
+        }
+        expect(drawer).toBeTruthy();
+      }).toPass({ timeout: 15_000 });
+      await scribble(drawer!.page, (turn % 3) * 0.08 - 0.08);
+      await expect(drawer!.page.getByTestId("your-turn")).toBeHidden({ timeout: 15_000 });
+      drawer = undefined;
+    }
+
+    for (const p of people) await expect(p.page.getByTestId("impostor-vote")).toBeVisible();
+    for (const p of people) {
+      const target = p === impostor ? artist : impostor;
+      await p.page.getByTestId(`accuse-${target.name}`).click();
+      // Voted (or, after the very last vote, the game has already moved on).
+      await expect(
+        p.page
+          .locator(`[data-testid="accuse-${target.name}"][aria-pressed="true"]`)
+          .or(p.page.getByTestId("impostor-guess")),
+      ).toBeVisible();
+    }
+    // Caught: the impostor gets one guess, and misses.
+    await expect(impostor.page.getByTestId("impostor-guess")).toBeVisible();
+    await impostor.page.getByLabel("Your guess").fill("definitely not it");
+    await impostor.page.getByRole("button", { name: "Guess" }).click();
+    for (const p of people) {
+      await expect(p.page.getByTestId("impostor-results")).toHaveAttribute(
+        "data-winner",
+        "artists",
+      );
+    }
+    await expect(impostor.page.getByText("You lose this time")).toBeVisible();
+    await expect(artist.page.getByText("You win!")).toBeVisible();
+  } finally {
+    for (const p of people) await p.close();
+  }
+});
+
+test("Telephone: write, draw, guess, then the host reveals every chain", async ({
+  browser,
+  makeUser,
+  signIn,
+}) => {
+  const people = await threePeople(browser, makeUser, signIn);
+  try {
+    await startGame(people, "telephone");
+    for (const p of people) {
+      await expect(p.page.getByTestId("telephone-text")).toHaveAttribute("data-kind", "write");
+      await p.page.getByTestId("telephone-input").fill(`${p.name} juggles pineapples`);
+      await p.page.getByTestId("telephone-send").click();
+    }
+    // Each draws someone else's sentence.
+    for (const p of people) {
+      await ready(p.page);
+      const prompt = await p.page.getByTestId("game-prompt").textContent();
+      expect(prompt).toContain("juggles pineapples");
+      expect(prompt).not.toContain(p.name);
+      await scribble(p.page);
+    }
+    for (const p of people) await p.page.getByTestId("game-done").click();
+    // Each describes the drawing before theirs.
+    for (const p of people) {
+      await expect(p.page.getByTestId("telephone-text")).toHaveAttribute("data-kind", "guess");
+      await expect(
+        p.page.getByTestId("guess-drawing").getByTestId("peek-artboard"),
+      ).toHaveAttribute("data-status", "ready", { timeout: 20_000 });
+      await p.page.getByTestId("telephone-input").fill("someone juggling fruit");
+      await p.page.getByTestId("telephone-send").click();
+    }
+    const host = people[0].page;
+    await expect(host.getByTestId("telephone-reveal")).toBeVisible();
+    await expect(people[1].page.getByText("The host is showing the chains")).toBeVisible();
+    for (let i = 0; i < 9; i++) await host.getByTestId("reveal-next").click();
+    for (const p of people) await expect(p.page.getByTestId("telephone-results")).toBeVisible();
+    await expect(host.getByRole("tab")).toHaveCount(3);
+  } finally {
+    for (const p of people) await p.close();
+  }
+});

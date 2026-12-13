@@ -16,6 +16,9 @@ import {
   normalizeRoomCode,
 } from "@/lib/rooms/codes";
 import {
+  GAME_MODES,
+  isGameMode,
+  MIN_PLAYERS,
   ROOM_MODES,
   ROUND_SECONDS_DEFAULT,
   ROUND_SECONDS_STEPS,
@@ -25,6 +28,7 @@ import {
 import { roomsApi, useMyRooms } from "@/lib/rooms/client";
 import type { RoomDTO } from "@/lib/rooms/schemas";
 import { cn } from "@/lib/utils";
+import { DRAW_MODES, phaseLabel } from "@/lib/games/labels";
 import {
   RECOMMENDED_SIZE,
   ROOM_CANVAS_SIZES,
@@ -77,42 +81,59 @@ export function DrawTogether({ me = null }: { me?: string | null }) {
         <JoinByCode />
       </div>
 
-      <div className="mt-5 grid gap-3 sm:grid-cols-3">
-        {ROOM_MODES.map((m) => (
-          <button
-            key={m}
-            type="button"
-            onClick={() => setOpen(m)}
-            className="group flex items-center gap-4 rounded-card bg-daylight p-2.5 text-left transition-[transform,background-color] hover:bg-elev active:scale-[0.98] sm:flex-col sm:items-stretch sm:p-3"
-            data-testid={`start-${m}`}
-          >
-            <span
-              className={cn(
-                "flex w-28 shrink-0 items-center justify-center rounded-[22px] px-2 py-1.5 sm:w-full sm:py-4",
-                MODE_COPY[m].bg,
-              )}
-            >
-              <ModeArt
-                mode={m}
-                className="transition-transform duration-300 group-hover:scale-[1.04] group-hover:-rotate-2 sm:max-w-[176px]"
-              />
-            </span>
-            <span className="min-w-0 sm:px-2 sm:pb-2">
-              <span className="flex items-center gap-1.5 text-[17px] font-bold">
-                {MODE_COPY[m].title}
-                <ArrowRight
-                  size={16}
-                  aria-hidden
-                  className="text-dim transition-transform group-hover:translate-x-0.5 group-hover:text-fg"
-                />
+      {(
+        [
+          [null, DRAW_MODES],
+          ["Party games", GAME_MODES],
+        ] as const
+      ).map(([group, modes]) => (
+        <div key={group ?? "draw"}>
+          {group && (
+            <p className="mt-6 flex items-center gap-2 text-[15px] font-bold">
+              {group}
+              <span className="rounded-full bg-bubblegum px-2 py-0.5 text-[11px] font-bold text-midnight">
+                New
               </span>
-              <span className="mt-0.5 block text-[13px] leading-snug text-dim">
-                {MODE_COPY[m].blurb}
-              </span>
-            </span>
-          </button>
-        ))}
-      </div>
+            </p>
+          )}
+          <div className={cn("grid gap-3 sm:grid-cols-3", group ? "mt-3" : "mt-5")}>
+            {modes.map((m) => (
+              <button
+                key={m}
+                type="button"
+                onClick={() => setOpen(m)}
+                className="group flex items-center gap-4 rounded-card bg-daylight p-2.5 text-left transition-[transform,background-color] hover:bg-elev active:scale-[0.98] sm:flex-col sm:items-stretch sm:p-3"
+                data-testid={`start-${m}`}
+              >
+                <span
+                  className={cn(
+                    "flex w-28 shrink-0 items-center justify-center rounded-[22px] px-2 py-1.5 sm:w-full sm:py-4",
+                    MODE_COPY[m].bg,
+                  )}
+                >
+                  <ModeArt
+                    mode={m}
+                    className="transition-transform duration-300 group-hover:scale-[1.04] group-hover:-rotate-2 sm:max-w-[176px]"
+                  />
+                </span>
+                <span className="min-w-0 sm:px-2 sm:pb-2">
+                  <span className="flex items-center gap-1.5 text-[17px] font-bold">
+                    {MODE_COPY[m].title}
+                    <ArrowRight
+                      size={16}
+                      aria-hidden
+                      className="text-dim transition-transform group-hover:translate-x-0.5 group-hover:text-fg"
+                    />
+                  </span>
+                  <span className="mt-0.5 block text-[13px] leading-snug text-dim">
+                    {MODE_COPY[m].blurb}
+                  </span>
+                </span>
+              </button>
+            ))}
+          </div>
+        </div>
+      ))}
 
       <MyRooms me={me} />
       <CreateRoomDialog mode={open} onOpenChange={(o) => !o && setOpen(null)} />
@@ -194,6 +215,7 @@ function roomStatus(r: RoomDTO): { label: string; live: boolean; dot: string } {
       live: true,
       dot: "bg-success",
     };
+  if (r.game) return { label: `Playing · ${phaseLabel(r)}`, live: true, dot: "bg-success" };
   return { label: "Live now", live: true, dot: "bg-success" };
 }
 
@@ -228,8 +250,10 @@ function RoomCard({ room: r, me }: { room: RoomDTO; me: string | null }) {
   const actions = useRoomActions(r, me);
   const st = roomStatus(r);
   const host = r.participants.find((p) => p.userId === r.hostId);
+  // Up to 4 faces on a roomy card, 3 on a narrow one (the card measures itself, so the
+  // Open / Rejoin button always fits), then "+N".
+  const count = r.participants.length;
   const shown = r.participants.slice(0, 4);
-  const extra = r.participants.length - shown.length;
   const [copied, setCopied] = useState(false);
   const copy = async () => {
     try {
@@ -249,7 +273,7 @@ function RoomCard({ room: r, me }: { room: RoomDTO; me: string | null }) {
             tone: "daylight",
             radius: "card",
             padding: "sm",
-            className: "lift group flex h-full flex-col",
+            className: "lift group @container flex h-full flex-col",
           })}
           data-testid="room-card"
         >
@@ -302,14 +326,17 @@ function RoomCard({ room: r, me }: { room: RoomDTO; me: string | null }) {
               {host ? ` · hosted by ${host.name.split(/\s+/)[0]}` : ""}
             </p>
 
-            <div className="mt-auto flex items-center justify-between gap-3 pt-4">
-              <span className="flex items-center gap-2">
-                <span className="flex -space-x-2" aria-label={`${r.participants.length} people`}>
-                  {shown.map((p) => (
+            <div className="mt-auto flex items-center justify-between gap-2 pt-4">
+              <span className="flex min-w-0 items-center gap-2">
+                <span className="flex shrink-0 -space-x-2" aria-label={`${count} people`}>
+                  {shown.map((p, i) => (
                     <span
                       key={p.userId}
                       title={p.name}
-                      className="flex size-8 items-center justify-center overflow-hidden rounded-full border-[3px] border-daylight text-[11px] font-bold text-white"
+                      className={cn(
+                        "size-8 items-center justify-center overflow-hidden rounded-full border-[3px] border-daylight text-[11px] font-bold text-white",
+                        i === 3 ? "hidden @[20rem]:flex" : "flex",
+                      )}
                       style={{ background: p.color }}
                     >
                       {p.image ? (
@@ -325,22 +352,30 @@ function RoomCard({ room: r, me }: { room: RoomDTO; me: string | null }) {
                       )}
                     </span>
                   ))}
-                  {extra > 0 && (
-                    <span className="flex size-8 items-center justify-center rounded-full border-[3px] border-daylight bg-elev text-[11px] font-bold">
-                      +{extra}
+                  {count > 3 && (
+                    <span className="flex size-8 items-center justify-center rounded-full border-[3px] border-daylight bg-elev text-[11px] font-bold @[20rem]:hidden">
+                      +{count - 3}
+                    </span>
+                  )}
+                  {count > 4 && (
+                    <span className="hidden size-8 items-center justify-center rounded-full border-[3px] border-daylight bg-elev text-[11px] font-bold @[20rem]:flex">
+                      +{count - 4}
                     </span>
                   )}
                 </span>
-                <span className="text-[12px] font-semibold text-dim" aria-hidden>
-                  {r.participants.length} {r.participants.length === 1 ? "artist" : "artists"}
+                <span
+                  className="hidden truncate text-[12px] font-semibold whitespace-nowrap text-dim @[24rem]:inline"
+                  aria-hidden
+                >
+                  {count} {count === 1 ? "artist" : "artists"}
                 </span>
               </span>
-              <span className="flex items-center gap-1">
+              <span className="flex shrink-0 items-center gap-1">
                 <RoomMenuButton room={r} entries={actions.entries} />
                 <Link
                   href={href}
                   className={cn(
-                    "inline-flex h-10 items-center gap-1.5 rounded-full px-4 text-[13px] font-bold transition-transform active:scale-95",
+                    "inline-flex h-10 shrink-0 items-center gap-1.5 rounded-full px-4 text-[13px] font-bold whitespace-nowrap transition-transform active:scale-95",
                     st.live ? "bg-midnight text-paper" : "bg-sunshine text-midnight",
                   )}
                 >
@@ -445,7 +480,11 @@ function CreateRoomForm({ initial }: { initial: RoomMode }) {
             </button>
           ))}
         </div>
-        <p className="mt-2 text-[13px] text-dim">{MODE_COPY[mode].blurb}</p>
+        <p className="mt-2 text-[13px] text-dim">
+          {MODE_COPY[mode].blurb}
+          {isGameMode(mode) &&
+            ` At least ${MIN_PLAYERS[mode]} players; set the timer in the waiting room.`}
+        </p>
       </fieldset>
 
       <div>

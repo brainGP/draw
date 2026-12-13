@@ -80,10 +80,96 @@ export const RoomActionInput = z.discriminatedUnion("action", [
   /** Host: let someone who asked after the start in, or turn them away. */
   z.object({ action: z.literal("admit"), userId: objectIdString }).strict(),
   z.object({ action: z.literal("decline"), userId: objectIdString }).strict(),
+  /** Party games (lib/games). */
+  z
+    .object({
+      action: z.literal("vote"),
+      /** Draw Battle: a canvas id; Impostor: a user id. */
+      target: z.string().regex(/^[a-f0-9]{24}$/i),
+      stars: z.number().int().min(1).max(5).optional(),
+    })
+    .strict(),
+  z.object({ action: z.literal("guess"), text: z.string().trim().min(1).max(60) }).strict(),
+  z.object({ action: z.literal("submit"), text: z.string().max(140) }).strict(),
+  z.object({ action: z.literal("done") }).strict(),
+  z.object({ action: z.literal("reveal-next") }).strict(),
   /** Nothing changes; the round clock is brought up to date (clients call it at 0:00). */
   z.object({ action: z.literal("tick") }).strict(),
 ]);
 export type RoomActionInput = z.infer<typeof RoomActionInput>;
+
+const BookEntryDTO = z.object({
+  step: z.number(),
+  by: z.string(),
+  text: z.string().nullable(),
+  canvasId: z.string().nullable(),
+});
+
+/** One person's view of a party game (lib/games/view.ts makes it). */
+export const GameDTO = z.object({
+  phase: z.string(),
+  phaseEndsAt: z.string().nullable(),
+  step: z.number(),
+  totalSteps: z.number(),
+  /** Who finished the current phase (not what they did). */
+  done: z.array(z.string()),
+  /** Battle: everyone; Impostor: everyone but the impostor (until the end). */
+  word: z.string().nullable(),
+  category: z.string().nullable(),
+  /** Impostor: your role. */
+  role: z.enum(["artist", "impostor"]).nullable(),
+  /** Impostor: whose turn it is, and the order. */
+  turnUserId: z.string().nullable(),
+  order: z.array(z.string()),
+  /** Your own votes (battle: target canvas + stars; impostor: target user). */
+  myVotes: z.array(z.object({ target: z.string(), stars: z.number() })),
+  /** Telephone: what you do this step. */
+  task: z
+    .object({
+      kind: z.enum(["write", "draw", "guess"]),
+      book: z.number(),
+      /** The sentence to draw (draw), or null. */
+      prompt: z.string().nullable(),
+      /** The drawing to describe (guess), or null. */
+      promptCanvasId: z.string().nullable(),
+      /** Your canvas this step (draw). */
+      canvasId: z.string().nullable(),
+      /** What you sent so far (write, guess). */
+      text: z.string().nullable(),
+    })
+    .nullable(),
+  /** Telephone: the books shown so far (reveal), all of them at the end. */
+  books: z.array(
+    z.object({ book: z.number(), starter: z.string(), entries: z.array(BookEntryDTO) }),
+  ),
+  revealBook: z.number(),
+  revealStep: z.number(),
+  /** At the end only. */
+  results: z
+    .object({
+      /** Battle: ranked; ties share a place. */
+      ranking: z.array(
+        z.object({
+          userId: z.string(),
+          canvasId: z.string(),
+          average: z.number(),
+          votes: z.number(),
+          place: z.number(),
+        }),
+      ),
+      /** Impostor. */
+      impostorId: z.string().nullable(),
+      word: z.string().nullable(),
+      accused: z.string().nullable(),
+      caught: z.boolean(),
+      guess: z.string().nullable(),
+      guessedRight: z.boolean(),
+      winner: z.enum(["artists", "impostor"]).nullable(),
+      accusations: z.array(z.object({ by: z.string(), target: z.string() })),
+    })
+    .nullable(),
+});
+export type GameDTO = z.infer<typeof GameDTO>;
 
 export const RoomParticipantDTO = z.object({
   userId: z.string(),
@@ -121,6 +207,8 @@ export const RoomDTO = z.object({
   startedAt: z.string().nullable(),
   endedAt: z.string().nullable(),
   expiresAt: z.string(),
+  /** Party games: what this person may see of the game (secrets differ per person). */
+  game: GameDTO.nullable().default(null),
   /** Server clock when this was sent: clients count down against it, not their own clock. */
   serverNow: z.string(),
   rev: z.number(),
