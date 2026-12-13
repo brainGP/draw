@@ -241,12 +241,15 @@ export function DrawingCard({
   className,
   testId,
   budgeted = false,
+  still = false,
 }: {
   canvasId: string;
   conn: RoomConnection;
   me: Me;
   person: Person;
   room: RoomDTO;
+  /** A fixed picture (results): no panning or zooming; the page scrolls over it. */
+  still?: boolean;
   title?: React.ReactNode;
   className?: string;
   testId?: string;
@@ -275,6 +278,7 @@ export function DrawingCard({
           person={person}
           budgeted={budgeted}
           maxDpr={budgeted ? 1 : undefined}
+          still={still}
         />
       </div>
     </figure>
@@ -305,7 +309,15 @@ export function Thumb({
       )}
       style={{ aspectRatio: `${room.settings.canvasWidth} / ${room.settings.canvasHeight}` }}
     >
-      <MiniCanvas canvasId={canvasId} conn={conn} me={me} person={person} budgeted maxDpr={1} />
+      <MiniCanvas
+        canvasId={canvasId}
+        conn={conn}
+        me={me}
+        person={person}
+        budgeted
+        maxDpr={1}
+        still
+      />
     </span>
   );
 }

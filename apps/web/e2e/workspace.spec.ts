@@ -530,6 +530,19 @@ test.describe("workspace (phone)", () => {
     await expect(sheet.getByTestId("layer-row")).toHaveCount(2);
     await sheet.getByRole("button", { name: "Close" }).last().click();
     await expect(sheet).toBeHidden();
+    // Sheets close with a drag down from the top, like the ones on the canvases page.
+    await dock.getByRole("button", { name: "Layers" }).click();
+    await expect(sheet).toBeVisible();
+    await sheet
+      .locator("[data-sheet]")
+      .evaluate((el) => Promise.all(el.getAnimations().map((a) => a.finished)));
+    const top = (await sheet.locator("[data-sheet]").boundingBox())!;
+    await page.mouse.move(top.x + 40, top.y + 14);
+    await page.mouse.down();
+    await page.mouse.move(top.x + 40, top.y + 260, { steps: 10 });
+    await page.mouse.up();
+    await expect(sheet).toBeHidden();
+    await expect(sheet.getByTestId("layer-row")).toHaveCount(0);
     const b = await canvasBox(page);
     await drawLine(
       page,

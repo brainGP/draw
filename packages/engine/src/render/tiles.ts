@@ -134,6 +134,15 @@ export class TileResidency {
     this.free.push(e.slot);
   }
 
+  /** Moves `from`'s slot to `to` (which must not be resident): a rebuilt tile takes its place. */
+  rename(from: string, to: string) {
+    const e = this.entries.get(from);
+    if (!e || this.entries.has(to)) return false;
+    this.entries.delete(from);
+    this.entries.set(to, e);
+    return true;
+  }
+
   keys() {
     return this.entries.keys();
   }

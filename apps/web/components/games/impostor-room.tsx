@@ -560,6 +560,7 @@ function ImpostorResults({ conn, snap, me, person }: GameProps) {
                 person={person}
                 room={room}
                 title="Your drawing together"
+                still
               />
             </div>
           )}

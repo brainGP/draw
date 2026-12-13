@@ -69,6 +69,7 @@ import {
   SmoothingSlider,
 } from "./panels";
 import { iconButtonClasses } from "@/components/ui/icon-button";
+import { BottomSheet } from "@/components/ui/bottom-sheet";
 import { buttonClasses } from "@/components/ui/button";
 import { menuClasses } from "@/components/ui/menu";
 import { MessageCard } from "@/components/ui/message-card";
@@ -501,29 +502,8 @@ export function WorkspaceShell({
           />
         </div>
         {sheet && (
-          <div
-            className="absolute inset-0 z-30 md:hidden"
-            role="dialog"
-            aria-modal="true"
-            aria-label={sheetTitle(sheet)}
-          >
-            <button
-              type="button"
-              aria-label="Close"
-              className="absolute inset-0 bg-midnight/30"
-              onClick={() => setSheet(null)}
-            />
-            <div className="absolute inset-x-0 bottom-0 max-h-[80dvh] overflow-y-auto rounded-t-slab bg-daylight p-2 pb-[max(0.5rem,env(safe-area-inset-bottom))]">
-              <div className="flex justify-end p-1">
-                <button
-                  type="button"
-                  aria-label="Close"
-                  onClick={() => setSheet(null)}
-                  className={iconButtonClasses({ variant: "paper" })}
-                >
-                  <X size={18} />
-                </button>
-              </div>
+          <div className="md:hidden">
+            <BottomSheet title={sheetTitle(sheet)} onClose={() => setSheet(null)}>
               {sheet === "brush" && state.tool === "fill" && (
                 <PanelSlab title="Paint bucket">
                   <div className="space-y-4">
@@ -544,7 +524,7 @@ export function WorkspaceShell({
               )}
               {sheet === "color" && <ColorPanel studio={studio} state={state} />}
               {sheet === "layers" && <LayersPanel studio={studio} state={state} />}
-            </div>
+            </BottomSheet>
           </div>
         )}
 

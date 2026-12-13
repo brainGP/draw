@@ -310,6 +310,7 @@ function BattleResults({ conn, snap, me, person }: GameProps) {
                       person={person}
                       room={room}
                       testId={`podium-${r.place}`}
+                      still
                       className={cn(r.userId === me.id && "ring-[3px] ring-midnight")}
                     />
                     <p className="mt-2 flex min-w-0 items-center justify-center gap-1.5 text-[14px] font-bold">

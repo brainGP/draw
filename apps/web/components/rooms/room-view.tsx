@@ -1177,11 +1177,15 @@ export function MiniCanvas({
   authors = null,
   maxDpr,
   budgeted = false,
+  still = false,
 }: {
   canvasId: string;
   conn: RoomConnection;
   me: Me;
   person: (id: string) => { name: string; color: string } | null;
+  /** A picture, like a canvas card: the whole drawing, fitted; no panning or zooming, and
+   * swipes and the wheel scroll the page. */
+  still?: boolean;
   follow?: string | null;
   onStopFollow?: () => void;
   /** Only these people's strokes (null: everyone's). */
@@ -1228,6 +1232,7 @@ export function MiniCanvas({
       onStopFollow={onStopFollow}
       authors={authors}
       maxDpr={maxDpr}
+      still={still}
     />
   );
 }
@@ -1241,8 +1246,10 @@ function MiniCanvasInner({
   onStopFollow,
   authors,
   maxDpr,
+  still = false,
 }: {
   project: ProjectDTO;
+  still?: boolean;
   conn: RoomConnection;
   me: Me;
   person: (id: string) => { name: string; color: string } | null;
@@ -1292,7 +1299,10 @@ function MiniCanvasInner({
     <>
       <canvas
         ref={canvasRef}
-        className="absolute inset-0 size-full cursor-grab touch-none active:cursor-grabbing"
+        className={cn(
+          "absolute inset-0 size-full",
+          still ? "pointer-events-none" : "cursor-grab touch-none active:cursor-grabbing",
+        )}
         role="img"
         aria-label={`${project.name}, drawn live`}
         data-testid="peek-artboard"

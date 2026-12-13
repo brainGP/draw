@@ -276,6 +276,7 @@ function ChainEntry({
           person={props.person}
           room={room}
           className="bg-daylight"
+          still
           // A long chain (16 players) has ~8 drawings: share the page's WebGL budget.
           budgeted
           title={

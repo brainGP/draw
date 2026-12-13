@@ -144,6 +144,28 @@ describe("read, list, search, sort, paginate", () => {
     await expectApiError(getProject(ada, "not-an-id"), 404);
   });
 
+  it("keeps friends' room drawings you only watched out of All canvases", async () => {
+    const ada = await makeUser("Ada");
+    const bob = await makeUser("Bob");
+    const roomId = new Types.ObjectId();
+    const watched = await createProject(bob, input("Bob's battle drawing"));
+    const together = await createProject(bob, input("Shared room canvas"));
+    for (const id of [watched.id, together.id])
+      await Project.updateOne({ _id: id }, { $set: { roomId } });
+    await share(watched.id, ada, "viewer");
+    await share(together.id, ada, "editor");
+    const mine = await createProject(ada, input("Ada's battle drawing"));
+    await Project.updateOne({ _id: mine.id }, { $set: { roomId } });
+
+    const all = (await listProjects(ada, {})).items.map((p) => p.name).sort();
+    expect(all).toEqual(["Ada's battle drawing", "Shared room canvas"]);
+    const recent = (await listProjects(ada, { sort: "opened" })).items.map((p) => p.name);
+    expect(recent).not.toContain("Bob's battle drawing");
+    // Still there for those who look for it.
+    const shared = (await listProjects(ada, { scope: "shared" })).items.map((p) => p.name);
+    expect(shared.sort()).toEqual(["Bob's battle drawing", "Shared room canvas"]);
+  });
+
   it("searches case-insensitively and treats regex characters literally", async () => {
     const ada = await makeUser();
     for (const n of ["Forest study", "forest night", "Ocean", "a.b (draft)", "axb"]) {

@@ -358,7 +358,17 @@ export async function listProjects(userId: string, raw: unknown): Promise<Projec
         ? { "collaborators.userId": me, ...live }
         : q.scope === "trash"
           ? { ownerId: me, deletedAt: trusted({ $ne: null }) }
-          : { $or: [{ ownerId: me }, { "collaborators.userId": me }], ...live };
+          : {
+              // All canvases: yours, and ones shared with you to draw on. Room canvases you
+              // could only watch (a friend's battle or side-by-side drawing, a relay that went
+              // back to its starter) stay under "Shared with me" and in the room.
+              $or: [
+                { ownerId: me },
+                { roomId: null, "collaborators.userId": me },
+                { collaborators: trusted({ $elemMatch: { userId: me, role: "editor" } }) },
+              ],
+              ...live,
+            };
 
   const and: Record<string, unknown>[] = [filter];
   if (q.q) and.push({ name: trusted({ $regex: escapeRegex(q.q), $options: "i" }) });

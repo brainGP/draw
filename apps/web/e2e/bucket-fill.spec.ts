@@ -205,3 +205,54 @@ test("blend pen glides between the two colours along the stroke", async ({
   expect(middle[0]).toBeGreaterThan(60); // a blend in between
   expect(middle[2]).toBeGreaterThan(60);
 });
+
+test("undoing and redoing a big fill swaps the picture at once: no holes, no patchwork", async ({
+  page,
+  makeUser,
+  signIn,
+  seedProject,
+}) => {
+  const ada = await makeUser("Ada");
+  // Big: a fill over all of it touches 256 tiles, each replaying the strokes under it.
+  const id = await seedProject(ada, { name: "Big", canvasWidth: 4096, canvasHeight: 4096 });
+  await signIn(page, ada);
+  await openCanvas(page, id);
+  await page.getByRole("slider", { name: /Size/ }).fill(String(Math.sqrt(40)));
+  for (let k = 0; k < 6; k++) {
+    const a = await at(page, 200 + k * 600, 200);
+    const b = await at(page, 3900 - k * 500, 3900);
+    await page.mouse.move(a.x, a.y);
+    await page.mouse.down();
+    for (let i = 1; i <= 20; i++)
+      await page.mouse.move(
+        a.x + ((b.x - a.x) * i) / 20,
+        a.y + ((b.y - a.y) * i) / 20 + (i % 2) * 6,
+      );
+    await page.mouse.up();
+  }
+  await expect.poll(() => handle<number>(page, "opCount")).toBe(6);
+  await page.keyboard.press("g");
+  await setHex(page, "#33aa55");
+  const spot = await at(page, 3800, 300);
+  await page.mouse.click(spot.x, spot.y);
+  await expect.poll(() => handle<number>(page, "opCount")).toBeGreaterThan(6);
+  await page.evaluate(() =>
+    (window as unknown as { __dtStudio: { whenIdle(): Promise<void> } }).__dtStudio.whenIdle?.(),
+  );
+  const holes = () =>
+    page.evaluate(
+      () =>
+        (
+          window as unknown as { __dtStudio: { stats(): { holes: number } | null } }
+        ).__dtStudio.stats()?.holes ?? 0,
+    );
+  await page.waitForTimeout(300);
+  const before = await holes();
+  await page.keyboard.press("ControlOrMeta+z");
+  await expect.poll(() => handle<number>(page, "opCount")).toBe(6);
+  await expect.poll(() => colour(page, 3800, 300).then((c) => near(c, 0xffffff))).toBe(true);
+  await page.keyboard.press("ControlOrMeta+Shift+z");
+  await expect.poll(() => colour(page, 3800, 300).then((c) => near(c, 0x33aa55))).toBe(true);
+  await page.waitForTimeout(300);
+  expect(await holes()).toBe(before);
+});

@@ -98,6 +98,9 @@ export type RendererStats = {
   tilesRasterized: number;
   /** Layer tiles updated by drawing someone else's new stroke on top (no rebuild). */
   tilesAppended: number;
+  /** Tiles with something on them that a frame couldn't draw yet (summed over frames). An
+   * edit to a canvas that's already on screen should add none (see `stale`). */
+  holes: number;
   evictions: number;
   mipsBuilt: number;
   cacheRebuilds: number;
@@ -206,6 +209,9 @@ const rgb = (c: number): [number, number, number] => [
 
 type Canvas = HTMLCanvasElement | OffscreenCanvas;
 
+/** Key prefix for a tile rebuilt in a spare slot, waiting to replace its stale self. */
+const FRESH = "\u0002";
+
 export class Renderer {
   readonly gl: WebGL2RenderingContext;
   private readonly state: GLState;
@@ -213,6 +219,14 @@ export class Renderer {
   private readonly residency: TileResidency;
   private readonly ready = new Set<string>(); // layer|tile keys whose slot holds current pixels
   private readonly mipsReady = new Set<string>();
+  /**
+   * Tiles an edit (undo, redo, a fill, someone else's change) made out of date whose slot
+   * still holds the old pixels. On screen they keep showing the old pixels while their
+   * rebuilt versions are made in spare slots (`fresh`); once every such tile in view is
+   * rebuilt they all swap at once, so an edit never shows holes or a patchwork of old and new.
+   */
+  private readonly stale = new Set<string>();
+  private readonly fresh = new Set<string>();
   private readonly patches: PatchCache;
   private layers: LayerState[] = [];
   private meta: DocMeta | null = null;
@@ -254,6 +268,7 @@ export class Renderer {
     drawCalls: 0,
     tilesRasterized: 0,
     tilesAppended: 0,
+    holes: 0,
     mipsBuilt: 0,
     cacheRebuilds: 0,
     contextRestores: 0,
@@ -549,10 +564,7 @@ export class Renderer {
           if (l.tileSources.has(tk)) continue;
           const alloc = this.residency.allocate(key, this.frameNo, pinned);
           if (!alloc) continue;
-          if (alloc.evicted) {
-            this.ready.delete(alloc.evicted);
-            this.mipsReady.delete(alloc.evicted);
-          }
+          if (alloc.evicted) this.onEvicted(alloc.evicted);
           this.bindTileTarget(alloc.slot.page, alloc.slot.index);
           this.state.clearColor(0, 0, 0, 0);
           this.gl.clear(this.gl.COLOR_BUFFER_BIT);
@@ -625,6 +637,7 @@ export class Renderer {
       atlasPages: this.res?.pages.length ?? 0,
       tilesRasterized: this.stats_.tilesRasterized,
       tilesAppended: this.stats_.tilesAppended,
+      holes: this.stats_.holes,
       evictions: this.residency.evictions,
       mipsBuilt: this.stats_.mipsBuilt,
       cacheRebuilds: this.stats_.cacheRebuilds,
@@ -858,9 +871,15 @@ export class Renderer {
           if (live && src.kind === "stroke" && live.opIds.has(src.opId) && live.merged.has(tk))
             continue;
           const key = lkey(id, tk);
-          if (this.residency.get(key)) this.residency.release(key);
+          this.dropFresh(key);
+          if (this.ready.has(key) && this.residency.get(key)) {
+            // Keep showing the old pixels until the rebuilt tiles are ready (see `stale`).
+            this.stale.add(key);
+          } else if (!this.stale.has(key)) {
+            if (this.residency.get(key)) this.residency.release(key);
+            this.mipsReady.delete(key);
+          }
           this.ready.delete(key);
-          this.mipsReady.delete(key);
         }
       }
     }
@@ -922,6 +941,7 @@ export class Renderer {
     for (const src of dirty as StrokeSource[]) {
       for (const [tx, ty] of eachTile(tilesInRect(src, W, H))) {
         const key = lkey(id, tileKey(tx, ty));
+        this.dropFresh(key); // rebuilt before this stroke: rebuild again
         if (!this.ready.has(key)) continue;
         const slot = this.residency.get(key);
         if (!slot) {
@@ -949,11 +969,30 @@ export class Renderer {
   private dropLayerTiles(id: string) {
     const prefix = `${id}|`;
     for (const k of [...this.residency.keys()]) {
-      if (!k.startsWith(prefix)) continue;
+      const base = k.startsWith(FRESH) ? k.slice(FRESH.length) : k;
+      if (!base.startsWith(prefix)) continue;
       this.residency.release(k);
       this.ready.delete(k);
       this.mipsReady.delete(k);
+      this.stale.delete(base);
+      this.fresh.delete(base);
     }
+  }
+
+  /** A slot was taken for another tile: forget what it held. */
+  private onEvicted(key: string) {
+    this.ready.delete(key);
+    this.mipsReady.delete(key);
+    if (key.startsWith(FRESH)) this.fresh.delete(key.slice(FRESH.length));
+    else this.stale.delete(key);
+  }
+
+  /** Throws away a rebuilt-in-waiting tile (what it was built from changed again). */
+  private dropFresh(key: string) {
+    if (!this.fresh.delete(key)) return;
+    this.residency.release(FRESH + key);
+    this.ready.delete(FRESH + key);
+    this.mipsReady.delete(FRESH + key);
   }
 
   private onPatchLoaded() {
@@ -1209,6 +1248,8 @@ export class Renderer {
     this.residency.clear();
     this.ready.clear();
     this.mipsReady.clear();
+    this.stale.clear();
+    this.fresh.clear();
     if (this.live) {
       this.live.tiles.clear();
       this.live.drawn = 0; // the live stroke's dabs are redrawn from the CPU list on restore
@@ -1297,7 +1338,9 @@ export class Renderer {
     this.frameNo++;
     this.stats_.drawCalls = 0;
     this.needsMore = false;
-    const deadline = sync ? Infinity : t0 + this.rasterBudgetMs;
+    // Finishing an edit's rebuild: a bigger slice of the frame, so the swap comes sooner.
+    const budget = this.stale.size ? Math.max(this.rasterBudgetMs, 12) : this.rasterBudgetMs;
+    const deadline = sync ? Infinity : t0 + budget;
     this.ensureCaches();
     const r = this.res;
     const range = this.visibleRange();
@@ -1474,6 +1517,10 @@ export class Renderer {
     const effScale = this.cam.scale * this.size.dpr;
     const lod = effScale < 0.5 ? Math.min(ATLAS_LEVELS - 1, Math.log2(1 / effScale)) : 0;
     const pinned = new Set<string>();
+    // Out-of-date tiles in view (see `stale`): drawn old until all are rebuilt. Only when
+    // drawing straight to the frame: cache rebuilds and sync frames rebuild in place.
+    const swapping = done === undefined && deadline !== Infinity;
+    const staleInView: string[] = [];
     let batch: { key: string; tx: number; ty: number }[] = [];
     const flush = () => {
       this.drawTiles(l, batch, target, lod, effScale, isolated);
@@ -1487,10 +1534,28 @@ export class Renderer {
       const srcs = l.tileSources.get(tk);
       if (!srcs) continue; // empty tile: nothing to draw, nothing allocated
       const key = lkey(l.id, tk);
+      if (swapping && !this.ready.has(key) && this.stale.has(key) && this.residency.get(key)) {
+        pinned.add(key); // the old pixels stay while the new ones are made
+        if (!this.fresh.has(key) && performance.now() <= deadline) {
+          let res = this.rasterize(FRESH + key, tx, ty, srcs, pinned);
+          if (res === "nospace") {
+            flush();
+            pinned.add(key);
+            res = this.rasterize(FRESH + key, tx, ty, srcs, pinned);
+          }
+          if (res === "ok") this.fresh.add(key);
+        }
+        staleInView.push(key);
+        this.residency.touch(key, this.frameNo);
+        batch.push({ key, tx, ty });
+        if (batch.length >= MAX_INSTANCES) flush();
+        continue;
+      }
       if (!this.ready.has(key)) {
         if (performance.now() > deadline) {
           complete = false;
           retry = true;
+          this.stats_.holes++;
           continue;
         }
         let res = this.rasterize(key, tx, ty, srcs, pinned);
@@ -1500,10 +1565,12 @@ export class Renderer {
         }
         if (res === "waiting") {
           complete = false; // a patch is still loading; its load requests a new frame
+          this.stats_.holes++;
           continue;
         }
         if (res === "nospace") {
           complete = false;
+          this.stats_.holes++;
           continue;
         }
       }
@@ -1513,6 +1580,22 @@ export class Renderer {
       if (batch.length >= MAX_INSTANCES) flush();
     }
     flush();
+    if (staleInView.length) {
+      // Not done until the new pixels are on screen: swap all at once when all are ready.
+      complete = false;
+      retry = true;
+      if (staleInView.every((k) => this.fresh.has(k))) {
+        for (const k of staleInView) {
+          this.residency.release(k);
+          this.residency.rename(FRESH + k, k);
+          this.ready.delete(FRESH + k);
+          this.ready.add(k);
+          this.mipsReady.delete(k);
+          this.stale.delete(k);
+          this.fresh.delete(k);
+        }
+      }
+    }
     return { complete, retry };
   }
 
@@ -1593,10 +1676,7 @@ export class Renderer {
     }
     const alloc = this.residency.allocate(key, this.frameNo, pinned);
     if (!alloc) return "nospace";
-    if (alloc.evicted) {
-      this.ready.delete(alloc.evicted);
-      this.mipsReady.delete(alloc.evicted);
-    }
+    if (alloc.evicted) this.onEvicted(alloc.evicted);
     const gl = this.gl;
     const r = this.res!;
     this.bindTileTarget(alloc.slot.page, alloc.slot.index);
@@ -1693,6 +1773,7 @@ export class Renderer {
     this.stats_.missingBlobs += missing;
     this.ready.add(key);
     this.mipsReady.delete(key);
+    if (this.stale.delete(key)) this.dropFresh(key);
     this.stats_.tilesRasterized++;
     return "ok";
   }

@@ -521,3 +521,16 @@ State: the engine owns its document and tool state and exposes `subscribe/getSna
   - More opens a row above with Lasso fill, Eyedropper and Move view, each named. Picking one closes the row.
   - While one of those is the tool in use, More shows its icon, highlighted.
 - **Tablet rail:** on touch screens at least 700 px tall, the tool buttons are 48 px and their icons a little larger.
+
+## Only your canvases, still results, seamless undo, draggable sheets (2026-12-14)
+
+- **All canvases** (and Recent) shows canvases you own, plus ones shared with you to draw on. Room canvases you could only watch don't appear there: a friend's battle, side-by-side or telephone drawing, or a relay canvas that went back to its starter. They're still under "Shared with me" and in the room.
+- **Game results:** the podium, telephone chains and the impostor's drawing are still pictures, like canvas cards. They can't be panned or zoomed, and swipes and the wheel scroll the page.
+- **Undo, redo and any edit to a canvas already on screen:**
+  - The tiles it changes keep showing their old pixels while the new ones are drawn in spare slots.
+  - When every changed tile in view is ready, they swap in one frame (`Renderer` `stale`/`fresh`). So there are no holes and no patchwork while a big fill is undone.
+  - While that's going on the renderer takes 12 ms a frame instead of 6.
+  - `stats().holes` counts tiles a frame couldn't draw; an e2e test checks that undoing and redoing a fill on a 4096² canvas adds none.
+- **Phone sheets** (Brush, Colour, Layers in the workspace) use the shared `components/ui/bottom-sheet.tsx`.
+  - They slide up and slide away.
+  - They close with ×, a tap outside, Escape, or a drag down from the grab bar or top row, like the dialogs on the canvases page (the same `sheetDrag`).
