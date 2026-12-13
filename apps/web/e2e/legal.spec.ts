@@ -22,7 +22,9 @@ test("privacy, terms and data deletion are public, linked and listed", async ({
     await expect(page.locator('meta[name="robots"][content*="noindex"]')).toHaveCount(0);
   }
   const sitemap = await (await request.get("/sitemap.xml")).text();
-  for (const p of ["/privacy", "/terms", "/data-deletion"]) expect(sitemap).toContain(p);
+  for (const p of ["/privacy", "/terms"]) expect(sitemap).toContain(p);
+  // Reached from the privacy policy and terms, not listed on its own.
+  expect(sitemap).not.toContain("/data-deletion");
 
   await page.goto("/");
   await page

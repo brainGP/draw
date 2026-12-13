@@ -6,6 +6,8 @@ import type { RoomConnection } from "@/lib/rooms/connection";
 import { CanvasSync } from "./canvas-sync";
 import { LiveSender, RemoteLiveLayer } from "./live-strokes";
 import { comboFromEvent, matchShortcut, shortcutStore, type ShortcutId } from "./shortcuts";
+import { decodeImageInBrowser, ImageImportError, placement, prepareImage } from "./image-import";
+import * as Sel from "./selection";
 
 /**
  * Studio: the drawing workspace's controller (client only). It owns the engine objects
@@ -23,7 +25,7 @@ import { comboFromEvent, matchShortcut, shortcutStore, type ShortcutId } from ".
 /** Discards the user asked for themselves: not worth a development warning. */
 const USER_CANCELS = new Set(["undo", "redo", "escape", "pinch"]);
 
-export type ToolId = "brush" | "eraser" | "lasso" | "fill" | "eyedropper" | "hand";
+export type ToolId = "select" | "brush" | "eraser" | "lasso" | "fill" | "eyedropper" | "hand";
 
 /** Bucket fill settings (the colours come from the colour pair). */
 export type FillSettings = {
@@ -58,6 +60,11 @@ export type StudioState = {
   /** Size (px) and opacity (0–1) of the current brush or eraser preset. */
   size: number;
   opacity: number;
+  /**
+   * Line smoothing, 0 (off) – 1 (strong), for every brush and eraser: steadier strokes while
+   * drawing and a clean-up on lift (Engine BrushTool.stabilize). Kept in this browser.
+   */
+  smoothing: number;
   color: number;
   /** The second colour; X swaps it with the primary. */
   secondaryColor: number;
@@ -84,9 +91,47 @@ export type StudioState = {
   filling: boolean;
   /** A short message about the last tool action (e.g. a fill that couldn't be made), or null. */
   toolNotice: string | null;
+  /** What the select tool has picked up (being moved, scaled or turned), or null. */
+  selection: SelectionInfo | null;
+  /** What the select tool picks from: every visible, unlocked layer, or the current one. */
+  selectScope: "all" | "layer";
+  /** A picture is being prepared to add. */
+  importing: boolean;
+  /**
+   * The first paint of a canvas with drawing on it: how many of the tiles in view are drawn.
+   * The page covers the canvas with a preview until it's done (null: not painting).
+   */
+  painting: { done: number; total: number } | null;
+};
+
+/** Selected op ids by layer. */
+type SelIds = Map<string, string[]>;
+/** One layer's share of a selection. */
+type SelPart = {
+  layerId: string;
+  ids: Set<string>;
+  image: boolean;
+  /** The selected ops drawn on their own (the overlay shows this while they're hidden). */
+  preview: { canvas: HTMLCanvasElement; x: number; y: number } | null;
+};
+
+export type SelectionInfo = {
+  /** The layers it's on, bottom first. */
+  layers: string[];
+  /** How many things (strokes, shapes, fills, picture pieces) are selected. */
+  count: number;
+  /** A whole picture on an image layer. */
+  image: boolean;
+  /** Moved, scaled or turned since it was picked up. */
+  changed: boolean;
+  /** Saving the change. */
+  busy: boolean;
 };
 
 const MAX_RECENT = 10;
+/** Tools that put paint on the layer (and so can't be used on an image layer). */
+const DRAWING_TOOLS = new Set<ToolId>(["brush", "eraser", "lasso", "fill"]);
+export const IMAGE_LAYER_BLOCK = "Image layers can't be drawn on";
 export const MAX_LAYERS = 64;
 /** Neutral pasteboard around the artboard (premultiplied #e9e9f1): calm, never saturated. */
 const PASTEBOARD: [number, number, number, number] = [0.914, 0.914, 0.945, 1];
@@ -167,6 +212,7 @@ export class Studio {
       eraserId: "eraser",
       size: 8,
       opacity: 1,
+      smoothing: loadSmoothing(),
       color: 0x101014,
       secondaryColor: 0xffffff,
       recentColors: [],
@@ -185,6 +231,10 @@ export class Studio {
       fill: loadFillSettings(),
       filling: false,
       toolNotice: null,
+      selection: null,
+      selectScope: loadSelectScope(),
+      importing: false,
+      painting: null,
     };
   }
 
@@ -303,6 +353,7 @@ export class Studio {
             this.debugTileBudget ??
             engine.tierTileBudget(navigator.maxTouchPoints > 0 ? "T3" : "T2"),
           pasteboard: PASTEBOARD,
+          decodeImage: decodeImageInBrowser,
           onFrame: this.perfEnabled ? (s) => this.onPerfFrame(s, gpuName(canvas)) : undefined,
         });
       } catch (err) {
@@ -342,6 +393,7 @@ export class Studio {
 
       const tool = new engine.BrushTool({ store, renderer, author: userId });
       this.tool = tool;
+      tool.stabilize = this.state.smoothing;
       tool.color = this.state.color;
       tool.color2 = this.state.secondaryColor;
       // Live strokes: yours go to the room as you draw; theirs appear on the live overlay.
@@ -436,6 +488,7 @@ export class Studio {
       if (!live()) return;
       this.set({ status: "ready", loadResult, save: persistence.status });
       refresh();
+      void this.firstPaint(live);
       // First open of a canvas without a thumbnail: upload one (background, or artwork
       // restored on this device) so its card on the canvases page shows it.
       if (!project.thumbnailUrl) {
@@ -461,6 +514,8 @@ export class Studio {
 
   private async disposeRun() {
     this.gen++;
+    if (this.paintTimer) clearInterval(this.paintTimer);
+    this.paintTimer = null;
     // Take everything this run owns synchronously, so a restart that begins while the
     // awaits below are pending can't have its new resources released here.
     const cleanups = this.cleanups.splice(0).reverse();
@@ -506,6 +561,8 @@ export class Studio {
     if (reason) {
       this.router?.finish();
       this.cancelLasso();
+      // Locked mid-move (a turn ended): what was moved so far is put down.
+      if (this.session) void this.commitSelection();
     }
     const viewer = this.opts.project.role === "viewer";
     const readOnly = viewer || this.store?.readOnly === true || reason !== null;
@@ -570,10 +627,19 @@ export class Studio {
     const l = this.store?.layer(layerId);
     if (l?.locked) return "This layer is locked";
     if (l && !l.visible) return "This layer is hidden";
+    if (l?.kind === "image" && DRAWING_TOOLS.has(this.state.tool)) return IMAGE_LAYER_BLOCK;
     return null;
   }
 
   setActiveLayer(id: string | null, notify = true) {
+    // "This layer": a selection belongs to its layer, so it's put down on switching.
+    const sel = this.session;
+    if (
+      sel &&
+      this.state.selectScope === "layer" &&
+      !(sel.parts.length === 1 && sel.parts[0].layerId === id)
+    )
+      void this.commitSelection();
     if (this.tool) this.tool.layerId = id;
     this.renderer?.setActiveLayer(id);
     if (notify) this.set({ activeLayerId: id, blocked: this.blockReason(id) });
@@ -620,6 +686,7 @@ export class Studio {
         {
           name: `${src.name} copy`.slice(0, 64),
           createdBy: this.opts.userId,
+          ...(src.kind ? { kind: src.kind } : {}),
         },
         at + 1,
       );
@@ -652,6 +719,16 @@ export class Studio {
     this.refreshDoc();
   }
 
+  /** Moves a layer to a place in the list as shown (0 = top), e.g. after dragging it. */
+  moveLayerTo(id: string, topIndex: number) {
+    const bottomUp = this.store?.layers() ?? [];
+    const i = bottomUp.findIndex((l) => l.id === id);
+    const to = Math.min(bottomUp.length - 1, Math.max(0, bottomUp.length - 1 - topIndex));
+    if (i < 0 || i === to || this.state.readOnly) return;
+    this.tx((tx) => tx.moveLayer(id, to));
+    this.refreshDoc();
+  }
+
   updateLayer(id: string, patch: Engine.LayerPatch) {
     this.tx((tx) => tx.updateLayer(id, patch));
     this.refreshDoc();
@@ -661,6 +738,15 @@ export class Studio {
     if (this.state.readOnly) return;
     this.router?.cancel("undo");
     this.cancelLasso();
+    // While something is selected, undo steps back through its moves first.
+    if (this.session) {
+      if (this.session.history.length) {
+        this.session.m = this.session.history.pop()!;
+        this.selectionChanged();
+        return;
+      }
+      this.cancelSelection();
+    }
     this.store?.undo();
     this.refreshDoc();
   }
@@ -669,6 +755,7 @@ export class Studio {
     if (this.state.readOnly) return;
     this.router?.cancel("redo");
     this.cancelLasso();
+    if (this.session) void this.commitSelection();
     this.store?.redo();
     this.refreshDoc();
   }
@@ -683,12 +770,17 @@ export class Studio {
     this.router?.finish();
     if (this.lasso) this.endLasso(true);
     this.cancelFill();
+    // Leaving the select tool puts the selection down where it is.
+    if (this.session) void this.commitSelection();
+    this.marquee = null;
     const preset = tool === "eraser" ? this.state.eraserId : this.state.brushId;
     this.set({
       tool,
       size: this.sizes.get(preset) ?? this.state.size,
       opacity: this.opacities.get(preset) ?? this.state.opacity,
     });
+    this.set({ blocked: this.blockReason(this.state.activeLayerId) });
+    if (this.canvas) this.canvas.style.cursor = "";
     void this.applyBrush();
   }
 
@@ -717,6 +809,13 @@ export class Studio {
     this.opacities.set(this.currentPreset(), opacity);
     this.set({ opacity });
     void this.applyBrush();
+  }
+
+  setSmoothing(v: number) {
+    const smoothing = Math.min(1, Math.max(0, Math.round(v * 100) / 100));
+    if (this.tool) this.tool.stabilize = smoothing;
+    this.set({ smoothing });
+    saveSmoothing(smoothing);
   }
 
   setSecondaryColor(color: number) {
@@ -867,6 +966,7 @@ export class Studio {
   }
 
   private setCamera(c: Engine.Camera, fromFit = false) {
+    if (this.session || this.marquee) this.drawSelectionOverlay();
     if (!fromFit) this.fittedView = false;
     this.renderer?.setCamera(c);
     if (Math.abs(c.scale - this.state.zoom) > 1e-6) this.set({ zoom: c.scale });
@@ -981,6 +1081,8 @@ export class Studio {
 
   private bindGestures(canvas: HTMLCanvasElement) {
     const down = (e: PointerEvent) => {
+      // Starting to draw or move around ends the first-paint cover at once.
+      if (this.state.painting) this.endFirstPaint();
       if (e.pointerType === "touch") this.touches.set(e.pointerId, this.local(e));
       // Two fingers: cancel any stroke the first finger started and pinch instead.
       if (e.pointerType === "touch" && this.touches.size === 2) {
@@ -1008,6 +1110,10 @@ export class Studio {
           /* synthetic */
         }
         e.preventDefault();
+        return;
+      }
+      if (this.state.tool === "select" && (e.button === 0 || e.pointerType !== "mouse")) {
+        this.selectDown(e);
         return;
       }
       if (this.state.tool === "lasso" && (e.button === 0 || e.pointerType !== "mouse")) {
@@ -1039,6 +1145,7 @@ export class Studio {
         this.moveFill(e);
         return;
       }
+      if (this.state.tool === "select" && this.selectMove(e)) return;
       if (this.lasso && e.pointerId === this.lasso.pointerId) {
         const list = typeof e.getCoalescedEvents === "function" ? e.getCoalescedEvents() : [];
         for (const ev of list.length ? list : [e]) this.addLassoPoint(ev);
@@ -1065,6 +1172,7 @@ export class Studio {
         if (e.type === "pointerup") this.addLassoPoint(e);
         this.endLasso(e.type === "pointerup");
       }
+      this.selectUp(e);
       if (this.fillDrag && e.pointerId === this.fillDrag.pointerId) {
         if (e.type === "pointerup") this.moveFill(e);
         this.endFill(e.type === "pointerup");
@@ -1105,6 +1213,15 @@ export class Studio {
 
   private beginPinch() {
     this.cancelLasso();
+    if (this.marquee) {
+      this.marquee = null;
+      this.drawSelectionOverlay();
+    }
+    if (this.selDrag && this.session) {
+      this.session.m = this.selDrag.m0;
+      this.selDrag = null;
+      this.selectionChanged();
+    }
     const [a, b] = [...this.touches.values()];
     this.panPointer = null;
     this.gesture = {
@@ -1137,6 +1254,7 @@ export class Studio {
       case "actualSize":
         this.actualSize();
         return true;
+      case "select":
       case "brush":
       case "eraser":
       case "lasso":
@@ -1157,6 +1275,18 @@ export class Studio {
       case "newLayer":
         if (this.state.readOnly) return false;
         this.addLayer();
+        return true;
+      case "selectAll":
+        if (this.state.readOnly) return false;
+        this.selectAll();
+        return true;
+      case "duplicate":
+        if (!this.session) return false;
+        void this.duplicateSelection();
+        return true;
+      case "deleteSelection":
+        if (!this.session) return false;
+        this.deleteSelection();
         return true;
       default:
         return false;
@@ -1188,7 +1318,31 @@ export class Studio {
         this.router?.cancel("escape");
         this.cancelLasso();
         this.cancelFill();
+        if (this.marquee) {
+          this.marquee = null;
+          this.drawSelectionOverlay();
+        } else if (this.session) this.cancelSelection();
         return;
+      }
+      // A selection: Enter puts it down, the arrow keys nudge it (Shift: 10 px).
+      if (this.session && !e.metaKey && !e.ctrlKey && !e.altKey) {
+        if (k === "enter") {
+          e.preventDefault();
+          void this.commitSelection();
+          return;
+        }
+        const step = e.shiftKey ? 10 : 1;
+        const nudge: Record<string, [number, number]> = {
+          arrowleft: [-step, 0],
+          arrowright: [step, 0],
+          arrowup: [0, -step],
+          arrowdown: [0, step],
+        };
+        if (nudge[k]) {
+          e.preventDefault();
+          this.nudgeSelection(...nudge[k]);
+          return;
+        }
       }
       // Everything else comes from this device's (customisable) shortcuts.
       const id = matchShortcut(comboFromEvent(e), shortcutStore.get());
@@ -1207,6 +1361,759 @@ export class Studio {
       window.removeEventListener("keyup", keyup);
       window.removeEventListener("blur", blur);
     });
+  }
+
+  /* ------------------------------------------------------------ first paint */
+
+  private paintTimer: ReturnType<typeof setInterval> | null = null;
+
+  /**
+   * A canvas opened with lots on it is built tile by tile; rather than show that, the page
+   * covers it (a preview and a progress bar) and the renderer gets more time per frame, until
+   * everything in view is drawn (at most 12 s; a press on the canvas ends it too).
+   */
+  private async firstPaint(live: () => boolean) {
+    const r = this.renderer;
+    if (!r || typeof r.paintProgress !== "function") return;
+    // Let the first resize and fit land, so "in view" means the real view.
+    await new Promise((res) =>
+      typeof requestAnimationFrame === "function"
+        ? requestAnimationFrame(() => res(null))
+        : setTimeout(res, 16),
+    );
+    if (!live() || this.renderer !== r) return;
+    const p0 = r.paintProgress();
+    if (p0.total === 0 || p0.done >= p0.total) return;
+    r.setRasterBudget(28);
+    this.set({ painting: p0 });
+    this.paintTimer = setInterval(() => {
+      if (!live() || !this.state.painting) return;
+      const p = r.paintProgress();
+      if (p.done !== this.state.painting.done || p.total !== this.state.painting.total)
+        this.set({ painting: p });
+    }, 100);
+    await Promise.race([r.whenIdle(), new Promise((res) => setTimeout(res, 12_000))]);
+    if (live()) this.endFirstPaint();
+  }
+
+  private endFirstPaint() {
+    if (this.paintTimer) clearInterval(this.paintTimer);
+    this.paintTimer = null;
+    this.renderer?.setRasterBudget(6);
+    if (this.state.painting) this.set({ painting: null });
+  }
+
+  /* ------------------------------------------------------------- selection */
+
+  /**
+   * What the select tool holds: some ops, on one layer or several (`parts`, bottom layer
+   * first), and the one transform they've been given so far. Nothing is written until it's
+   * put down (Done, Enter, another tool, a click elsewhere): then the ops are replaced by
+   * transformed ones, on every layer, in one undo step.
+   */
+  private session: {
+    parts: SelPart[];
+    /** Their bounds on the canvas before any change. */
+    base: Sel.Rect;
+    m: Sel.Affine;
+    /** Earlier transforms, for undo while still selected. */
+    history: Sel.Affine[];
+  } | null = null;
+  /** A selection being put down: still drawn on the overlay until the new ops are on screen. */
+  private settling: NonNullable<Studio["session"]> | null = null;
+  /** Whose ops the renderer is hiding right now. */
+  private hiddenFor: NonNullable<Studio["session"]> | null = null;
+  private marquee: {
+    pointerId: number;
+    start: Sel.Pt;
+    now: Sel.Pt;
+    startView: Sel.Pt;
+    mode: "replace" | "add" | "remove";
+  } | null = null;
+  private selDrag: {
+    pointerId: number;
+    kind: Sel.DragKind;
+    start: Sel.Pt;
+    m0: Sel.Affine;
+  } | null = null;
+
+  private viewAffine(): Sel.Affine | null {
+    return this.viewMatrix();
+  }
+
+  private toCanvas(e: { clientX: number; clientY: number }): Sel.Pt | null {
+    const r = this.renderer;
+    if (!r || !this.engine) return null;
+    return this.engine.viewToCanvas(r.camera, this.local(e));
+  }
+
+  /**
+   * The layers the select tool picks from, bottom first: every visible, unlocked layer
+   * ("All layers"), or only the current one ("This layer").
+   */
+  private selectableLayers(): string[] {
+    const store = this.store;
+    if (!store) return [];
+    const ok = (id: string) => {
+      const r = this.blockReason(id);
+      return !r || r === IMAGE_LAYER_BLOCK;
+    };
+    if (this.state.selectScope === "layer") {
+      const id = this.state.activeLayerId;
+      return id && ok(id) ? [id] : [];
+    }
+    return store
+      .layers()
+      .map((l) => l.id)
+      .filter(ok);
+  }
+
+  /** Bottom-first order of some layers (as they stack now). */
+  private inLayerOrder(ids: Iterable<string>): string[] {
+    const want = new Set(ids);
+    return (this.store?.layers() ?? []).map((l) => l.id).filter((id) => want.has(id));
+  }
+
+  setSelectScope(scope: "all" | "layer") {
+    if (scope === this.state.selectScope) return;
+    this.set({ selectScope: scope });
+    saveSelectScope(scope);
+  }
+
+  private knownOps(layerId: string): Engine.KnownOp[] {
+    const engine = this.engine;
+    if (!engine || !this.store) return [];
+    return this.store
+      .ops(layerId)
+      .filter((o) => engine.classifyOp(o).cls === "known") as Engine.KnownOp[];
+  }
+
+  private transformCtx(): Engine.TransformCtx {
+    const store = this.store!;
+    const r = this.renderer;
+    return {
+      brushOf: (h) => store.brush(h),
+      blobRef: (h) => store.blobRef(h),
+      patchImage: (h) => r?.patchImage(h) ?? null,
+    };
+  }
+
+  private selectDown(e: PointerEvent) {
+    if (this.state.readOnly || this.gesture || this.state.spacePan) return;
+    if (e.pointerType === "touch" && (this.penSeen || this.touches.size > 1)) return;
+    const view = this.viewAffine();
+    const p = this.toCanvas(e);
+    if (!view || !p) return;
+    const capture = () => {
+      try {
+        this.canvas?.setPointerCapture(e.pointerId);
+      } catch {
+        /* synthetic */
+      }
+    };
+    e.preventDefault();
+    const s = this.session;
+    const add = e.shiftKey;
+    const remove = e.altKey;
+    if (s && !add && !remove) {
+      const v = this.local(e);
+      const handle = Sel.hitHandle(
+        Sel.handlesInView(s.base, s.m, view),
+        v,
+        e.pointerType === "mouse" ? 10 : 22,
+      );
+      const kind: Sel.DragKind | null =
+        handle ?? (Sel.insideFrame(s.base, s.m, view, v) ? "move" : null);
+      if (kind) {
+        this.selDrag = { pointerId: e.pointerId, kind, start: p, m0: s.m };
+        capture();
+        return;
+      }
+    }
+    if (!this.selectableLayers().length) {
+      const reason = this.blockReason(this.state.activeLayerId);
+      this.set({
+        toolNotice:
+          this.state.selectScope === "layer" && reason
+            ? `${reason}: pick another layer to select on.`
+            : "Nothing to select: every layer is hidden or locked.",
+      });
+      return;
+    }
+    this.marquee = {
+      pointerId: e.pointerId,
+      start: p,
+      now: p,
+      startView: this.local(e),
+      mode: add ? "add" : remove ? "remove" : "replace",
+    };
+    capture();
+    this.drawSelectionOverlay();
+  }
+
+  /** Handles a move for the select tool; true when it was ours. */
+  private selectMove(e: PointerEvent): boolean {
+    const p = this.toCanvas(e);
+    if (!p) return false;
+    if (this.marquee && e.pointerId === this.marquee.pointerId) {
+      this.marquee.now = p;
+      this.drawSelectionOverlay();
+      return true;
+    }
+    const s = this.session;
+    const d = this.selDrag;
+    if (s && d && e.pointerId === d.pointerId) {
+      s.m = Sel.dragTransform(d.kind, s.base, d.m0, d.start, p, {
+        free: e.shiftKey,
+        snap: e.shiftKey,
+      });
+      this.selectionChanged();
+      return true;
+    }
+    // Hovering: show what a press would do.
+    if (e.pointerType === "mouse" && this.canvas && !this.gesture) {
+      const view = this.viewAffine();
+      let cursor = "";
+      if (s && view) {
+        const v = this.local(e);
+        const h = Sel.hitHandle(Sel.handlesInView(s.base, s.m, view), v, 10);
+        const turn = (Math.atan2(view[1], view[0]) * 180) / Math.PI + this.engine!.rotationOf(s.m);
+        if (h) cursor = Sel.handleCursor(h, turn);
+        else if (Sel.insideFrame(s.base, s.m, view, v)) cursor = "move";
+      }
+      this.canvas.style.cursor = cursor;
+    }
+    return false;
+  }
+
+  private selectUp(e: PointerEvent) {
+    const d = this.selDrag;
+    if (d && e.pointerId === d.pointerId) {
+      this.selDrag = null;
+      const s = this.session;
+      if (s && s.m.some((v, i) => v !== d.m0[i])) {
+        s.history.push(d.m0);
+        if (s.history.length > 100) s.history.shift();
+      }
+      return;
+    }
+    const mq = this.marquee;
+    if (!mq || e.pointerId !== mq.pointerId) return;
+    this.marquee = null;
+    this.drawSelectionOverlay();
+    if (e.type !== "pointerup") return;
+    const end = this.toCanvas(e) ?? mq.now;
+    if (!this.renderer) return;
+    const v = this.local(e);
+    const dragged = Math.hypot(v.x - mq.startView.x, v.y - mq.startView.y) > 4;
+    // A click picks what's under the pointer (a small area, so thin lines are easy to hit).
+    const scale = this.renderer.camera.scale || 1;
+    const rect = dragged
+      ? Sel.rectFrom(mq.start, end)
+      : { x: end.x - 6 / scale, y: end.y - 6 / scale, w: 12 / scale, h: 12 / scale };
+    void this.applyMarquee(rect, mq.mode);
+  }
+
+  private async applyMarquee(rect: Sel.Rect, mode: "replace" | "add" | "remove") {
+    const engine = this.engine;
+    const store = this.store;
+    if (!engine || !store) return;
+    // Adding to (or taking from) a selection that was already changed: put it down first,
+    // then carry on with the new ops it became.
+    let current: SelIds = new Map();
+    if (this.session && mode !== "replace") {
+      current = (await this.commitSelection({ keep: true })) ?? new Map();
+    } else if (this.session) await this.commitSelection();
+    const picked: SelIds = new Map();
+    const layers = this.inLayerOrder([...this.selectableLayers(), ...current.keys()]);
+    const pickable = new Set(this.selectableLayers());
+    for (const layerId of layers) {
+      const cur = new Set(current.get(layerId) ?? []);
+      let hit = new Set<string>();
+      if (pickable.has(layerId)) {
+        const ops = this.knownOps(layerId);
+        hit = engine.opsInRect(ops, rect, this.transformCtx());
+        // A picture is one thing: touching any of it picks all of it.
+        if (store.layer(layerId)?.kind === "image" && hit.size) hit = new Set(ops.map((o) => o.id));
+      }
+      const ids =
+        mode === "add"
+          ? new Set([...cur, ...hit])
+          : mode === "remove"
+            ? new Set([...cur].filter((id) => !hit.has(id)))
+            : hit;
+      if (ids.size) picked.set(layerId, [...ids]);
+    }
+    if (picked.size) this.beginSelection(picked);
+  }
+
+  /** Picks up some ops (layer id → op ids). */
+  private beginSelection(picked: SelIds) {
+    const engine = this.engine;
+    const r = this.renderer;
+    const store = this.store;
+    if (!engine || !r || !store) return;
+    const parts: SelPart[] = [];
+    const all: Engine.KnownOp[] = [];
+    for (const layerId of this.inLayerOrder(picked.keys())) {
+      const want = new Set(picked.get(layerId));
+      const ops = this.knownOps(layerId).filter((o) => want.has(o.id));
+      if (!ops.length) continue;
+      all.push(...ops);
+      parts.push({
+        layerId,
+        ids: new Set(ops.map((o) => o.id)),
+        image: store.layer(layerId)?.kind === "image",
+        preview: null,
+      });
+    }
+    const b = engine.opsBounds(all);
+    if (!b || !parts.length) return;
+    // A little room around what's selected (6 px on screen), so thin lines get a frame that
+    // can be grabbed inside.
+    const pad = 6 / (r.camera.scale || 1);
+    const session: NonNullable<Studio["session"]> = {
+      parts,
+      base: {
+        x: b[0] - pad,
+        y: b[1] - pad,
+        w: Math.max(1, b[2]) + pad * 2,
+        h: Math.max(1, b[3]) + pad * 2,
+      },
+      m: [...Sel.IDENTITY],
+      history: [],
+    };
+    this.session = session;
+    this.publishSelection();
+    this.drawSelectionOverlay();
+    // Draw each layer's selected ops on their own; once all are ready, the overlay shows
+    // them moving and the layers leave them out (all at once, so nothing blinks).
+    void Promise.all(
+      parts.map(async (part) => {
+        const img = await r.renderOps(part.layerId, part.ids);
+        if (!img) return null;
+        const c = document.createElement("canvas");
+        c.width = img.w;
+        c.height = img.h;
+        const ctx = c.getContext("2d");
+        if (!ctx) return null;
+        const px = new Uint8ClampedArray(img.data);
+        unpremultiply(px);
+        ctx.putImageData(new ImageData(px, img.w, img.h), 0, 0);
+        return { canvas: c, x: img.x, y: img.y };
+      }),
+    ).then((previews) => {
+      if (this.session !== session || previews.some((p) => !p)) return;
+      parts.forEach((part, i) => (part.preview = previews[i]));
+      this.hiddenFor = session;
+      for (const part of parts) r.setHiddenOps(part.layerId, part.ids);
+      this.drawSelectionOverlay();
+    });
+  }
+
+  private publishSelection(busy = false) {
+    const s = this.session;
+    this.set({
+      selection: s
+        ? {
+            layers: s.parts.map((p) => p.layerId),
+            count: s.parts.reduce((n, p) => n + p.ids.size, 0),
+            image: s.parts.length === 1 && s.parts[0].image,
+            changed: !Sel.isIdentity(s.m),
+            busy,
+          }
+        : null,
+    });
+  }
+
+  /** The selection's ids by layer. */
+  private static idsOf(s: NonNullable<Studio["session"]>): SelIds {
+    return new Map(s.parts.map((p) => [p.layerId, [...p.ids]]));
+  }
+
+  private selectionChanged() {
+    this.drawSelectionOverlay();
+    const s = this.session;
+    if (s && this.state.selection && this.state.selection.changed !== !Sel.isIdentity(s.m))
+      this.publishSelection();
+  }
+
+  private unhide(s: NonNullable<Studio["session"]>) {
+    if (this.hiddenFor !== s) return;
+    this.hiddenFor = null;
+    for (const p of s.parts) this.renderer?.setHiddenOps(p.layerId, null);
+  }
+
+  /** Drops the selection without changing anything. */
+  cancelSelection() {
+    const s = this.session;
+    if (!s) return;
+    this.session = null;
+    this.selDrag = null;
+    this.unhide(s);
+    this.publishSelection();
+    this.drawSelectionOverlay();
+  }
+
+  /**
+   * Puts the selection down: the ops are replaced by transformed ones, on every layer they're
+   * on, in one undo step. Returns the ids the selection has now (the new ops, by layer), or
+   * null when there was none. With `keep`, the overlay isn't cleared (a new selection follows
+   * at once).
+   */
+  async commitSelection(opts: { keep?: boolean } = {}): Promise<SelIds | null> {
+    const s = this.session;
+    const engine = this.engine;
+    const store = this.store;
+    if (!s || !engine || !store) return null;
+    this.session = null;
+    this.selDrag = null;
+    if (Sel.isIdentity(s.m) || this.state.readOnly) {
+      this.unhide(s);
+      this.publishSelection();
+      this.drawSelectionOverlay();
+      return Studio.idsOf(s);
+    }
+    // Keep drawing it where it was put until the new ops are on screen.
+    this.settling = s;
+    this.set({
+      selection: null,
+    });
+    const results: { layerId: string; done: Engine.Replacement[] }[] = [];
+    try {
+      for (const part of s.parts) {
+        const ops = this.knownOps(part.layerId).filter((o) => part.ids.has(o.id));
+        const reps = await engine.transformOps(ops, s.m, this.transformCtx());
+        results.push({ layerId: part.layerId, done: reps });
+      }
+    } catch (err) {
+      console.error("transform failed", err);
+      results.length = 0;
+    }
+    // Someone else may have removed some meanwhile: skip those.
+    for (const r of results) {
+      const ok = new Set(this.knownOps(r.layerId).map((o) => o.id));
+      r.done = r.done.filter((x) => ok.has(x.oldId));
+    }
+    let wrote = false;
+    try {
+      if (results.some((r) => r.done.length) && !this.state.readOnly) {
+        store.transact("local", (tx) => {
+          for (const r of results)
+            for (const x of r.done)
+              tx.replaceOp(r.layerId, x.oldId, x.op, x.brush ? { brush: x.brush } : {});
+        });
+        wrote = true;
+      }
+    } catch (err) {
+      console.error("transform failed", err);
+      this.set({ toolNotice: "Couldn't move that. Try a smaller selection." });
+    }
+    this.unhide(s);
+    if (wrote) {
+      this.noteCommit();
+      this.refreshDoc();
+    }
+    const finish = () => {
+      if (this.settling !== s) return;
+      this.settling = null;
+      this.drawSelectionOverlay();
+    };
+    // Wait (briefly) for the new ops to be drawn, so nothing flickers.
+    void Promise.race([
+      this.renderer?.whenIdle() ?? Promise.resolve(),
+      new Promise((r) => setTimeout(r, 1500)),
+    ]).then(finish);
+    if (!opts.keep) this.drawSelectionOverlay();
+    return wrote
+      ? new Map(
+          results.filter((r) => r.done.length).map((r) => [r.layerId, r.done.map((x) => x.op.id)]),
+        )
+      : Studio.idsOf(s);
+  }
+
+  /** Removes the selected things (one undo step). */
+  deleteSelection() {
+    const s = this.session;
+    if (!s || !this.store) return;
+    this.session = null;
+    this.selDrag = null;
+    this.tx((tx) => {
+      for (const part of s.parts) {
+        const ok = new Set(this.knownOps(part.layerId).map((o) => o.id));
+        for (const id of part.ids) if (ok.has(id)) tx.removeOp(part.layerId, id);
+      }
+    });
+    this.unhide(s);
+    this.noteCommit();
+    this.publishSelection();
+    this.drawSelectionOverlay();
+    this.refreshDoc();
+  }
+
+  /** Copies the selection a little down and right, and selects the copy. */
+  async duplicateSelection() {
+    const engine = this.engine;
+    const store = this.store;
+    if (!engine || !store || !this.session) return;
+    const picked = await this.commitSelection({ keep: true });
+    if (!picked?.size) return;
+    const scale = this.renderer?.camera.scale || 1;
+    const offset = Math.max(4, Math.round(16 / scale));
+    const copies: { layerId: string; reps: Engine.Replacement[] }[] = [];
+    try {
+      for (const [layerId, ids] of picked) {
+        const want = new Set(ids);
+        const ops = this.knownOps(layerId).filter((o) => want.has(o.id));
+        const reps = await engine.transformOps(
+          ops,
+          [1, 0, 0, 1, offset, offset],
+          this.transformCtx(),
+          { author: this.opts.userId },
+        );
+        copies.push({ layerId, reps });
+      }
+    } catch (err) {
+      console.error("duplicate failed", err);
+      return;
+    }
+    let wrote = false;
+    this.tx((tx) => {
+      for (const c of copies)
+        for (const r of c.reps) tx.addOp(c.layerId, r.op, r.brush ? { brush: r.brush } : {});
+      wrote = true;
+    });
+    if (!wrote) return;
+    this.noteCommit();
+    this.refreshDoc();
+    this.beginSelection(new Map(copies.map((c) => [c.layerId, c.reps.map((r) => r.op.id)])));
+  }
+
+  /**
+   * Selects everything on every visible, unlocked layer ("All layers") or on the current one
+   * ("This layer"), and switches to the select tool.
+   */
+  selectAll() {
+    if (this.state.readOnly || !this.selectableLayers().length) return;
+    if (this.state.tool !== "select") this.setTool("select");
+    void (async () => {
+      if (this.session) await this.commitSelection({ keep: true });
+      const picked: SelIds = new Map();
+      for (const layerId of this.selectableLayers()) {
+        const ids = this.knownOps(layerId).map((o) => o.id);
+        if (ids.length) picked.set(layerId, ids);
+      }
+      if (picked.size) this.beginSelection(picked);
+      else
+        this.set({
+          toolNotice:
+            this.state.selectScope === "layer"
+              ? "Nothing on this layer to select yet."
+              : "Nothing to select yet.",
+        });
+    })();
+  }
+
+  flipSelection(axis: "h" | "v") {
+    const s = this.session;
+    if (!s) return;
+    s.history.push(s.m);
+    s.m = Sel.flip(s.base, s.m, axis);
+    this.selectionChanged();
+  }
+
+  rotateSelection(deg: number) {
+    const s = this.session;
+    if (!s) return;
+    s.history.push(s.m);
+    s.m = Sel.turn(s.base, s.m, deg);
+    this.selectionChanged();
+  }
+
+  nudgeSelection(dx: number, dy: number) {
+    const s = this.session;
+    if (!s) return;
+    s.history.push(s.m);
+    s.m = Sel.mul(Sel.translate(dx, dy), s.m);
+    this.selectionChanged();
+  }
+
+  /** The colour under a point of the page (right-click "Pick colour here"). */
+  pickColorAt(clientX: number, clientY: number) {
+    const p = this.local({ clientX, clientY });
+    const c = this.renderer?.pickColor(p.x, p.y);
+    if (c !== null && c !== undefined) this.setColor(c);
+  }
+
+  private selectionRaf = 0;
+
+  private drawSelectionOverlay() {
+    if (this.selectionRaf) return;
+    this.selectionRaf = requestAnimationFrame(() => {
+      this.selectionRaf = 0;
+      const c = this.overlay;
+      const r = this.renderer;
+      const engine = this.engine;
+      if (!c || !r || !engine) return;
+      const dpr = renderDpr();
+      const w = Math.round(c.clientWidth * dpr);
+      const h = Math.round(c.clientHeight * dpr);
+      if (c.width !== w || c.height !== h) {
+        c.width = w;
+        c.height = h;
+      }
+      const ctx = c.getContext("2d");
+      if (!ctx) return;
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      ctx.clearRect(0, 0, w, h);
+      const view = this.viewAffine();
+      if (!view) return;
+      const toView = (p: Sel.Pt) => Sel.ap(view, p);
+      // Contents: what's selected (or being put down), where it's been moved to.
+      for (const s of [this.settling, this.session]) {
+        if (!s) continue;
+        const m = Sel.mul(view, s.m);
+        for (const part of s.parts) {
+          if (!part.preview) continue;
+          const layer = this.store?.layer(part.layerId);
+          if (!layer?.visible) continue;
+          ctx.save();
+          ctx.setTransform(dpr * m[0], dpr * m[1], dpr * m[2], dpr * m[3], dpr * m[4], dpr * m[5]);
+          ctx.globalAlpha = layer.opacity;
+          ctx.imageSmoothingEnabled = true;
+          ctx.imageSmoothingQuality = "high";
+          ctx.drawImage(part.preview.canvas, part.preview.x, part.preview.y);
+          ctx.restore();
+        }
+      }
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      const dashed = (pts: Sel.Pt[]) => {
+        ctx.beginPath();
+        pts.forEach((p, i) => (i ? ctx.lineTo(p.x, p.y) : ctx.moveTo(p.x, p.y)));
+        ctx.closePath();
+        ctx.lineWidth = 1.5;
+        ctx.setLineDash([6, 4]);
+        ctx.lineDashOffset = 0;
+        ctx.strokeStyle = "#101014";
+        ctx.stroke();
+        ctx.lineDashOffset = 6;
+        ctx.strokeStyle = "#ffffff";
+        ctx.stroke();
+        ctx.setLineDash([]);
+      };
+      const mq = this.marquee;
+      if (mq) {
+        const a = mq.start;
+        const b = mq.now;
+        const pts = [a, { x: b.x, y: a.y }, b, { x: a.x, y: b.y }].map(toView);
+        ctx.fillStyle = "rgba(43, 106, 255, 0.08)";
+        ctx.beginPath();
+        pts.forEach((p, i) => (i ? ctx.lineTo(p.x, p.y) : ctx.moveTo(p.x, p.y)));
+        ctx.fill();
+        dashed(pts);
+      }
+      const s = this.session;
+      if (!s) return;
+      const frame = Sel.frameInView(s.base, s.m, view);
+      dashed(frame);
+      const handles = Sel.handlesInView(s.base, s.m, view);
+      const top = Sel.ap(Sel.mul(view, s.m), { x: s.base.x + s.base.w / 2, y: s.base.y });
+      const rot = handles.find((hh) => hh.id === "rotate")!;
+      ctx.beginPath();
+      ctx.moveTo(top.x, top.y);
+      ctx.lineTo(rot.x, rot.y);
+      ctx.lineWidth = 1.5;
+      ctx.strokeStyle = "#101014";
+      ctx.stroke();
+      for (const hd of handles) {
+        ctx.beginPath();
+        if (hd.id === "rotate") ctx.arc(hd.x, hd.y, 7, 0, Math.PI * 2);
+        else ctx.rect(hd.x - 5.5, hd.y - 5.5, 11, 11);
+        ctx.fillStyle = hd.id === "rotate" ? "#2b6aff" : "#ffffff";
+        ctx.fill();
+        ctx.lineWidth = 1.5;
+        ctx.strokeStyle = "#101014";
+        ctx.stroke();
+      }
+    });
+  }
+
+  /* ---------------------------------------------------------- add image */
+
+  private imagePicker: (() => void) | null = null;
+
+  /** The page's file picker for pictures (opened by "Add an image" anywhere). */
+  setImagePicker(open: (() => void) | null) {
+    this.imagePicker = open;
+  }
+
+  /** Opens the file picker to add a picture. */
+  pickImage() {
+    if (!this.state.readOnly) this.imagePicker?.();
+  }
+
+  /**
+   * Adds a picture as a new image layer above the current one (one undo step), then picks
+   * it up so it can be placed. Problems are shown as a tool notice.
+   */
+  async importImage(file: Blob & { name?: string }) {
+    const engine = this.engine;
+    const store = this.store;
+    const meta = store?.meta;
+    if (!engine || !store || !meta || this.state.readOnly || this.state.importing) return;
+    if (this.state.layers.length >= MAX_LAYERS) {
+      this.set({ toolNotice: `A canvas can have at most ${MAX_LAYERS} layers.` });
+      return;
+    }
+    if (this.session) await this.commitSelection();
+    this.set({ importing: true, toolNotice: null });
+    try {
+      const img = await prepareImage(file);
+      const m = placement(img.w, img.h, meta.width, meta.height);
+      const blobs = await Promise.all(img.pieces.map((p) => engine.prepareBlob(p.bytes, "patch")));
+      const bottomUp = store.layers();
+      const at = bottomUp.findIndex((l) => l.id === this.state.activeLayerId);
+      const now = Date.now();
+      let layerId: string | null = null;
+      const ids: string[] = [];
+      store.transact("local", (tx) => {
+        layerId = tx.addLayer(
+          { name: img.name, createdBy: this.opts.userId, kind: "image" },
+          at < 0 ? bottomUp.length : at + 1,
+        );
+        img.pieces.forEach((p, i) => {
+          const { hash, ref } = blobs[i];
+          tx.putBlobRef(hash, ref);
+          const id = engine.newId();
+          ids.push(id);
+          tx.addOp(layerId!, {
+            v: 1,
+            id,
+            by: this.opts.userId,
+            t: now,
+            k: "raster",
+            place: { patch: hash, at: p.at, m },
+            bbox: engine.transformedBBox(m, p.at[0], p.at[1], ref.w, ref.h),
+          });
+        });
+      });
+      if (!layerId) return;
+      this.noteCommit();
+      this.setActiveLayer(layerId);
+      this.refreshDoc();
+      this.setTool("select");
+      this.beginSelection(new Map([[layerId, ids]]));
+    } catch (err) {
+      if (!(err instanceof ImageImportError)) console.error("image import failed", err);
+      this.set({
+        toolNotice:
+          err instanceof ImageImportError
+            ? err.message
+            : "Couldn't add that image. It may be too big to share; try a smaller one.",
+      });
+    } finally {
+      this.set({ importing: false });
+    }
   }
 
   /* --------------------------------------------------------------- lasso */
@@ -1592,6 +2499,40 @@ export class Studio {
       }),
       opCount: () =>
         (this.store?.layers() ?? []).reduce((n, l) => n + (this.store?.ops(l.id).length ?? 0), 0),
+      /** Layers top first: name and how many ops each holds. */
+      layerOps: () =>
+        (this.store?.layers() ?? [])
+          .slice()
+          .reverse()
+          .map((l) => ({ name: l.name, ops: this.store?.ops(l.id).length ?? 0 })),
+      /**
+       * The most recent stroke (by op time): how many samples it was stored with, and how far
+       * its points stray from the straight line between its ends (canvas px).
+       */
+      lastStroke: () => {
+        const engine = this.engine;
+        const store = this.store;
+        if (!engine || !store) return null;
+        let last: Engine.StrokeOp | null = null;
+        for (const l of store.layers())
+          for (const o of store.ops(l.id))
+            if (
+              (o as Engine.StrokeOp).k === "stroke" &&
+              (!last || (o as Engine.StrokeOp).t >= last.t)
+            )
+              last = o as Engine.StrokeOp;
+        if (!last) return null;
+        const d = engine.decodeSamples(last.samples);
+        const [x0, y0, x1, y1] = [d.x[0], d.y[0], d.x[d.n - 1], d.y[d.n - 1]];
+        const len = Math.hypot(x1 - x0, y1 - y0) || 1;
+        let stray = 0;
+        for (let i = 0; i < d.n; i++)
+          stray = Math.max(
+            stray,
+            Math.abs((d.x[i] - x0) * (y1 - y0) - (d.y[i] - y0) * (x1 - x0)) / len,
+          );
+        return { samples: d.n, stray };
+      },
       stats: () => this.renderer?.stats() ?? null,
       /** WebGL renderers alive on the page (this canvas and live previews). */
       glContexts: () => activeGlContexts(),
@@ -1617,6 +2558,18 @@ export class Studio {
         return engine.diffFrames(live, rebuilt, 0);
       },
       thumbnailNow: () => this.renderer?.snapshot(512) !== null,
+      /** The selection's handles (client px), or [] when nothing is selected. */
+      selectionHandles: () => {
+        const s = this.session;
+        const view = this.viewAffine();
+        if (!s || !view || !this.canvas) return [];
+        const b = this.canvas.getBoundingClientRect();
+        return Sel.handlesInView(s.base, s.m, view).map((h) => ({
+          id: h.id,
+          x: h.x + b.left,
+          y: h.y + b.top,
+        }));
+      },
       /** Where canvas pixel (x, y) is on screen (client px). */
       toClient: (x: number, y: number) => {
         const r = this.renderer;
@@ -1790,6 +2743,47 @@ function unpremultiply(px: Uint8ClampedArray) {
     px[i] = px[i] * k;
     px[i + 1] = px[i + 1] * k;
     px[i + 2] = px[i + 2] * k;
+  }
+}
+
+const SCOPE_KEY = "dt-select-scope-v1";
+
+function loadSelectScope(): "all" | "layer" {
+  try {
+    if (typeof localStorage === "undefined") return "all";
+    return localStorage.getItem(SCOPE_KEY) === "layer" ? "layer" : "all";
+  } catch {
+    return "all";
+  }
+}
+
+function saveSelectScope(v: "all" | "layer") {
+  try {
+    localStorage.setItem(SCOPE_KEY, v);
+  } catch {
+    /* private mode */
+  }
+}
+
+const SMOOTH_KEY = "dt-smoothing-v1";
+/** Line smoothing until someone changes it: noticeably cleaner lines, little lag. */
+export const DEFAULT_SMOOTHING = 0.4;
+
+function loadSmoothing(): number {
+  try {
+    if (typeof localStorage === "undefined") return DEFAULT_SMOOTHING;
+    const v = Number(localStorage.getItem(SMOOTH_KEY) ?? "NaN");
+    return Number.isFinite(v) ? Math.min(1, Math.max(0, v)) : DEFAULT_SMOOTHING;
+  } catch {
+    return DEFAULT_SMOOTHING;
+  }
+}
+
+function saveSmoothing(v: number) {
+  try {
+    localStorage.setItem(SMOOTH_KEY, String(v));
+  } catch {
+    /* private mode */
   }
 }
 

@@ -1,0 +1,202 @@
+import type { Page } from "@playwright/test";
+import { expect, test } from "./fixtures";
+
+/**
+ * Selecting across layers (the default) or on one layer, dragging layers into a new order,
+ * and line smoothing (steadier, leaner strokes; the setting is kept).
+ */
+test.skip(({ browserName }) => browserName !== "chromium", "covered in Chromium");
+test.use({ viewport: { width: 1280, height: 800 } });
+
+const handle = <T>(page: Page, fn: string, ...args: number[]) =>
+  page.evaluate(
+    ([f, a]) =>
+      (
+        (window as unknown as { __dtStudio: Record<string, (...x: number[]) => unknown> })
+          .__dtStudio[f as string] as (...x: number[]) => T
+      )(...(a as number[])),
+    [fn, args] as const,
+  ) as Promise<T>;
+const at = async (page: Page, x: number, y: number) =>
+  (await handle<{ x: number; y: number }>(page, "toClient", x, y))!;
+const colour = (page: Page, x: number, y: number) => handle<number | null>(page, "colorAt", x, y);
+const rgb = (c: number | null) => [(c! >> 16) & 255, (c! >> 8) & 255, c! & 255];
+const near = (c: number | null, want: number, tol = 24) =>
+  rgb(c).every((v, i) => Math.abs(v - rgb(want)[i]) <= tol);
+const INK = 0x101014;
+const WHITE = 0xffffff;
+const names = async (page: Page) =>
+  (await handle<{ name: string; ops: number }[]>(page, "layerOps")).map((l) => l.name);
+
+async function drag(page: Page, from: [number, number], to: [number, number], steps = 12) {
+  const a = await at(page, ...from);
+  const b = await at(page, ...to);
+  await page.mouse.move(a.x, a.y);
+  await page.mouse.down();
+  for (let i = 1; i <= steps; i++)
+    await page.mouse.move(a.x + ((b.x - a.x) * i) / steps, a.y + ((b.y - a.y) * i) / steps);
+  await page.mouse.up();
+}
+
+async function open(page: Page, id: { toString(): string }) {
+  await page.goto(`/canvas/${id}?e2e=1`);
+  await expect(page.getByTestId("workspace")).toHaveAttribute("data-status", "ready", {
+    timeout: 45_000,
+  });
+}
+
+test("select picks from every layer by default, or keeps to the current one", async ({
+  page,
+  makeUser,
+  signIn,
+  seedProject,
+}) => {
+  const ada = await makeUser("Ada");
+  const id = await seedProject(ada, { name: "Layers", canvasWidth: 800, canvasHeight: 600 });
+  await signIn(page, ada);
+  await open(page, id);
+  await page.getByRole("slider", { name: /Size/ }).fill(String(Math.sqrt(16)));
+
+  // One line on Layer 1, one on a new layer above it.
+  await drag(page, [100, 200], [300, 200], 16);
+  await page.getByRole("button", { name: "Add layer" }).click();
+  await expect.poll(() => names(page)).toEqual(["Layer 2", "Layer 1"]);
+  await drag(page, [100, 300], [300, 300], 16);
+  await expect
+    .poll(() => handle<{ ops: number }[]>(page, "layerOps"))
+    .toEqual([
+      { name: "Layer 2", ops: 1 },
+      { name: "Layer 1", ops: 1 },
+    ]);
+
+  // All layers (the default): a box around both picks both.
+  await page.keyboard.press("v");
+  await expect(page.getByRole("radio", { name: "All layers" })).toHaveAttribute(
+    "aria-checked",
+    "true",
+  );
+  await drag(page, [80, 150], [320, 350]);
+  await expect(page.getByText("2 selected · 2 layers")).toBeVisible();
+  await drag(page, [200, 250], [500, 250]);
+  await page.getByTestId("selection-done").filter({ visible: true }).click();
+  for (const y of [200, 300]) {
+    await expect.poll(async () => near(await colour(page, 450, y), INK)).toBe(true);
+    expect(near(await colour(page, 200, y), WHITE)).toBe(true);
+  }
+  // Each stayed on its own layer; one undo puts both back.
+  expect(await handle<{ ops: number }[]>(page, "layerOps")).toEqual([
+    { name: "Layer 2", ops: 1 },
+    { name: "Layer 1", ops: 1 },
+  ]);
+  await page.getByRole("button", { name: /^Undo/ }).first().click();
+  for (const y of [200, 300])
+    await expect.poll(async () => near(await colour(page, 200, y), INK)).toBe(true);
+
+  // This layer: the same box picks only what's on Layer 2 (the current one).
+  await page.getByRole("radio", { name: "This layer" }).click();
+  await drag(page, [80, 150], [320, 350]);
+  await expect(page.getByText("1 selected", { exact: true })).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(page.getByText("1 selected", { exact: true })).toBeHidden();
+  // The choice is kept.
+  await page.reload();
+  await expect(page.getByTestId("workspace")).toHaveAttribute("data-status", "ready", {
+    timeout: 45_000,
+  });
+  await page.keyboard.press("v");
+  await expect(page.getByRole("radio", { name: "This layer" })).toHaveAttribute(
+    "aria-checked",
+    "true",
+  );
+});
+
+test("layers are dragged into a new order, in one undo step", async ({
+  page,
+  makeUser,
+  signIn,
+  seedProject,
+}) => {
+  const ada = await makeUser("Ada");
+  const id = await seedProject(ada, { name: "Order", canvasWidth: 800, canvasHeight: 600 });
+  await signIn(page, ada);
+  await open(page, id);
+  await page.getByRole("button", { name: "Add layer" }).click();
+  await page.getByRole("button", { name: "Add layer" }).click();
+  await expect.poll(() => names(page)).toEqual(["Layer 3", "Layer 2", "Layer 1"]);
+
+  // Drag Layer 1 (bottom) to the top.
+  const rows = page.getByTestId("layer-row");
+  const grip = rows.nth(2).getByTestId("layer-grip");
+  const g = (await grip.boundingBox())!;
+  const top = (await rows.nth(0).boundingBox())!;
+  await page.mouse.move(g.x + g.width / 2, g.y + g.height / 2);
+  await page.mouse.down();
+  const dy = top.y - g.y;
+  for (let i = 1; i <= 10; i++)
+    await page.mouse.move(g.x + g.width / 2, g.y + g.height / 2 + (dy * i) / 10);
+  // While dragging, the others make room.
+  await expect(page.getByTestId("layer-list")).toHaveAttribute("data-dragging", "true");
+  await page.mouse.up();
+  await expect.poll(() => names(page)).toEqual(["Layer 1", "Layer 3", "Layer 2"]);
+  await expect(rows.first()).toContainText("Layer 1");
+
+  await page.getByRole("button", { name: /^Undo/ }).first().click();
+  await expect.poll(() => names(page)).toEqual(["Layer 3", "Layer 2", "Layer 1"]);
+
+  // From the keyboard: the grip moves its layer with ↑ ↓.
+  await rows.nth(1).getByTestId("layer-grip").focus();
+  await page.keyboard.press("ArrowUp");
+  await expect.poll(() => names(page)).toEqual(["Layer 2", "Layer 3", "Layer 1"]);
+});
+
+test("line smoothing makes a shaky line steadier and leaner; the setting is kept", async ({
+  page,
+  makeUser,
+  signIn,
+  seedProject,
+}) => {
+  const ada = await makeUser("Ada");
+  const id = await seedProject(ada, { name: "Smooth", canvasWidth: 800, canvasHeight: 600 });
+  await signIn(page, ada);
+  await open(page, id);
+
+  const shaky = async (y: number) => {
+    const a = await at(page, 100, y);
+    const b = await at(page, 600, y);
+    await page.mouse.move(a.x, a.y);
+    await page.mouse.down();
+    for (let i = 1; i <= 100; i++)
+      await page.mouse.move(a.x + ((b.x - a.x) * i) / 100, a.y + (i % 2 ? 1.6 : -1.6));
+    await page.mouse.up();
+    await expect
+      .poll(
+        async () => (await handle<{ samples: number } | null>(page, "lastStroke"))?.samples ?? 0,
+      )
+      .toBeGreaterThan(0);
+    return (await handle<{ samples: number; stray: number }>(page, "lastStroke"))!;
+  };
+  const button = page.getByTestId("smoothing-button");
+  await expect(button).toHaveAttribute("aria-label", "Line smoothing: 40%");
+
+  await button.click();
+  await page.getByRole("button", { name: "Off", exact: true }).click();
+  await expect(button).toHaveAttribute("aria-label", "Line smoothing: off");
+  await page.keyboard.press("Escape");
+  const off = await shaky(200);
+
+  await button.click();
+  await page.getByRole("button", { name: "Strong", exact: true }).click();
+  await page.keyboard.press("Escape");
+  const strong = await shaky(400);
+  expect(strong.samples).toBeLessThan(off.samples / 2);
+  expect(strong.stray).toBeLessThan(off.stray);
+
+  await page.reload();
+  await expect(page.getByTestId("workspace")).toHaveAttribute("data-status", "ready", {
+    timeout: 45_000,
+  });
+  await expect(page.getByTestId("smoothing-button")).toHaveAttribute(
+    "aria-label",
+    "Line smoothing: 80%",
+  );
+});

@@ -220,6 +220,7 @@ const layerPropsCheck = object({
   deleted: bool,
   createdBy: str(1, 64),
   createdAt: int(0, Number.MAX_SAFE_INTEGER),
+  kind: optional(literal("image")),
 });
 export const validateLayerProps = (v: unknown) => run<LayerProps>(layerPropsCheck, v);
 

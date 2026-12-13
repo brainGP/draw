@@ -8,7 +8,17 @@ import { DropdownMenu, Popover } from "radix-ui";
 import {
   AlertTriangle,
   ArrowLeft,
+  ArrowLeftRight,
+  ArrowUpDown,
   Brush,
+  Check,
+  Copy,
+  ImagePlus,
+  RotateCcw,
+  RotateCw,
+  SquareDashedMousePointer,
+  Spline,
+  Trash,
   Eraser,
   Hand,
   Keyboard,
@@ -26,8 +36,9 @@ import {
   ZoomOut,
 } from "lucide-react";
 import { createDrawingStartedNotifier, syncDrawingStarted } from "@/lib/drawing/drawing-started";
-import { Studio, type StudioState, type ToolId } from "@/lib/drawing/studio";
+import { IMAGE_LAYER_BLOCK, Studio, type StudioState, type ToolId } from "@/lib/drawing/studio";
 import { CanvasHome } from "./canvas-home";
+import { PaintCover } from "./paint-cover";
 import {
   comboFromEvent,
   comboText,
@@ -53,6 +64,7 @@ import {
   OpacitySlider,
   PanelSlab,
   SizeSlider,
+  SmoothingSlider,
 } from "./panels";
 import { iconButtonClasses } from "@/components/ui/icon-button";
 import { buttonClasses } from "@/components/ui/button";
@@ -75,6 +87,7 @@ async function uploadThumbnail(projectId: string, body: Blob) {
 }
 
 const TOOLS: { id: ToolId & ShortcutId; label: string; icon: typeof Brush }[] = [
+  { id: "select", label: "Select", icon: SquareDashedMousePointer },
   { id: "brush", label: "Brush", icon: Brush },
   { id: "eraser", label: "Eraser", icon: Eraser },
   { id: "lasso", label: "Lasso fill", icon: Lasso },
@@ -221,6 +234,36 @@ export function WorkspaceShell({
 
   const toolLabel = useMemo(() => TOOLS.find((t) => t.id === state.tool)?.label, [state.tool]);
 
+  // Adding pictures: the file picker, dropping files on the canvas, pasting an image.
+  const fileRef = useRef<HTMLInputElement>(null);
+  const [dropping, setDropping] = useState(false);
+  useEffect(() => {
+    studio.setImagePicker(() => fileRef.current?.click());
+    const onPaste = (e: ClipboardEvent) => {
+      const t = e.target;
+      if (
+        t instanceof HTMLElement &&
+        (t.isContentEditable || ["INPUT", "TEXTAREA"].includes(t.tagName))
+      )
+        return;
+      const file = [...(e.clipboardData?.files ?? [])].find((f) => f.type.startsWith("image/"));
+      if (!file) return;
+      e.preventDefault();
+      void studio.importImage(file);
+    };
+    window.addEventListener("paste", onPaste);
+    return () => {
+      studio.setImagePicker(null);
+      window.removeEventListener("paste", onPaste);
+    };
+  }, [studio]);
+  const canAddImage = state.status === "ready" && !state.readOnly;
+  const hasImageFile = (e: React.DragEvent) => [...e.dataTransfer.types].includes("Files");
+
+  // Right-click menu at the pointer (mouse only: a long press on touch is for drawing).
+  const [menuAt, setMenuAt] = useState<{ x: number; y: number } | null>(null);
+  const lastPointer = useRef<string>("mouse");
+
   return (
     <HintProvider>
       <div
@@ -228,21 +271,80 @@ export function WorkspaceShell({
         data-testid="workspace"
         data-status={state.status}
         data-tool={state.tool}
+        onDragOver={(e) => {
+          if (!canAddImage || !hasImageFile(e)) return;
+          e.preventDefault();
+          e.dataTransfer.dropEffect = "copy";
+          if (!dropping) setDropping(true);
+        }}
+        onDragLeave={(e) => {
+          if (e.currentTarget === e.target) setDropping(false);
+        }}
+        onDrop={(e) => {
+          setDropping(false);
+          if (!canAddImage || !hasImageFile(e)) return;
+          e.preventDefault();
+          const file = [...e.dataTransfer.files].find((f) => f.type.startsWith("image/"));
+          if (file) void studio.importImage(file);
+        }}
       >
+        <input
+          ref={fileRef}
+          type="file"
+          accept="image/png,image/jpeg,image/webp,image/gif"
+          className="hidden"
+          data-testid="image-file"
+          onChange={(e) => {
+            const file = e.target.files?.[0];
+            e.target.value = "";
+            if (file) void studio.importImage(file);
+          }}
+        />
         <canvas
           ref={canvasRef}
           data-testid="artboard"
           aria-label={`${project.name}: drawing canvas, ${project.canvasWidth} by ${project.canvasHeight} pixels. Current tool: ${toolLabel}.`}
           role="img"
+          onPointerDown={(e) => {
+            lastPointer.current = e.pointerType;
+          }}
+          onContextMenu={(e) => {
+            e.preventDefault();
+            if (lastPointer.current !== "mouse" || state.status !== "ready") return;
+            setMenuAt({ x: e.clientX, y: e.clientY });
+          }}
           className={cn(
             "absolute inset-0 h-full w-full touch-none",
             state.tool === "hand" || state.spacePan
               ? "cursor-grab active:cursor-grabbing"
-              : state.blocked && brushy
+              : state.blocked && (brushy || state.tool === "lasso" || state.tool === "fill")
                 ? "cursor-not-allowed"
-                : "cursor-crosshair",
+                : state.tool === "select"
+                  ? "cursor-default"
+                  : "cursor-crosshair",
           )}
         />
+        {menuAt && (
+          <CanvasMenu studio={studio} state={state} at={menuAt} onClose={() => setMenuAt(null)} />
+        )}
+        {dropping && (
+          <div
+            aria-hidden
+            className="pointer-events-none absolute inset-3 z-[25] flex items-center justify-center rounded-slab border-2 border-dashed border-midnight/40 bg-paper/50"
+          >
+            <p className="flex items-center gap-2 rounded-full bg-midnight px-5 py-3 text-sm font-semibold text-paper">
+              <ImagePlus size={18} aria-hidden /> Drop to add the image as a new layer
+            </p>
+          </div>
+        )}
+        {state.importing && (
+          <p
+            role="status"
+            className="pointer-events-none absolute top-[74px] left-1/2 z-20 flex -translate-x-1/2 items-center gap-2 rounded-full bg-midnight px-4 py-2 text-[13px] font-semibold text-paper"
+          >
+            <Spinner size={14} /> Adding image…
+          </p>
+        )}
         {/* Other people's strokes in progress (rooms); never receives input. */}
         <canvas
           ref={liveRef}
@@ -283,7 +385,10 @@ export function WorkspaceShell({
           {TOOLS.map((t) => (
             <ToolButton key={t.id} studio={studio} state={state} tool={t} />
           ))}
-          <div className="my-1 h-px w-6 bg-midnight/10" aria-hidden />
+          <div
+            className="my-1 h-px w-6 bg-midnight/10 [@media(max-height:440px)]:my-0.5!"
+            aria-hidden
+          />
           <Popover.Root>
             <Popover.Anchor asChild>
               <div className="p-0.5">
@@ -363,6 +468,11 @@ export function WorkspaceShell({
               </button>
             </div>
           )}
+          {state.tool === "select" && !state.readOnly && (
+            <div className="flex justify-center">
+              <SelectOptions studio={studio} state={state} compact />
+            </div>
+          )}
           {state.tool === "fill" && !state.readOnly && (
             <div
               data-testid="fill-strip"
@@ -435,6 +545,7 @@ export function WorkspaceShell({
                     <BrushMenu studio={studio} state={state} presets={presets} />
                     <SizeSlider studio={studio} state={state} />
                     <OpacitySlider studio={studio} state={state} />
+                    <SmoothingSlider studio={studio} state={state} />
                   </div>
                 </PanelSlab>
               )}
@@ -444,6 +555,13 @@ export function WorkspaceShell({
           </div>
         )}
 
+        <PaintCover
+          studio={studio}
+          painting={state.painting}
+          width={project.canvasWidth}
+          height={project.canvasHeight}
+          thumbnailUrl={project.thumbnailUrl}
+        />
         {state.status === "loading" && (
           // Under the bars and panels (they're usable at once): the artboard's shape at its
           // real proportions while the drawing loads, then the canvas takes its place.
@@ -534,24 +652,471 @@ function ToolOptions({
   return (
     <div
       data-testid="tool-options"
-      className="pointer-events-auto flex h-14 w-full max-w-[560px] min-w-0 items-center gap-3 rounded-full bg-paper p-2 pr-4"
+      className="pointer-events-auto flex h-14 w-full max-w-[600px] min-w-0 items-center gap-3 rounded-full bg-paper p-2 pr-2"
     >
       {(state.tool === "lasso" || state.tool === "fill") && (
         <ColorPair state={state} studio={studio} size="sm" />
       )}
-      {state.tool === "fill" ? (
+      {state.tool === "select" ? (
+        <SelectOptions studio={studio} state={state} />
+      ) : state.tool === "fill" ? (
         <FillOptionsBar studio={studio} state={state} />
       ) : brushy ? (
         <>
           <BrushMenu studio={studio} state={state} presets={presets} />
           <SizeSlider studio={studio} state={state} compact />
           <OpacitySlider studio={studio} state={state} compact />
+          <SmoothingButton studio={studio} state={state} />
         </>
       ) : (
         <p className="truncate px-3 text-[13px] font-semibold text-dim">{hint}</p>
       )}
     </div>
   );
+}
+
+/**
+ * Line smoothing in the brush bar: a small button showing how strong it is, opening a slider.
+ * Off: the button goes quiet.
+ */
+function SmoothingButton({ studio, state }: { studio: Studio; state: StudioState }) {
+  const on = state.smoothing > 0;
+  return (
+    <Popover.Root>
+      <Hint label="Line smoothing" side="top">
+        <Popover.Trigger
+          data-testid="smoothing-button"
+          aria-label={`Line smoothing: ${on ? `${Math.round(state.smoothing * 100)}%` : "off"}`}
+          className={cn(
+            "flex h-10 shrink-0 items-center gap-1.5 rounded-full px-3 text-[12px] font-bold tabular-nums transition-colors",
+            on ? "bg-daylight text-midnight hover:bg-elev" : "text-dim hover:bg-daylight",
+          )}
+        >
+          <Spline size={16} aria-hidden />
+          {on ? `${Math.round(state.smoothing * 100)}%` : "Off"}
+        </Popover.Trigger>
+      </Hint>
+      <Popover.Portal>
+        <Popover.Content
+          side="top"
+          align="end"
+          sideOffset={12}
+          className="dt-float z-40 w-[280px] rounded-card bg-paper p-4 shadow-[0_18px_48px_-18px_rgba(16,16,20,0.45)] outline-none data-[state=closed]:animate-[pop-out_90ms_ease-in_both] data-[state=open]:animate-[pop-in_150ms_cubic-bezier(.2,.9,.3,1.15)]"
+        >
+          <SmoothingSlider studio={studio} state={state} />
+          <p className="mt-3 text-[12px] leading-snug text-dim">
+            Steadies your hand while you draw, then tidies the line when you lift. Off draws exactly
+            what you move.
+          </p>
+          <div className="mt-3 flex gap-1.5">
+            {[0, 0.4, 0.8].map((v) => (
+              <button
+                key={v}
+                type="button"
+                onClick={() => studio.setSmoothing(v)}
+                className={cn(
+                  "h-8 flex-1 rounded-full text-[12px] font-bold",
+                  state.smoothing === v ? "bg-midnight text-sunshine" : "bg-daylight hover:bg-elev",
+                )}
+              >
+                {v === 0 ? "Off" : v === 0.4 ? "Light" : "Strong"}
+              </button>
+            ))}
+          </div>
+        </Popover.Content>
+      </Popover.Portal>
+    </Popover.Root>
+  );
+}
+
+/* ------------------------------------------------------------- selection */
+
+/**
+ * The select tool's options: what to do with the selection (flip, turn, copy, delete,
+ * Cancel, Done), or, with nothing selected, how to select and shortcuts to select all or add
+ * a picture. Desktop: inside the options pill. Phones (`compact`): its own pill.
+ */
+function SelectOptions({
+  studio,
+  state,
+  compact,
+}: {
+  studio: Studio;
+  state: StudioState;
+  compact?: boolean;
+}) {
+  const sel = state.selection;
+  const btn = iconButtonClasses({ className: compact ? "size-10 max-[389px]:size-9" : "" });
+  const body = sel ? (
+    <>
+      {!compact && (
+        <span className="shrink-0 pl-2 text-[13px] font-semibold whitespace-nowrap">
+          {sel.image
+            ? "Image"
+            : `${sel.count} selected${sel.layers.length > 1 ? ` · ${sel.layers.length} layers` : ""}`}
+        </span>
+      )}
+      <span className="flex min-w-0 items-center gap-0.5">
+        <IconAction
+          label="Flip horizontally"
+          onClick={() => studio.flipSelection("h")}
+          className={btn}
+        >
+          <ArrowLeftRight size={18} />
+        </IconAction>
+        <IconAction
+          label="Flip vertically"
+          onClick={() => studio.flipSelection("v")}
+          className={btn}
+        >
+          <ArrowUpDown size={18} />
+        </IconAction>
+        <IconAction label="Rotate 90°" onClick={() => studio.rotateSelection(90)} className={btn}>
+          <RotateCw size={18} />
+        </IconAction>
+        <IconAction
+          label="Duplicate"
+          shortcut="duplicate"
+          onClick={() => void studio.duplicateSelection()}
+          className={btn}
+        >
+          <Copy size={18} />
+        </IconAction>
+        <IconAction
+          label="Delete"
+          shortcut="deleteSelection"
+          onClick={() => studio.deleteSelection()}
+          className={btn}
+        >
+          <Trash size={18} />
+        </IconAction>
+      </span>
+      <span className="flex-1" />
+      <button
+        type="button"
+        onClick={() => studio.cancelSelection()}
+        data-testid="selection-cancel"
+        className="h-10 shrink-0 rounded-full px-3 text-[13px] font-semibold hover:bg-daylight max-[389px]:px-2"
+      >
+        Cancel
+      </button>
+      <button
+        type="button"
+        onClick={() => void studio.commitSelection()}
+        data-testid="selection-done"
+        className="flex h-10 shrink-0 items-center gap-1.5 rounded-full bg-midnight px-4 text-[13px] font-semibold text-sunshine max-[389px]:px-3"
+      >
+        <Check size={16} aria-hidden /> Done
+      </button>
+    </>
+  ) : (
+    <>
+      <p className="min-w-0 flex-1 truncate px-3 text-[13px] font-semibold text-dim max-[429px]:pr-1 max-[429px]:pl-2">
+        {compact ? (
+          <>
+            <span className="max-[429px]:hidden">Drag around what you drew</span>
+            <span className="hidden max-[429px]:inline">Drag to select</span>
+          </>
+        ) : (
+          "Drag a box · Shift adds · Alt takes away"
+        )}
+      </p>
+      <ScopeSwitch studio={studio} state={state} />
+      <button
+        type="button"
+        onClick={() => studio.selectAll()}
+        className="h-10 shrink-0 rounded-full px-3 text-[13px] font-semibold hover:bg-daylight"
+      >
+        Select all
+      </button>
+      <IconAction
+        label="Add an image"
+        shortcut="importImage"
+        onClick={() => studio.pickImage()}
+        className={btn}
+        disabled={state.importing}
+      >
+        <ImagePlus size={18} />
+      </IconAction>
+    </>
+  );
+  if (!compact) return body;
+  return (
+    <div
+      data-testid="select-strip"
+      className="flex w-full items-center gap-1 rounded-full bg-paper p-1.5"
+    >
+      {body}
+    </div>
+  );
+}
+
+/** What the select tool picks from: every layer (the default) or only the current one. */
+function ScopeSwitch({ studio, state }: { studio: Studio; state: StudioState }) {
+  const opts = [
+    { id: "all", label: "All layers", short: "All" },
+    { id: "layer", label: "This layer", short: "Layer" },
+  ] as const;
+  return (
+    <div
+      role="radiogroup"
+      aria-label="Select from"
+      data-testid="select-scope"
+      className="relative flex h-9 shrink-0 items-center rounded-full bg-daylight p-0.5"
+    >
+      {/* The thumb slides between the two. */}
+      <span
+        aria-hidden
+        className="absolute inset-y-0.5 left-0.5 w-[calc(50%-2px)] rounded-full bg-midnight transition-transform duration-200 ease-[cubic-bezier(.2,.9,.3,1.1)]"
+        style={{ transform: state.selectScope === "layer" ? "translateX(100%)" : "none" }}
+      />
+      {opts.map((o) => {
+        const on = state.selectScope === o.id;
+        return (
+          <button
+            key={o.id}
+            type="button"
+            role="radio"
+            aria-checked={on}
+            aria-label={o.label}
+            onClick={() => studio.setSelectScope(o.id)}
+            className={cn(
+              "relative z-[1] h-8 w-[72px] rounded-full text-[12px] font-bold transition-colors max-[429px]:w-14",
+              on ? "text-sunshine" : "text-midnight/70 hover:text-midnight",
+            )}
+          >
+            <span className="max-[429px]:hidden">{o.label}</span>
+            <span className="hidden max-[429px]:inline">{o.short}</span>
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
+function IconAction({
+  label,
+  shortcut,
+  onClick,
+  className,
+  disabled,
+  children,
+}: {
+  label: string;
+  shortcut?: ShortcutId;
+  onClick: () => void;
+  className?: string;
+  disabled?: boolean;
+  children: ReactNode;
+}) {
+  const combo = useShortcut(shortcut);
+  return (
+    <Hint label={label} shortcut={shortcut} side="top">
+      <button
+        type="button"
+        aria-label={combo ? `${label} (${comboText(combo)})` : label}
+        onClick={onClick}
+        disabled={disabled}
+        className={cn(className, "disabled:opacity-40")}
+      >
+        {children}
+      </button>
+    </Hint>
+  );
+}
+
+/** Right-click on the canvas: the actions for here and now, at the pointer. */
+function CanvasMenu({
+  studio,
+  state,
+  at,
+  onClose,
+}: {
+  studio: Studio;
+  state: StudioState;
+  at: { x: number; y: number };
+  onClose: () => void;
+}) {
+  const sel = state.selection;
+  const ro = state.readOnly;
+  return (
+    <DropdownMenu.Root open onOpenChange={(o) => !o && onClose()} modal={false}>
+      <DropdownMenu.Trigger asChild>
+        <span
+          aria-hidden
+          className="pointer-events-none fixed size-0"
+          style={{ left: at.x, top: at.y }}
+        />
+      </DropdownMenu.Trigger>
+      <DropdownMenu.Portal>
+        <DropdownMenu.Content
+          align="start"
+          side="bottom"
+          sideOffset={2}
+          collisionPadding={12}
+          aria-label="Canvas actions"
+          data-testid="canvas-menu"
+          className={menuClasses.content}
+        >
+          {sel ? (
+            <>
+              <MenuItem
+                label="Done"
+                icon={<Check size={15} />}
+                onSelect={() => void studio.commitSelection()}
+                testId="menu-done"
+              />
+              <MenuItem
+                label="Cancel"
+                icon={<X size={15} />}
+                onSelect={() => studio.cancelSelection()}
+              />
+              <DropdownMenu.Separator className={menuClasses.separator} />
+              <MenuItem
+                label="Flip horizontally"
+                icon={<ArrowLeftRight size={15} />}
+                onSelect={() => studio.flipSelection("h")}
+              />
+              <MenuItem
+                label="Flip vertically"
+                icon={<ArrowUpDown size={15} />}
+                onSelect={() => studio.flipSelection("v")}
+              />
+              <MenuItem
+                label="Rotate 90° right"
+                icon={<RotateCw size={15} />}
+                onSelect={() => studio.rotateSelection(90)}
+              />
+              <MenuItem
+                label="Rotate 90° left"
+                icon={<RotateCcw size={15} />}
+                onSelect={() => studio.rotateSelection(-90)}
+              />
+              <DropdownMenu.Separator className={menuClasses.separator} />
+              <MenuItem
+                label="Duplicate"
+                icon={<Copy size={15} />}
+                shortcut="duplicate"
+                onSelect={() => void studio.duplicateSelection()}
+              />
+              <MenuItem
+                label="Delete"
+                icon={<Trash size={15} />}
+                shortcut="deleteSelection"
+                danger
+                onSelect={() => studio.deleteSelection()}
+                testId="menu-delete"
+              />
+            </>
+          ) : (
+            <>
+              <MenuItem
+                label="Undo"
+                icon={<Undo2 size={15} />}
+                shortcut="undo"
+                disabled={!state.canUndo}
+                onSelect={() => studio.undo()}
+              />
+              <MenuItem
+                label="Redo"
+                icon={<Redo2 size={15} />}
+                shortcut="redo"
+                disabled={!state.canRedo}
+                onSelect={() => studio.redo()}
+              />
+              <DropdownMenu.Separator className={menuClasses.separator} />
+              <MenuItem
+                label="Select"
+                icon={<SquareDashedMousePointer size={15} />}
+                shortcut="select"
+                disabled={ro}
+                onSelect={() => studio.setTool("select")}
+              />
+              <MenuItem
+                label={state.selectScope === "layer" ? "Select all on this layer" : "Select all"}
+                shortcut="selectAll"
+                disabled={ro}
+                onSelect={() => studio.selectAll()}
+                testId="menu-select-all"
+              />
+              <MenuItem
+                label="Brush"
+                icon={<Brush size={15} />}
+                shortcut="brush"
+                disabled={ro}
+                onSelect={() => studio.setTool("brush")}
+              />
+              <MenuItem
+                label="Eraser"
+                icon={<Eraser size={15} />}
+                shortcut="eraser"
+                disabled={ro}
+                onSelect={() => studio.setTool("eraser")}
+              />
+              <MenuItem
+                label="Pick colour here"
+                icon={<Pipette size={15} />}
+                disabled={ro}
+                onSelect={() => studio.pickColorAt(at.x, at.y)}
+              />
+              <DropdownMenu.Separator className={menuClasses.separator} />
+              <MenuItem
+                label="Add an image…"
+                icon={<ImagePlus size={15} />}
+                shortcut="importImage"
+                disabled={ro || state.importing}
+                onSelect={() => studio.pickImage()}
+              />
+              <MenuItem
+                label="Fit to screen"
+                icon={<Maximize size={15} />}
+                shortcut="fit"
+                onSelect={() => studio.fit()}
+              />
+            </>
+          )}
+        </DropdownMenu.Content>
+      </DropdownMenu.Portal>
+    </DropdownMenu.Root>
+  );
+}
+
+function MenuItem({
+  label,
+  icon,
+  shortcut,
+  onSelect,
+  disabled,
+  danger,
+  testId,
+}: {
+  label: string;
+  icon?: ReactNode;
+  shortcut?: ShortcutId;
+  onSelect: () => void;
+  disabled?: boolean;
+  danger?: boolean;
+  testId?: string;
+}) {
+  return (
+    <DropdownMenu.Item
+      className={cn(menuClasses.item, danger && menuClasses.danger)}
+      disabled={disabled}
+      onSelect={onSelect}
+      data-testid={testId}
+    >
+      <span className="flex w-4 justify-center" aria-hidden>
+        {icon}
+      </span>
+      <span className="flex-1">{label}</span>
+      {shortcut && <MenuKbd id={shortcut} />}
+    </DropdownMenu.Item>
+  );
+}
+
+function MenuKbd({ id }: { id: ShortcutId }) {
+  const combo = useShortcut(id);
+  return combo ? <kbd className="text-[12px] text-paper/60">{comboText(combo)}</kbd> : null;
 }
 
 /* ---------------------------------------------------------------- top bar */
@@ -661,8 +1226,9 @@ function TopBar({
         />
       </div>
       {/* Bottom-left corner, out of the way of drawing (keyboards only: hidden on phones). */}
-      {/* Same padding and button size as the tool rail above it. */}
-      <div className="pointer-events-auto fixed bottom-3 left-3 z-20 rounded-full bg-paper p-1.5 max-md:hidden">
+      {/* Same padding and button size as the tool rail above it. On very short screens the
+          rail needs the whole side (the dialog is still on "?"). */}
+      <div className="pointer-events-auto fixed bottom-3 left-3 z-20 rounded-full bg-paper p-1.5 max-md:hidden [@media(max-height:440px)]:hidden">
         <BarButton
           label="Keyboard shortcuts"
           shortcut="shortcuts"
@@ -809,7 +1375,9 @@ function ToolButton({
         onClick={() => studio.setTool(tool.id)}
         className={cn(
           "flex shrink-0 items-center justify-center rounded-full transition-colors disabled:opacity-30",
-          compact ? "size-11 max-[359px]:size-9" : "size-11 [@media(max-height:560px)]:size-9",
+          compact
+            ? "size-10 max-[389px]:size-9 max-[339px]:size-8"
+            : "size-11 [@media(max-height:440px)]:size-8! [@media(max-height:560px)]:size-9",
           active ? "bg-midnight text-sunshine" : "hover:bg-daylight",
         )}
       >
@@ -857,7 +1425,13 @@ function Notices({
   const [penDismissed, setPenDismissed] = useState(false);
   const [largeDismissed, setLargeDismissed] = useState(false);
   const [problemDismissed, setProblemDismissed] = useState<string | null>(null);
-  const items: { key: string; text: string; tone: "info" | "warn"; dismiss?: () => void }[] = [];
+  const items: {
+    key: string;
+    text: string;
+    tone: "info" | "warn";
+    dismiss?: () => void;
+    action?: { label: string; onClick: () => void };
+  }[] = [];
   if (state.status === "ready" && state.save === "memory-only")
     items.push({
       key: "mem",
@@ -916,7 +1490,16 @@ function Notices({
     state.tool !== "hand" &&
     state.tool !== "eyedropper"
   )
-    items.push({ key: "blocked", tone: "info", text: blockedText(state.blocked) });
+    items.push(
+      state.blocked === IMAGE_LAYER_BLOCK
+        ? {
+            key: "blocked",
+            tone: "info",
+            text: "Image layers can't be drawn on.",
+            action: { label: "Draw on a new layer", onClick: () => studio.addLayer() },
+          }
+        : { key: "blocked", tone: "info", text: blockedText(state.blocked) },
+    );
   if (!items.length) return null;
   return (
     <div className="pointer-events-none absolute inset-x-3 bottom-[132px] z-20 flex flex-col items-center gap-2 md:bottom-20">
@@ -930,6 +1513,15 @@ function Notices({
           )}
         >
           <span className="py-0.5">{n.text}</span>
+          {n.action && (
+            <button
+              type="button"
+              onClick={n.action.onClick}
+              className="h-8 shrink-0 rounded-full bg-sunshine px-3 text-[13px] font-semibold text-midnight"
+            >
+              {n.action.label}
+            </button>
+          )}
           {n.dismiss && (
             <button
               type="button"

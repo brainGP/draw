@@ -31,6 +31,8 @@ export type LayerProps = {
   deleted: boolean;
   createdBy: string;
   createdAt: number;
+  /** "image": an imported picture. Its ops are placed patches; it isn't drawn on. */
+  kind?: "image";
 };
 
 export type LayerView = LayerProps & { id: string; opCount: number };

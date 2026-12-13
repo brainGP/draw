@@ -30,6 +30,7 @@ import { concatSamples } from "../stroke/samples";
 import { decodeSamples } from "../stroke/smp1";
 import { polygonPatch } from "./polygon";
 import { planLayer, type LayerPlan, type RenderSource, type StrokeSource } from "./sources";
+import { placedPatch } from "./placed";
 import { GLState, type BlendMode } from "./state";
 import {
   ATLAS_LEVELS,
@@ -67,6 +68,11 @@ export type RendererStatus = "ready" | "restoring" | "unsupported";
 export type RendererOptions = {
   store: YDocStore;
   blobs: BlobStore | null;
+  /**
+   * Decodes blobs the engine's own PNG decoder can't (WebP: imported pictures), to straight
+   * RGBA. The web app passes one built on createImageBitmap.
+   */
+  decodeImage?: (bytes: Uint8Array, mime: string) => Promise<DecodedImage>;
   /** Max resident tiles (GPU budget). Default: tier T3, the conservative budget (Perf §8.2). */
   tileBudget?: number;
   /** Max ms of tile rasterization per frame (Perf §8.3 chunked replay). */
@@ -239,7 +245,7 @@ export class Renderer {
   private waiters: (() => void)[] = [];
   private destroyed = false;
   private readonly unsub: (() => void)[] = [];
-  private readonly rasterBudgetMs: number;
+  private rasterBudgetMs: number;
   private readonly pasteboard: [number, number, number, number];
   private frameNo = 0;
   private needsMore = false;
@@ -280,6 +286,8 @@ export class Renderer {
       opts.blobs,
       (h) => opts.store.blobRef(h),
       () => this.onPatchLoaded(),
+      undefined,
+      opts.decodeImage,
     );
     canvas.addEventListener("webglcontextlost", this.onLost as EventListener);
     canvas.addEventListener("webglcontextrestored", this.onRestored as EventListener);
@@ -678,6 +686,113 @@ export class Renderer {
     this.requestFrame();
   }
 
+  /** Decoded pixels of a patch blob, or null while it loads (asking starts the load). */
+  patchImage(hash: string): DecodedImage | null {
+    const st = this.patches.get(hash);
+    return st.state === "ready" ? st.image : null;
+  }
+
+  /** Ops left out of each layer for now (a selection being moved draws on the overlay). */
+  private hiddenOps = new Map<string, ReadonlySet<string>>();
+
+  /**
+   * Leaves the given ops of a layer out of the picture until called again with null (or an
+   * empty set). Used while a selection is being moved: the overlay shows it instead.
+   */
+  setHiddenOps(layerId: string, opIds: Iterable<string> | null) {
+    const next = opIds ? new Set(opIds) : null;
+    if (!next?.size && !this.hiddenOps.has(layerId)) return;
+    if (next?.size) this.hiddenOps.set(layerId, next);
+    else this.hiddenOps.delete(layerId);
+    this.invalidateLayer(layerId);
+  }
+
+  /**
+   * Some ops of a layer rendered on their own, at canvas resolution, as premultiplied RGBA8
+   * (top-left origin) covering their bounds clipped to the canvas. For previews of a
+   * selection being moved. Resolves null when the renderer can't draw or nothing shows.
+   */
+  async renderOps(
+    layerId: string,
+    opIds: ReadonlySet<string>,
+    opts: { maxPixels?: number; timeoutMs?: number } = {},
+  ): Promise<{ x: number; y: number; w: number; h: number; data: Uint8Array } | null> {
+    if (!this.meta || !this.res || this.lost || this.gl.isContextLost()) return null;
+    const store = this.opts.store;
+    const ops = store.ops(layerId).filter((o) => typeof o.id === "string" && opIds.has(o.id));
+    const plan = planLayer(
+      ops,
+      (h) => store.blobRef(h),
+      (h) => store.brush(h),
+    );
+    if (!plan.sources.length) return null;
+    const W = this.meta.width;
+    const H = this.meta.height;
+    let x0 = Infinity;
+    let y0 = Infinity;
+    let x1 = -Infinity;
+    let y1 = -Infinity;
+    for (const s of plan.sources) {
+      x0 = Math.min(x0, s.x);
+      y0 = Math.min(y0, s.y);
+      x1 = Math.max(x1, s.x + s.w);
+      y1 = Math.max(y1, s.y + s.h);
+    }
+    x0 = Math.max(0, Math.floor(x0));
+    y0 = Math.max(0, Math.floor(y0));
+    x1 = Math.min(W, Math.ceil(x1));
+    y1 = Math.min(H, Math.ceil(y1));
+    if (x1 <= x0 || y1 <= y0) return null;
+    const w = x1 - x0;
+    const h = y1 - y0;
+    if (w * h > (opts.maxPixels ?? 16_777_216)) return null;
+    const tileSources = new Map<string, { tx: number; ty: number; srcs: RenderSource[] }>();
+    for (const src of plan.sources) {
+      for (const [tx, ty] of eachTile(tilesInRect(src, W, H))) {
+        const k = tileKey(tx, ty);
+        let e = tileSources.get(k);
+        if (!e) tileSources.set(k, (e = { tx, ty, srcs: [] }));
+        e.srcs.push(src);
+      }
+    }
+    const out = new Uint8Array(w * h * 4);
+    const buf = new Uint8Array(TILE_SIZE * TILE_SIZE * 4);
+    const deadline = performance.now() + (opts.timeoutMs ?? 5000);
+    const gl = this.gl;
+    for (const { tx, ty, srcs } of tileSources.values()) {
+      const key = lkey("\u0001ops", tileKey(tx, ty));
+      let res = this.rasterize(key, tx, ty, srcs, new Set());
+      while (res === "waiting" && performance.now() < deadline) {
+        await new Promise((r) => setTimeout(r, 16));
+        if (!this.res || this.lost || this.gl.isContextLost()) return null;
+        res = this.rasterize(key, tx, ty, srcs, new Set());
+      }
+      if (res !== "ok") {
+        this.ready.delete(key);
+        if (this.residency.get(key)) this.residency.release(key);
+        continue;
+      }
+      const slot = this.residency.get(key)!;
+      this.bindTileTarget(slot.page, slot.index);
+      gl.readPixels(0, 0, TILE_SIZE, TILE_SIZE, gl.RGBA, gl.UNSIGNED_BYTE, buf);
+      this.residency.release(key);
+      this.ready.delete(key);
+      this.mipsReady.delete(key);
+      const ox = tx * TILE_SIZE;
+      const oy = ty * TILE_SIZE;
+      const sx0 = Math.max(x0, ox);
+      const sy0 = Math.max(y0, oy);
+      const sx1 = Math.min(x1, ox + TILE_SIZE);
+      const sy1 = Math.min(y1, oy + TILE_SIZE);
+      for (let y = sy0; y < sy1; y++) {
+        const from = ((y - oy) * TILE_SIZE + (sx0 - ox)) * 4;
+        out.set(buf.subarray(from, from + (sx1 - sx0) * 4), ((y - y0) * w + (sx0 - x0)) * 4);
+      }
+    }
+    this.requestFrame();
+    return { x: x0, y: y0, w, h, data: out };
+  }
+
   private buildLayer(
     id: string,
     visible: boolean,
@@ -686,7 +801,10 @@ export class Renderer {
   ): LayerState {
     const store = this.opts.store;
     const keep = this.authorFilter;
-    const all = store.ops(id);
+    const hidden = this.hiddenOps.get(id);
+    const all = hidden
+      ? store.ops(id).filter((rec) => !(typeof rec.id === "string" && hidden.has(rec.id)))
+      : store.ops(id);
     const plan = planLayer(
       keep ? all.filter((rec) => keep(typeof rec.by === "string" ? rec.by : "")) : all,
       (h) => store.blobRef(h),
@@ -761,7 +879,9 @@ export class Renderer {
         ? `s:${s.opIds.join(",")}`
         : s.kind === "polygon"
           ? `g:${s.opId}`
-          : `p:${s.opId}:${s.hash}`;
+          : s.kind === "placed"
+            ? `q:${s.opId}`
+            : `p:${s.opId}:${s.hash}`;
     const a = new Map(before.map((s) => [id(s), s]));
     const b = new Map(after.map((s) => [id(s), s]));
     const out: RenderSource[] = [];
@@ -1114,6 +1234,36 @@ export class Renderer {
 
   /* --------------------------------------------------------------- frames */
 
+  /**
+   * Time per frame for building tiles (ms). Raise it while the canvas is covered by a loading
+   * screen (nothing to keep smooth), lower it back once people interact.
+   */
+  setRasterBudget(ms: number) {
+    this.rasterBudgetMs = Math.max(1, ms);
+    this.requestFrame();
+  }
+
+  /**
+   * How much of what's in view is drawn: tiles with content in the visible range of visible
+   * layers, and how many of those are built. For progress while a canvas first paints.
+   */
+  paintProgress(): { done: number; total: number } {
+    const range = this.visibleRange();
+    let done = 0;
+    let total = 0;
+    if (!range) return { done, total };
+    for (const l of this.layers) {
+      if (!l.visible || l.opacity <= 0) continue;
+      for (const [tx, ty] of eachTile(range)) {
+        const tk = tileKey(tx, ty);
+        if (!l.tileSources.has(tk)) continue;
+        total++;
+        if (this.ready.has(lkey(l.id, tk))) done++;
+      }
+    }
+    return { done, total };
+  }
+
   private isIdle() {
     return (
       !this.lost &&
@@ -1433,7 +1583,7 @@ export class Renderer {
   ): "ok" | "waiting" | "nospace" {
     const images: (DecodedImage | null)[] = [];
     for (const s of srcs) {
-      if (s.kind !== "patch") {
+      if (s.kind !== "patch" && s.kind !== "placed") {
         images.push(null);
         continue;
       }
@@ -1463,13 +1613,24 @@ export class Renderer {
         this.mergeStrokeTile(r.replayStroke, 0, s.brush);
         return;
       }
-      if (s.kind === "polygon") {
-        // Rasterized on the CPU for this tile's part of the shape (deterministic, ≡ reference).
+      if (s.kind === "polygon" || s.kind === "placed") {
+        // Rasterized on the CPU for this tile's part of the shape or the resampled picture
+        // (deterministic, ≡ reference).
         const x0 = Math.max(s.x, ox);
         const y0 = Math.max(s.y, oy);
         const x1 = Math.min(s.x + s.w, ox + TILE_SIZE);
         const y1 = Math.min(s.y + s.h, oy + TILE_SIZE);
-        const img = polygonPatch(s, x0, y0, x1 - x0, y1 - y0);
+        if (x1 <= x0 || y1 <= y0) return;
+        let img: DecodedImage | null;
+        if (s.kind === "polygon") img = polygonPatch(s, x0, y0, x1 - x0, y1 - y0);
+        else {
+          const pic = images[i];
+          if (!pic) {
+            missing++;
+            return;
+          }
+          img = placedPatch(s, pic, x0, y0, x1 - x0, y1 - y0);
+        }
         if (!img) return;
         this.state.bindFramebuffer(r.tileFbo);
         this.state.viewport(0, 0, TILE_SIZE, TILE_SIZE);

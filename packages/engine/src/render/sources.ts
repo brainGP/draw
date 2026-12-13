@@ -2,12 +2,13 @@ import { brushSupported } from "../brush/dabs";
 import type { BrushParams } from "../brush/params";
 import { classifyOp } from "../doc/schema";
 import type { BlobRef, KnownOp, OpRecord } from "../doc/types";
+import { integerTranslation, placedSource, type PlacedSource } from "./placed";
 import { polygonBBox, polygonPoints, type PolygonSource } from "./polygon";
 
 /**
  * What the renderer can draw for each op record (Engine §4.6, doc §4.3 determinism policy).
  *
- * Rendered: `fill` patches (M2), `stroke` ops with a round-tip brush (M3; continuation ops
+ * Rendered: `fill` patches (M2), placed `raster` patches (imported images, moved fills), `stroke` ops with a round-tip brush (M3; continuation ops
  * are joined into one stroke, as they were drawn), and filled `shape` polygons (the lasso fill). **Pending** until their renderers land:
  * strokes whose brush uses an eraser, texture tip, grain or velocity dynamics (M4/later), and
  * `shape`, `text`, `raster` and `clip` masks (Phase 5). Pending, unknown (newer client) and
@@ -42,7 +43,7 @@ export type StrokeSource = {
   h: number;
 };
 
-export type RenderSource = PatchSource | StrokeSource | PolygonSource;
+export type RenderSource = PatchSource | StrokeSource | PolygonSource | PlacedSource;
 
 export type LayerPlan = {
   sources: RenderSource[];
@@ -158,6 +159,31 @@ export function planLayer(
         w,
         h,
       });
+      continue;
+    }
+    // Placed patches (imported images, moved fills). Erasing raster ops are still pending.
+    if (op.k === "raster" && op.place && !op.erase) {
+      const ref = blobRef(op.place.patch);
+      if (!ref) {
+        plan.missingRef++;
+        continue;
+      }
+      const t = integerTranslation(op.place.m);
+      if (t) {
+        plan.sources.push({
+          kind: "patch",
+          opId: op.id,
+          hash: op.place.patch,
+          x: op.place.at[0] + t[0],
+          y: op.place.at[1] + t[1],
+          w: ref.w,
+          h: ref.h,
+        });
+        continue;
+      }
+      const src = placedSource(op as typeof op & { place: NonNullable<typeof op.place> }, ref);
+      if (src) plan.sources.push(src);
+      else plan.invalid++;
       continue;
     }
     if (op.k !== "fill") {

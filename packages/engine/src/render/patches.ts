@@ -27,7 +27,14 @@ export class PatchCache {
     private readonly refOf: (hash: string) => BlobRef | undefined,
     private readonly onLoaded: (hash: string) => void,
     readonly budgetBytes = 256 * 1024 * 1024,
+    /** Decoder for formats other than PNG (WebP); without it they report an error. */
+    private readonly decodeOther?: (bytes: Uint8Array, mime: string) => Promise<DecodedImage>,
   ) {}
+
+  /** Decoded pixels of a blob if they are in memory (no load is started). */
+  peek(hash: string): DecodedImage | null {
+    return this.ready.get(hash) ?? null;
+  }
 
   get residentBytes() {
     return this.bytes;
@@ -61,9 +68,16 @@ export class PatchCache {
       const ref = this.refOf(hash);
       const bytes = ref?.inline ?? (this.blobs ? await this.blobs.get(hash) : null);
       if (!bytes) next = { state: "missing" };
-      else if (ref && ref.mime !== "image/png")
-        next = { state: "error", message: `${ref.mime} patches are not decoded yet` };
-      else {
+      else if (ref && ref.mime !== "image/png") {
+        if (!this.decodeOther)
+          next = { state: "error", message: `${ref.mime} patches are not decoded here` };
+        else {
+          const image = await this.decodeOther(bytes, ref.mime);
+          if (image.w !== ref.w || image.h !== ref.h) throw new Error("decoded size differs");
+          this.decodes++;
+          next = { state: "ready", image };
+        }
+      } else {
         const image = await decodePng(bytes);
         this.decodes++;
         next = { state: "ready", image };

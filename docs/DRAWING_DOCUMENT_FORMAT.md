@@ -27,6 +27,7 @@ Y.Doc (gc: true)
 │    blend: 'normal'|'multiply'|'screen'|'overlay'|'darken'|'lighten'|'add'
 │    locked: bool               alphaLocked: bool    deleted: bool (soft delete)
 │    createdBy: userId          createdAt: epochMs
+│    kind?: 'image'                                  // an imported picture (see §4.5)
 │    ops: Y.Array<OpRecord>                          // canonical render order
 │    base?: Y.Map<tileKey, blobHash>                 // compaction checkpoint (Phase 6+)
 │    baseOps?: int                                   // number of ops folded into `base`
@@ -118,7 +119,7 @@ interface FillOp extends OpBase { k: 'fill';
 
 interface RasterOp extends OpBase { k: 'raster';   // move, transform, paste, clear
   erase?: { mask: BlobHash; at: [int, int] } | { rect: [int, int, int, int] };
-  place?: { patch: BlobHash; at: [int, int]; m?: [a,b,c,d,e,f] /*informational, for re-edit*/ } }
+  place?: { patch: BlobHash; at: [int, int]; m?: [a,b,c,d,e,f] } }   // m: picture px → canvas px
 ```
 
 **Determinism policy by kind:**
@@ -129,7 +130,21 @@ interface RasterOp extends OpBase { k: 'raster';   // move, transform, paste, cl
 | `shape`  | Geometry, through the SDF shape shader                                             | Compact, resolution-independent, SVG-exportable                                                    |
 | `text`   | **The `raster` blob**; text parameters are kept only for re-editing and SVG export | Browsers rasterize text differently (hinting, shaping), so a blob guarantees identical pixels      |
 | `fill`   | The `patch` blob                                                                   | A flood fill depends on the pixels the author saw and can't be replayed safely on a changed canvas |
-| `raster` | The blobs, with a baked transform result                                           | Resampling filters differ slightly between GPUs, so the author's baked result is the truth         |
+| `raster` | `place`: the patch through `m`, resampled on the **CPU** (§4.5); `erase`: pending  | CPU resampling in plain double arithmetic gives the same bytes on every browser and GPU            |
+
+**Placed patches (as built 2026-12-13).** A `raster` op with `place` draws its patch's pixel (u, v) at picture point (at.x + u, at.y + v), carried onto the canvas by `m` (identity when absent). Without `m`, or with a whole-pixel move, it is drawn exactly like a `fill` patch. Otherwise it is resampled on the CPU for each tile (`render/placed.ts`, used by the renderer and the reference alike):
+
+- each canvas pixel belongs to the one piece whose rectangle its centre maps into, so the pieces of one picture tile the canvas with no gaps, overlaps or seams;
+- colour is bilinear in premultiplied alpha, clamped to the piece's own pixels;
+- shrunk pictures average up to 3 × 3 samples per pixel.
+
+Moving, scaling, turning or flipping things with the select tool never re-encodes pixels:
+
+- a stroke gets new samples carried through the transform, with its brush size multiplied by √|det| (a new interned brush), so it stays sharp;
+- a lasso shape composes its own `m`;
+- a fill or a placed patch becomes a `raster` `place` of the same blob with the combined `m`.
+
+The new ops replace the old ones at the same index (`DocTx.replaceOp`), so the order on the layer is kept, and the whole change is one undo step.
 
 ### 4.4 Layer operations
 
@@ -139,13 +154,14 @@ Layer changes aren't op records. They are transactions on `layerOrder` and the l
 - **Delete:** set `deleted: true` (soft), so undo and concurrent edits can restore it.
 - **Reorder:** delete and insert in one transaction, with the deterministic duplicate cleanup from [Realtime §5.5](REALTIME_COLLABORATION_DESIGN.md#55-ordering--conflict-handling).
 - **Duplicate:** a new layer whose `ops` copies the records with fresh `id`s. Blobs are shared by hash, so no pixels are copied.
+- **Image layers** (`kind: 'image'`): an imported picture. Its ops are `raster` `place` pieces of one picture (≤ 16 KiB each, so they travel inline) sharing one `m`, with a transparent one-pixel ring around the picture so its edges stay smooth when turned. Clients don't draw, erase or fill on an image layer; the select tool moves, scales, turns and flips the whole picture. `kind` is optional: layers without it are ordinary drawing layers.
 - **Merge down:** the client renders the upper layer, with its opacity and blend mode applied, into a `raster` op on the lower layer. Then it soft-deletes the upper layer, all in one transaction. Copying the upper layer's ops instead would be wrong: they would lose the upper layer's opacity and blend mode. A merge never alters existing ops.
 
 ## 5. Blobs (content-addressed pixel data)
 
 ```ts
 interface BlobRef {
-  mime: "image/png" | "image/webp"; // lossless only (PNG; WebP lossless allowed)
+  mime: "image/png" | "image/webp"; // PNG or lossless WebP; lossy WebP only for imported pictures
   w: number;
   h: number;
   bytes: number;
@@ -155,6 +171,7 @@ interface BlobRef {
 ```
 
 - `BlobHash` = sha-256 of the **encoded bytes**, as 64 hex chars. Identical content uploads once.
+- **Imported pictures** are cut into pieces encoded as lossy WebP (quality 0.85, 0.75 if needed), because photos as PNG wouldn't fit the server's limit for one change (rooms: 1 MB). The pieces of one picture add up to at most 800 kB; bigger pictures are shrunk until they fit (long side at most 2048 px). Browsers that can't encode WebP (Safari) use PNG at a lower resolution. WebP is decoded by the browser (`createImageBitmap`, no premultiplying or colour conversion); PNG keeps the engine's own decoder.
 - **Lifecycle:**
   1. The authoring client encodes and hashes the blob in a raster worker and stores it in **IndexedDB** (`dt-blobs`).
   2. It commits the op immediately. The UI never waits on the network.

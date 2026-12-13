@@ -412,3 +412,58 @@ State: the engine owns its document and tool state and exposes `subscribe/getSna
 - **Watch windows (2026-12-13):** pressing a person's eye opens their canvas as a floating window: a live dot, their name and an X to close; no pin icon or status words. It follows their pen by itself; dragging inside the canvas to look around pauses that for 4 s. Drag a window by its header to move it anywhere (it keeps its header on screen, moves on `transform` in animation frames, and lifts with a bigger shadow while held); the one you touch last is on top. A second window opens a little lower and to the left of the first.
 - **Canvas cards:** sharing shows as icons, not words: on a canvas shared with you, the owner's picture with a small pencil (can edit) or eye (view only) badge; on yours, a people icon with the count. The words stay in the tooltip and the accessible name ("View only · shared by Bob Ross").
 - **One icon-button size (2026-12-13):** every icon-only button is 44 × 44 px (`size-11`), from one component, `components/ui/icon-button.tsx` (`IconButton`, or `iconButtonClasses()` for Links and Radix triggers; variants ghost, soft, paper, muted, dark). This covers the workspace top bar, back link, tool rails (phone and desktop; only screens under 360 px wide drop to 36 px), panel and layer-row buttons, sheet close, fill options, notices, the canvases page (card ⋯ menu, grid/list toggle), room bar, room cards, steppers, the watch windows, surface chips (now 44 px tall) and the results carousel. In rooms the code button, relay clock, Admit/Decline and the results steps are 44 px tall to match. Colour swatches and avatars are not buttons in this sense and keep their sizes. `e2e/icon-buttons.spec.ts` measures them.
+
+## Select tool, pictures and the canvas menu (2026-12-13)
+
+- **Select (V):** the first tool in the rail and the phone dock.
+  - **Picking things up:**
+    - Drag a box on the canvas: everything on the **current layer** that the box touches is picked up (a stroke's path counts with its brush width; a fill counts only where it is painted, so a background fill isn't grabbed by accident).
+    - A click picks up what's under the pointer.
+    - Shift-drag adds to the selection; Alt-drag takes away from it.
+    - A long stroke stored as several ops is always picked up whole.
+  - **The frame:** a dashed frame with 8 square handles and a blue rotate handle above the top edge. Edge handles hide when the frame is small on screen.
+  - **Changing the selection:**
+    - Dragging inside it moves it.
+    - A corner scales from the opposite corner and keeps the proportions; Shift scales freely.
+    - An edge scales one way.
+    - The rotate handle turns it about its centre; Shift turns in 15° steps.
+    - Arrow keys nudge 1 px (Shift: 10 px).
+    - The cursor shows what a press will do.
+  - **Options pill** (phones: a strip above the dock):
+    - with a selection: "N selected" (or "Image"), Flip horizontally, Flip vertically, Rotate 90°, Duplicate (⌘D, copies a little down and right and selects the copy), Delete (Delete/Backspace), Cancel, Done;
+    - with nothing selected: how to select, Select all (⌘A) and Add an image.
+  - **Putting it down:**
+    - Done, Enter, a click outside the frame, or another tool puts it down as **one undo step**.
+    - Escape (or Cancel) drops it unchanged.
+    - Undo while it's still selected steps back through its moves first.
+  - **While moving:** the selected things are drawn on the overlay (rendered once by `Renderer.renderOps`, left out of their layer with `Renderer.setHiddenOps`), so moving stays smooth however much is selected. Others in a room see the change when it's put down.
+  - **Sharp at any size:** strokes stay sharp: they are redrawn from their samples, with the brush scaled. Fills and pictures reuse their pixels, so moving things many times never blurs them (see the document format §4.3).
+  - **Eraser strokes** that touch the box move along with what they erased, so erased parts stay erased. Known limit: such an eraser can also erase other things on the same layer where it lands.
+- **Pictures:**
+  - **Adding one:**
+    - "Add an image" in the Layers panel, the canvas menu, the select tool's pill, or ⇧I;
+    - or drop an image file on the canvas (a dashed "Drop to add the image as a new layer" target shows while dragging);
+    - or paste an image (⌘V).
+    - PNG, JPEG, WebP and GIF (first frame), up to 20 MB.
+  - **Where it goes:**
+    - The picture becomes a new **image layer** above the current one, named after the file, with an image icon in the layer list.
+    - It's centred at its own size, or at most 80% of the canvas, and picked up at once so it can be placed and then put down with Done.
+    - "Adding image…" shows while it's prepared.
+    - Big pictures are shrunk to fit what one change may carry (about 800 kB of WebP pieces, long side at most 2048 px; see the document format §5).
+  - **Using it:** image layers can't be drawn on. With a drawing tool on one, the notice says so and offers **Draw on a new layer**, which adds a layer above it. Clicking or dragging on the picture with the select tool picks up the whole picture.
+- **Canvas menu:** right-click on the canvas (mouse only; a long press on touch keeps drawing) opens a menu at the pointer.
+  - With a selection: Done, Cancel, Flip horizontally/vertically, Rotate 90° right/left, Duplicate, Delete.
+  - Otherwise: Undo, Redo, Select, Select all on this layer, Brush, Eraser, Pick colour here, Add an image…, Fit to screen.
+  - Each item shows its keys. The right button never draws.
+- **Phone dock:** with the select tool it holds 7 tools, so its buttons are 40 px (36 px under 390 px, 32 px under 340 px) to fit beside the colours and Layers.
+
+## First paint of a busy canvas (2026-12-13)
+
+- **The problem:** a canvas with a lot on it (a room where many people drew) is built tile by tile (256 px squares, 6 ms of work per frame), so after the loading skeleton the drawing used to appear in patches.
+- **Now:**
+  - Once the canvas opens, if anything in view still has to be drawn, the page covers the canvas area (`components/workspace/paint-cover.tsx`). The artboard shows the canvas's last thumbnail, blurred, with the skeleton's band of light sweeping across it (a plain sheet when there's no thumbnail), exactly where the drawing will be.
+  - A dark pill under it says "Painting the drawing… 64%", with a yellow progress bar. The progress is real: tiles drawn of the tiles in view (`Renderer.paintProgress`).
+  - Meanwhile the renderer gets 28 ms per frame instead of 6 (`Renderer.setRasterBudget`), so it finishes several times sooner.
+  - When everything in view is drawn (`whenIdle`, at most 12 s) the cover fades out over 0.3 s, and the sharp drawing is simply there.
+  - A blank or light canvas never shows the cover.
+  - The top bar, tools and panels stay usable. Pressing the canvas (to draw or move around) ends the cover at once and puts the budget back.

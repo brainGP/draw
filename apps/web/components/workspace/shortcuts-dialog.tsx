@@ -17,7 +17,7 @@ import {
 import { cn } from "@/lib/utils";
 import { iconButtonClasses } from "@/components/ui/icon-button";
 
-const GROUPS = ["Tools", "Edit", "Brush & colour", "Layers & export", "View"] as const;
+const GROUPS = ["Tools", "Edit", "Selection", "Brush & colour", "Layers & export", "View"] as const;
 
 /**
  * Lists every workspace shortcut and lets the person change them: click a key, press the

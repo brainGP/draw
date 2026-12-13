@@ -84,7 +84,13 @@ export async function prepareBrush(params: BrushParams): Promise<PreparedBrush> 
   return Object.freeze({ hash: await hashBrush(canonical), params: canonical });
 }
 
-export type NewLayer = { id?: string; name: string; createdBy: string; createdAt?: number };
+export type NewLayer = {
+  id?: string;
+  name: string;
+  createdBy: string;
+  createdAt?: number;
+  kind?: "image";
+};
 export type LayerPatch = Partial<
   Pick<LayerProps, "name" | "visible" | "opacity" | "blend" | "locked" | "alphaLocked">
 >;
@@ -97,6 +103,11 @@ export interface DocTx {
   /** Appends an op; a stroke's brush must already be interned or be passed in `brush`. */
   addOp(layerId: string, op: KnownOp, opts?: { brush?: PreparedBrush }): void;
   removeOp(layerId: string, opId: string): void;
+  /**
+   * Swaps an op for a new one in the same place in the layer's order (ops are immutable: an
+   * edit is a delete plus an insert, doc §4.2). A stroke's new brush goes in `brush`.
+   */
+  replaceOp(layerId: string, opId: string, op: KnownOp, opts?: { brush?: PreparedBrush }): void;
   putBlobRef(hash: string, ref: BlobRef): void;
 }
 
@@ -118,6 +129,7 @@ const LAYER_PROP_KEYS = [
   "deleted",
   "createdBy",
   "createdAt",
+  "kind",
 ] as const;
 
 export class YDocStore {
@@ -487,6 +499,7 @@ class TxImpl implements DocTx {
       deleted: false,
       createdBy: layer.createdBy,
       createdAt: layer.createdAt ?? Date.now(),
+      ...(layer.kind ? { kind: layer.kind } : {}),
     };
     const check = validateLayerProps(props);
     if (!check.ok) throw new DocValidationError("invalid layer", check.errors);
@@ -495,7 +508,7 @@ class TxImpl implements DocTx {
     this.order.splice(at, 0, id);
     this.queue.push(() => {
       const m = new Y.Map<unknown>();
-      for (const [k, v] of Object.entries(props)) m.set(k, v);
+      for (const [k, v] of Object.entries(props)) if (v !== undefined) m.set(k, v);
       m.set("ops", new Y.Array<OpRecord>());
       this.t.layers.set(id, m);
       this.t.layerOrder.insert(Math.min(at, this.t.layerOrder.length), [id]);
@@ -544,6 +557,31 @@ class TxImpl implements DocTx {
   }
 
   addOp(layerId: string, op: KnownOp, opts: { brush?: PreparedBrush } = {}): void {
+    this.insertOp(layerId, op, opts, null);
+  }
+
+  replaceOp(
+    layerId: string,
+    opId: string,
+    op: KnownOp,
+    opts: { brush?: PreparedBrush } = {},
+  ): void {
+    this.requireLayer(layerId, { writable: true });
+    const ids = this.ids(layerId);
+    if (!ids.has(opId)) throw new DocValidationError(`op ${opId} not found`);
+    if (op.id !== opId && ids.has(op.id))
+      throw new DocValidationError(`op ${op.id} already exists`);
+    ids.delete(opId);
+    this.insertOp(layerId, op, opts, opId);
+  }
+
+  /** Validates and queues an op: appended, or put in the place of `replaces`. */
+  private insertOp(
+    layerId: string,
+    op: KnownOp,
+    opts: { brush?: PreparedBrush },
+    replaces: string | null,
+  ): void {
     this.requireLayer(layerId, { writable: true });
     const check = validateOp(op);
     if (!check.ok) throw new DocValidationError("invalid op", check.errors);
@@ -578,7 +616,17 @@ class TxImpl implements DocTx {
       if (internBrush && !this.t.brushes.has(internBrush.hash)) {
         this.t.brushes.set(internBrush.hash, internBrush.params); // interned once, never modified (doc §3)
       }
-      (this.layerMap(layerId).get("ops") as Y.Array<OpRecord>).push([record]);
+      const arr = this.layerMap(layerId).get("ops") as Y.Array<OpRecord>;
+      if (replaces === null) {
+        arr.push([record]);
+        return;
+      }
+      const i = arr.toArray().findIndex((o) => (o as { id?: unknown }).id === replaces);
+      if (i < 0) arr.push([record]);
+      else {
+        arr.delete(i, 1);
+        arr.insert(i, [record]);
+      }
     });
   }
 

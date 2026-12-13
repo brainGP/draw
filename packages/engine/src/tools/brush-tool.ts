@@ -4,6 +4,7 @@ import { randomSeed } from "../core/prng";
 import type { PreparedBrush, YDocStore } from "../doc/store";
 import type { KnownOp } from "../doc/types";
 import type { Renderer } from "../render/renderer";
+import { cleanStroke } from "../stroke/cleanup";
 import { StrokeFilter } from "../stroke/filters";
 import { SampleBuffer, SLOT } from "../stroke/samples";
 import {
@@ -52,7 +53,17 @@ export class BrushTool {
   /** Second colour, used by blend brushes (dynamics.blend). */
   color2 = 0xffffff;
   layerId: string | null = null;
+  /**
+   * Line smoothing, 0 (off) – 1 (strong), on top of the brush's own filtering: while drawing
+   * it strengthens the one-euro filter and pulls the brush on a short string (lazy brush);
+   * on pointerup the stroke is simplified (RDP) and redrawn along a Catmull–Rom spline
+   * (stroke/cleanup.ts). The cleaned stroke is what's committed and synced.
+   */
+  stabilize = 0;
   private readonly filter = new StrokeFilter();
+  private post = new SampleBuffer(CH_TIME, 1024);
+  private viewScale = 1;
+  private strokeStabilize = 0;
   private samples = new SampleBuffer(CH_TIME, 4096);
   private readonly dabs = new DabList(16384);
   private gen: DabGenerator | null = null;
@@ -116,7 +127,14 @@ export class BrushTool {
       layerId: this.layerId!,
     };
     const b = this.stroke.brush.params;
-    this.filter.begin({ smoothing: b.smoothing, stabilization: b.stabilization, viewScale });
+    const k = Math.min(1, Math.max(0, this.stabilize));
+    this.strokeStabilize = k;
+    this.viewScale = viewScale;
+    this.filter.begin({
+      smoothing: Math.max(b.smoothing, k * 0.9),
+      stabilization: Math.max(b.stabilization, k * 0.3),
+      viewScale,
+    });
     this.seed = (this.opts.seed ?? randomSeed)() >>> 0;
     this.gen = new DabGenerator(b, this.seed);
     this.opts.renderer.beginLiveStroke(
@@ -179,10 +197,36 @@ export class BrushTool {
     if (!this.active) return null;
     this.active = false;
     this.filter.finish(this.samples);
-    const s = this.samples;
+    let s = this.samples;
     if (s.n === 0) {
       this.opts.renderer.cancelLiveStroke();
       return null;
+    }
+    const st = this.stroke!;
+    const cleaned =
+      this.strokeStabilize > 0
+        ? cleanStroke(s.rawSamples(), {
+            strength: this.strokeStabilize,
+            viewScale: this.viewScale,
+            size: st.brush.params.size,
+          })
+        : null;
+    if (cleaned) {
+      // Redraw the live stroke from the cleaned samples, so what's merged into the tiles is
+      // exactly what replay draws from the committed op.
+      if (this.post.channels !== s.channels) this.post = new SampleBuffer(s.channels, 1024);
+      this.post.reset();
+      for (const p of cleaned) this.post.push(p.x, p.y, p.pressure, p.tiltX, p.tiltY, p.twist, p.t);
+      s = this.post;
+      this.dabs.clear();
+      this.opts.renderer.beginLiveStroke(
+        st.layerId,
+        st.brush.params,
+        st.color,
+        this.dabs,
+        st.color2 ?? st.color,
+      );
+      this.gen = new DabGenerator(st.brush.params, this.seed);
     }
     this.gen!.advance(s, true, this.dabs);
     this.opts.renderer.liveDabsAdded();

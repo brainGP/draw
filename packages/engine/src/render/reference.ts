@@ -5,6 +5,7 @@ import type { DecodedImage } from "../raster/png";
 import { concatSamples } from "../stroke/samples";
 import { decodeSamples } from "../stroke/smp1";
 import type { RenderSource, StrokeSource } from "./sources";
+import { placedPatch } from "./placed";
 import { polygonPatch } from "./polygon";
 
 /**
@@ -170,6 +171,19 @@ export function referenceFrame(s: ReferenceScene): Uint8Array {
         );
         if (!pimg) continue;
         const key = `polygon:${src.opId}`;
+        polygonImages.set(key, pimg);
+        src = { kind: "patch", opId: src.opId, hash: key, x: x0, y: y0, w: pimg.w, h: pimg.h };
+      }
+      if (src.kind === "placed") {
+        // Resampled on the CPU exactly as the renderer does, then folded as a patch.
+        const pic = s.patches.get(src.hash);
+        const x0 = Math.max(wx, src.x);
+        const y0 = Math.max(wy, src.y);
+        const rw = Math.min(wx + ww, src.x + src.w) - x0;
+        const rh = Math.min(wy + wh, src.y + src.h) - y0;
+        const pimg = pic && rw > 0 && rh > 0 ? placedPatch(src, pic, x0, y0, rw, rh) : null;
+        if (!pimg) continue;
+        const key = `placed:${src.opId}`;
         polygonImages.set(key, pimg);
         src = { kind: "patch", opId: src.opId, hash: key, x: x0, y: y0, w: pimg.w, h: pimg.h };
       }

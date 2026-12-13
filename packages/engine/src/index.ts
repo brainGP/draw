@@ -88,6 +88,13 @@ export {
 export { brushSupported, DabGenerator, DabList, DAB_STRIDE, generateDabs } from "./brush/dabs";
 export { SampleBuffer, concatSamples } from "./stroke/samples";
 export { StrokeFilter, MAX_STABILIZER_PX, type FilterSettings } from "./stroke/filters";
+export {
+  cleanStroke,
+  cleanupEpsilon,
+  simplifyIndices,
+  type CleanupSettings,
+  type RawSample as CleanupSample,
+} from "./stroke/cleanup";
 export { PenClassifier, CLASSIFY_SAMPLES, type PenEvent } from "./input/pressure";
 export {
   InputRouter,
@@ -103,6 +110,30 @@ export {
   type StrokeChannels,
   type StrokeRenderer,
 } from "./tools/brush-tool";
+export {
+  apply as applyAffine,
+  IDENTITY as IDENTITY_AFFINE,
+  integerTranslation,
+  invert as invertAffine,
+  multiply as multiplyAffine,
+  placedPatch,
+  placedSource,
+  transformedBBox,
+  type PlacedSource,
+} from "./render/placed";
+export {
+  opHits,
+  opsBounds,
+  opsInRect,
+  rotationOf,
+  scaleOf,
+  snapAffine,
+  transformOps,
+  withChains,
+  type Rect as SelectRect,
+  type Replacement,
+  type TransformCtx,
+} from "./doc/transform";
 export { DEV_TEST_BRUSHES, devDabHashes } from "./dev/draw-fixtures";
 export { BRUSH_PRESETS, brushPreset, type BrushPreset, type BrushPresetId } from "./brush/presets";
 export {

@@ -1,11 +1,14 @@
 /** When the privacy policy, terms and deletion instructions last changed (shown on the pages). */
 export const LEGAL_UPDATED = "December 13, 2026";
 
-/** The public legal pages, for footers and the sitemap. */
+/**
+ * The legal pages linked in footers and listed in the sitemap. /data-deletion still exists
+ * (the URL given to Facebook and Apple, linked from the privacy policy and terms), it's just
+ * not in these lists.
+ */
 export const LEGAL_LINKS = [
   { href: "/privacy", label: "Privacy" },
   { href: "/terms", label: "Terms" },
-  // { href: "/data-deletion", label: "Delete your data" },
 ] as const;
 
 /**

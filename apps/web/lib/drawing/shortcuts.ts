@@ -10,6 +10,7 @@
  * Space (hold to pan) and Escape (cancel) are fixed and can't be reassigned.
  */
 export type ShortcutId =
+  | "select"
   | "brush"
   | "eraser"
   | "lasso"
@@ -22,6 +23,10 @@ export type ShortcutId =
   | "sizeDown"
   | "sizeUp"
   | "newLayer"
+  | "importImage"
+  | "selectAll"
+  | "duplicate"
+  | "deleteSelection"
   | "zoomIn"
   | "zoomOut"
   | "fit"
@@ -32,12 +37,13 @@ export type ShortcutId =
 export type ShortcutDef = {
   id: ShortcutId;
   label: string;
-  group: "Tools" | "Edit" | "Brush & colour" | "Layers & export" | "View";
+  group: "Tools" | "Edit" | "Selection" | "Brush & colour" | "Layers & export" | "View";
   /** Default combos; the first is the one shown. */
   defaults: string[];
 };
 
 export const SHORTCUTS: readonly ShortcutDef[] = [
+  { id: "select", label: "Select", group: "Tools", defaults: ["v"] },
   { id: "brush", label: "Brush", group: "Tools", defaults: ["b"] },
   { id: "eraser", label: "Eraser", group: "Tools", defaults: ["e"] },
   { id: "lasso", label: "Lasso fill", group: "Tools", defaults: ["l"] },
@@ -46,10 +52,19 @@ export const SHORTCUTS: readonly ShortcutDef[] = [
   { id: "hand", label: "Move view", group: "Tools", defaults: ["h"] },
   { id: "undo", label: "Undo", group: "Edit", defaults: ["mod+z"] },
   { id: "redo", label: "Redo", group: "Edit", defaults: ["mod+shift+z", "mod+y"] },
+  { id: "selectAll", label: "Select all on the layer", group: "Selection", defaults: ["mod+a"] },
+  { id: "duplicate", label: "Duplicate selection", group: "Selection", defaults: ["mod+d"] },
+  {
+    id: "deleteSelection",
+    label: "Delete selection",
+    group: "Selection",
+    defaults: ["delete", "backspace"],
+  },
   { id: "sizeDown", label: "Smaller brush", group: "Brush & colour", defaults: ["["] },
   { id: "sizeUp", label: "Bigger brush", group: "Brush & colour", defaults: ["]"] },
   { id: "swapColors", label: "Swap colours", group: "Brush & colour", defaults: ["x"] },
   { id: "newLayer", label: "New layer", group: "Layers & export", defaults: ["n"] },
+  { id: "importImage", label: "Add an image", group: "Layers & export", defaults: ["shift+i"] },
   { id: "export", label: "Export image", group: "Layers & export", defaults: ["mod+shift+e"] },
   { id: "zoomIn", label: "Zoom in", group: "View", defaults: ["mod+=", "mod++"] },
   { id: "zoomOut", label: "Zoom out", group: "View", defaults: ["mod+-"] },

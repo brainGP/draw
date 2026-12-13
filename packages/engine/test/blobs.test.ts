@@ -33,14 +33,46 @@ function webp(chunk: "VP8L" | "VP8 ", w: number, h: number) {
   return b;
 }
 
-describe("blob sniffing (lossless only)", () => {
+/** A lossy WebP header: "VP8 " key frame, or "VP8X" (extended, with alpha). */
+function lossyWebp(chunk: "VP8 " | "VP8X", w: number, h: number, keyFrame = true) {
+  const b = new Uint8Array(32);
+  const put = (s: string, o: number) =>
+    b.set(
+      [...s].map((c) => c.charCodeAt(0)),
+      o,
+    );
+  put("RIFF", 0);
+  put("WEBP", 8);
+  put(chunk, 12);
+  if (chunk === "VP8X") {
+    b.set([(w - 1) & 255, ((w - 1) >> 8) & 255, (w - 1) >> 16], 24);
+    b.set([(h - 1) & 255, ((h - 1) >> 8) & 255, (h - 1) >> 16], 27);
+  } else {
+    if (keyFrame) b.set([0x9d, 0x01, 0x2a], 23);
+    new DataView(b.buffer).setUint16(26, w, true);
+    new DataView(b.buffer).setUint16(28, h, true);
+  }
+  return b;
+}
+
+describe("blob sniffing", () => {
   it("reads PNG and lossless WebP dimensions", () => {
     expect(sniffBlob(png(300, 200))).toEqual({ mime: "image/png", w: 300, h: 200 });
     expect(sniffBlob(webp("VP8L", 640, 480))).toEqual({ mime: "image/webp", w: 640, h: 480 });
   });
 
-  it("rejects lossy WebP and anything else", () => {
-    expect(() => sniffBlob(webp("VP8 ", 10, 10))).toThrow(/lossless/);
+  it("reads lossy WebP (imported pictures), with or without alpha", () => {
+    expect(sniffBlob(lossyWebp("VP8 ", 128, 96))).toEqual({ mime: "image/webp", w: 128, h: 96 });
+    expect(sniffBlob(lossyWebp("VP8X", 300, 70000 % 4096))).toEqual({
+      mime: "image/webp",
+      w: 300,
+      h: 70000 % 4096,
+    });
+  });
+
+  it("rejects broken WebP and anything else", () => {
+    expect(() => sniffBlob(lossyWebp("VP8 ", 10, 10, false))).toThrow(/key frame/);
+    expect(() => sniffBlob(webp("VP8L", 10, 10).fill(0, 20, 21))).toThrow(/unsupported WebP/);
     expect(() =>
       sniffBlob(new Uint8Array([0xff, 0xd8, 0xff, 0xe0, ...new Array(30).fill(0)])),
     ).toThrow(BlobError);
