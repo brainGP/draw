@@ -212,6 +212,11 @@ test("side by side: everyone draws on their own canvas and watches the other liv
     // Nothing is pinned until you choose: the side panel stays away.
     await expect(bo.page.getByTestId("surface-tile")).toHaveAttribute("aria-label", "ada's canvas");
     await expect(bo.page.getByTestId("canvas-peek")).toHaveCount(0);
+    // Two WebGL renderers on the page: your canvas and the friend's live preview.
+    const contexts = await bo.page.evaluate(() =>
+      (window as unknown as { __dtStudio: { glContexts(): number } }).__dtStudio.glContexts(),
+    );
+    expect(contexts).toBe(2);
 
     await scribble(ada.page);
     await scribble(bo.page);

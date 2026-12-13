@@ -26,6 +26,7 @@ import { buttonClasses } from "@/components/ui/button";
 import { useToast } from "@/components/ui/toast";
 import { WorkspaceShell } from "@/components/workspace/workspace-shell";
 import { ApiError } from "@/lib/api/errors";
+import { useLiveSlot } from "@/lib/drawing/gl-budget";
 import { Studio } from "@/lib/drawing/studio";
 import type { ProjectDTO } from "@/lib/projects/schemas";
 import { formatRoomCode } from "@/lib/rooms/codes";
@@ -349,6 +350,7 @@ function SurfaceCanvases({
                       me={me}
                       person={person}
                       maxDpr={1}
+                      budgeted
                     />
                   </WhenVisible>
                 </div>
@@ -1157,6 +1159,7 @@ function MiniCanvas({
   onStopFollow,
   authors = null,
   maxDpr,
+  budgeted = false,
 }: {
   canvasId: string;
   conn: RoomConnection;
@@ -1168,8 +1171,29 @@ function MiniCanvas({
   authors?: readonly string[] | null;
   /** Pixel ratio cap for previews shown small (see Studio `maxDpr`). */
   maxDpr?: number;
+  /**
+   * Takes a slot from the page's WebGL budget (`lib/drawing/gl-budget.ts`); without one it
+   * shows the last saved thumbnail until a slot frees up. For the many small previews.
+   */
+  budgeted?: boolean;
 }) {
   const project = useProject(canvasId);
+  const live = useLiveSlot(budgeted);
+  if (project.data && !live) {
+    const thumb = project.data.thumbnailUrl;
+    return (
+      <div className="relative size-full" data-testid="peek-paused">
+        {thumb && (
+          // eslint-disable-next-line @next/next/no-img-element -- a same-origin API image, already sized
+          <img
+            src={thumb}
+            alt={`${project.data.name}, last saved`}
+            className="absolute inset-0 size-full object-contain"
+          />
+        )}
+      </div>
+    );
+  }
   if (!project.data) {
     return (
       <div className="flex size-full items-center justify-center">

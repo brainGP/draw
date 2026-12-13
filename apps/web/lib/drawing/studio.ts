@@ -1,4 +1,5 @@
 import type * as Engine from "@drawtogether/engine";
+import { activeGlContexts, trackGlContext } from "./gl-budget";
 import { renderDpr, renderMaxDpr } from "./pixel-ratio";
 import type { ProjectDTO } from "@/lib/projects/schemas";
 import type { RoomConnection } from "@/lib/rooms/connection";
@@ -318,7 +319,11 @@ export class Studio {
         const keep = new Set(this.authors);
         renderer.setAuthorFilter((by) => keep.has(by));
       }
-      this.cleanups.push(() => renderer.destroy());
+      const untrack = trackGlContext();
+      this.cleanups.push(() => {
+        renderer.destroy();
+        untrack();
+      });
       this.cleanups.push(
         engine.observeViewport(
           canvas,
@@ -1570,6 +1575,8 @@ export class Studio {
       opCount: () =>
         (this.store?.layers() ?? []).reduce((n, l) => n + (this.store?.ops(l.id).length ?? 0), 0),
       stats: () => this.renderer?.stats() ?? null,
+      /** WebGL renderers alive on the page (this canvas and live previews). */
+      glContexts: () => activeGlContexts(),
       whenIdle: () => this.renderer?.whenIdle(),
       frameSum: async () => {
         const r = this.renderer;
