@@ -455,7 +455,7 @@ State: the engine owns its document and tool state and exposes `subscribe/getSna
   - With a selection: Done, Cancel, Flip horizontally/vertically, Rotate 90° right/left, Duplicate, Delete.
   - Otherwise: Undo, Redo, Select, Select all on this layer, Brush, Eraser, Pick colour here, Add an image…, Fit to screen.
   - Each item shows its keys. The right button never draws.
-- **Phone dock:** with the select tool it holds 7 tools, so its buttons are 40 px (36 px under 390 px, 32 px under 340 px) to fit beside the colours and Layers.
+- **Phone dock:** see "Bigger, calmer phone dock" below (it used to squeeze all 7 tools into 40 px buttons).
 
 ## First paint of a busy canvas (2026-12-13)
 
@@ -467,3 +467,57 @@ State: the engine owns its document and tool state and exposes `subscribe/getSna
   - When everything in view is drawn (`whenIdle`, at most 12 s) the cover fades out over 0.3 s, and the sharp drawing is simply there.
   - A blank or light canvas never shows the cover.
   - The top bar, tools and panels stay usable. Pressing the canvas (to draw or move around) ends the cover at once and puts the budget back.
+
+## Smoothing, select scope, layer order and deleting layers (2026-12-14)
+
+- **Line smoothing:**
+  - Set in the top bar ("Line smoothing", Off/Light/Strong and a slider; also in the phone sheet). Stored per browser (`dt-smoothing-v1`, default 40%).
+  - While drawing, the line trails the pen a little (a stronger one-euro filter and stabilizer).
+  - When the pen lifts, the stroke is cleaned: points that add nothing are dropped (Ramer–Douglas–Peucker on position and pressure), then the curve is redrawn through the rest (centripetal Catmull–Rom). Corners sharper than 80° stay sharp. The tolerance is in screen pixels, so it works the same at any zoom.
+  - The cleaned stroke replaces the live one before it's saved, so everyone (and every replay) sees the same line (`packages/engine/src/stroke/cleanup.ts`).
+- **Select from all layers or this layer:**
+  - A switch beside the select tool ("All layers" by default, "This layer"), remembered per browser.
+  - With All, a marquee picks from every visible, unlocked layer, and one move, rotate or scale changes them all in one undo step.
+  - Changing the current layer keeps an all-layer selection.
+- **Layer order:** drag a layer by its grip (or focus the grip and press ↑/↓). The rows slide out of the way as you drag and glide into their new places.
+- **Deleting a layer:**
+  - Click a layer's name (it gets a ring), then press Delete or Backspace.
+  - ⌘/Ctrl+Delete deletes the current layer at any time. So do the layer's ⋯ menu and the canvas right-click menu ("Delete layer").
+  - A note says "Deleted “Layer 2”." with Undo, for 6 s.
+  - Pressing the canvas, changing tool or starting a selection clears the ring, so Delete goes back to deleting a selection.
+  - The last layer can't be deleted.
+
+## Party games: turns, words, rating together, podium, play again (2026-12-14)
+
+- **Impostor:**
+  - Each person has one turn, of several strokes ("Strokes per turn", 2 by default). The turn passes only after the last stroke.
+  - The strip says "Your turn: 2 strokes!", then "1 more stroke!".
+- **Words:**
+  - About 600 words in 12 categories, plus 70 battle themes and 30 telephone ideas.
+  - Prompts are sometimes short sentences built from a word ("a dragon reading a book", "a cat on the moon").
+  - In the waiting room the host picks categories ("Everything" or any mix). This applies to all three games and to the telephone idea button.
+- **Draw Battle rating:**
+  - The drawings come up one at a time, the same one for everyone at once ("Drawing 2 of 4"), 20 s each.
+  - Everyone except its artist rates it. It moves on as soon as all of them have.
+  - The artist sees "This one's yours!" and no stars. The server only takes ratings for the drawing on screen.
+  - Faces under the drawing show who has rated it, but not how.
+- **Results podium:**
+  - Third rises from below first, then second, then the winner, who gives a little bounce.
+  - Then fireworks burst over the card (a canvas that stops by itself after a few seconds).
+  - Reduced motion shows the podium at once, with no fireworks.
+- **Play again:**
+  - When any game (or a relay) is over, the host has "Play again". Everyone goes back to the same room's waiting room, with the same code and people, to pick a game and start again.
+  - The finished drawings stay with their owners. Others see "Ada can start another game here."
+
+## Phone sheets (2026-12-14)
+
+- "New canvas" opens at once: the `?new=1` in the address is set in the browser's history, with no trip to the server.
+- Every bottom sheet has a grab bar. Dragging it, or the sheet's heading, down moves the sheet with the finger. Let go past 30% of its height (or flick) and it closes; otherwise it springs back.
+
+## Bigger, calmer phone dock (2026-12-14)
+
+- **Phone dock:**
+  - Holds the four tools used all the time (Brush, Eraser, Paint bucket, Select), a More button, the colours and Layers. Every button is a full 44 px (40 px under 360 px wide).
+  - More opens a row above with Lasso fill, Eyedropper and Move view, each named. Picking one closes the row.
+  - While one of those is the tool in use, More shows its icon, highlighted.
+- **Tablet rail:** on touch screens at least 700 px tall, the tool buttons are 48 px and their icons a little larger.

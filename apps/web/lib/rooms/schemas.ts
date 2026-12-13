@@ -1,3 +1,4 @@
+import { WORD_CATEGORY_NAMES, type WordCategory } from "@/lib/games/words";
 import { z } from "zod";
 import { hexColor, objectIdString } from "@/lib/projects/schemas";
 import {
@@ -40,6 +41,11 @@ const roundSeconds = z
 
 const rounds = z.number().int().min(0).max(ROUNDS_MAX, `At most ${ROUNDS_MAX} rounds`);
 
+/** Word categories for the party games (none: all). */
+const categories = z
+  .array(z.enum(WORD_CATEGORY_NAMES as [WordCategory, ...WordCategory[]]))
+  .max(WORD_CATEGORY_NAMES.length);
+
 export const CreateRoomInput = z
   .object({
     name: roomName.optional(),
@@ -50,6 +56,7 @@ export const CreateRoomInput = z
     canvasWidth: roomSide.optional(),
     canvasHeight: roomSide.optional(),
     backgroundColor: hexColor.optional(),
+    categories: categories.optional(),
   })
   .strict();
 export type CreateRoomInput = z.input<typeof CreateRoomInput>;
@@ -68,6 +75,7 @@ export const RoomActionInput = z.discriminatedUnion("action", [
       canvasWidth: roomSide.optional(),
       canvasHeight: roomSide.optional(),
       backgroundColor: hexColor.optional(),
+      categories: categories.optional(),
     })
     .strict(),
   z.object({ action: z.literal("start") }).strict(),
@@ -75,6 +83,8 @@ export const RoomActionInput = z.discriminatedUnion("action", [
   z.object({ action: z.literal("pause") }).strict(),
   z.object({ action: z.literal("resume") }).strict(),
   z.object({ action: z.literal("end") }).strict(),
+  /** Host, once it's over: back to the waiting room with everyone, for another game. */
+  z.object({ action: z.literal("again") }).strict(),
   z.object({ action: z.literal("leave") }).strict(),
   z.object({ action: z.literal("remove"), userId: objectIdString }).strict(),
   /** Host: let someone who asked after the start in, or turn them away. */
@@ -121,6 +131,8 @@ export const GameDTO = z.object({
   /** Impostor: whose turn it is, and the order. */
   turnUserId: z.string().nullable(),
   order: z.array(z.string()),
+  /** Impostor: strokes each person draws in their turn. */
+  strokesPerTurn: z.number().default(1),
   /** Your own votes (battle: target canvas + stars; impostor: target user). */
   myVotes: z.array(z.object({ target: z.string(), stars: z.number() })),
   /** Telephone: what you do this step. */
@@ -194,6 +206,8 @@ export const RoomDTO = z.object({
     canvasWidth: z.number(),
     canvasHeight: z.number(),
     backgroundColor: z.string(),
+    /** Party games: word categories in play (empty: all). */
+    categories: z.array(z.string()).default([]),
   }),
   participants: z.array(RoomParticipantDTO),
   /** People waiting for the host to let them in (after the start). */

@@ -237,22 +237,33 @@ describe("Draw Battle", () => {
     later(6_000 + 6_000);
     expect(await draws(ada, canvas(ada))).toBe(403);
 
+    // Everyone rates the same drawing at once, in turn: Ada's first.
+    r = await view(bo, room.id);
+    expect(r.game!.turnUserId).toBe(ada.id);
+    expect(r.game!.totalSteps).toBe(3);
     await move(ada, room.id, { action: "vote", target: canvas(ada), stars: 5 }, 400);
     await move(ada, room.id, { action: "vote", target: canvas(bo), stars: 9 }, 400);
-    const votes: [U, U, number][] = [
-      [ada, bo, 5],
-      [ada, cy, 2],
-      [bo, ada, 4],
-      [bo, cy, 3],
-      [cy, ada, 4],
-    ];
-    for (const [by, of, stars] of votes)
-      await move(by, room.id, { action: "vote", target: canvas(of), stars });
+    // Not up yet.
+    await move(ada, room.id, { action: "vote", target: canvas(bo), stars: 5 }, 409);
+    await move(bo, room.id, { action: "vote", target: canvas(ada), stars: 4 });
+    r = await view(ada, room.id);
+    expect(r.game!.done).toEqual([bo.id]);
+    expect(r.game!.step).toBe(0);
+    await move(cy, room.id, { action: "vote", target: canvas(ada), stars: 4 });
+    // All rated Ada's: on to Bo's.
+    r = await view(ada, room.id);
+    expect([r.game!.step, r.game!.turnUserId]).toEqual([1, bo.id]);
+    await move(bo, room.id, { action: "vote", target: canvas(ada), stars: 1 }, 409);
+    await move(ada, room.id, { action: "vote", target: canvas(bo), stars: 5 });
+    await move(cy, room.id, { action: "vote", target: canvas(bo), stars: 3 });
+    r = await view(ada, room.id);
+    expect(r.game!.turnUserId).toBe(cy.id);
+    await move(ada, room.id, { action: "vote", target: canvas(cy), stars: 2 });
     // Votes are private until the end.
     r = await view(cy, room.id);
     expect(r.game!.results).toBeNull();
     expect(JSON.stringify(r)).not.toContain('"stars":5');
-    const last = await move(cy, room.id, { action: "vote", target: canvas(bo), stars: 3 });
+    const last = await move(bo, room.id, { action: "vote", target: canvas(cy), stars: 3 });
     expect(last!.status).toBe("ended");
     expect(last!.game!.phase).toBe("results");
     expect(last!.game!.results!.ranking.map((x) => [x.userId, x.average, x.place])).toEqual([
@@ -260,7 +271,19 @@ describe("Draw Battle", () => {
       [bo.id, 4, 1],
       [cy.id, 2.5, 3],
     ]);
-    void host;
+
+    // Only the host can play again, and only once it's over: same room, same people.
+    await move(bo, room.id, { action: "again" }, 403);
+    const again = await move(host, room.id, { action: "again" });
+    expect(again!.status).toBe("lobby");
+    expect(again!.game).toBeNull();
+    expect(again!.code).toBe(room.code);
+    expect(again!.participants.map((p) => p.userId).sort()).toEqual(people.map((u) => u.id).sort());
+    expect(again!.participants.every((p) => p.canvasId === null)).toBe(true);
+    await move(host, room.id, { action: "again" }, 409);
+    await move(host, room.id, { action: "start" });
+    r = await view(cy, room.id);
+    expect([r.status, r.game!.phase]).toEqual(["live", "word"]);
   });
 });
 

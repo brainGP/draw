@@ -1,11 +1,14 @@
 import { describe, expect, it } from "vitest";
 import {
   battleRanking,
+  battleShowing,
+  BATTLE_RATE_MS,
   bookHandler,
   bookOf,
   canSeeCanvas,
   everyoneDone,
   impostorOutcome,
+  impostorStrokes,
   mayDrawInGame,
   nextPhase,
   phaseDue,
@@ -57,9 +60,39 @@ describe("Draw Battle", () => {
     const vote = nextPhase(draw, ctx, draw.phaseEndsAt!);
     expect(vote.state.phase).toBe("vote");
     expect(vote.effects.openBattleCanvases).toBe(true);
-    const end = nextPhase(vote.state, ctx, vote.state.phaseEndsAt!);
-    expect(end.state.phase).toBe("results");
-    expect(end.effects.end).toBe(true);
+    // One drawing at a time, for everyone: 3 drawings, 3 rating turns.
+    expect(vote.state.totalSteps).toBe(3);
+    let s = vote.state;
+    for (let i = 0; i < 3; i++) {
+      expect([s.phase, s.step]).toEqual(["vote", i]);
+      expect(battleShowing(s, ctx)).toEqual({ userId: `u${i}`, canvasId: `c${i}` });
+      expect(gameView(s, ctx, "u1").turnUserId).toBe(`u${i}`);
+      expect(s.phaseEndsAt! - s.phaseStartedAt).toBe(BATTLE_RATE_MS);
+      const next = nextPhase(s, ctx, s.phaseEndsAt!);
+      if (i < 2) expect(next.effects.end).toBeUndefined();
+      s = next.state;
+    }
+    expect(s.phase).toBe("results");
+  });
+
+  it("moves to the next drawing once all but its artist rated it", () => {
+    const vote = runTo(startGame(ctx, T0), ctx, "vote");
+    const at = vote.phaseStartedAt + 1;
+    // c0 is u0's: u0 isn't waited for, and a rating of another drawing doesn't count.
+    const some: GameState = {
+      ...vote,
+      votes: [
+        { by: "u1", target: "c0", stars: 4 },
+        { by: "u2", target: "c1", stars: 2 },
+      ],
+    };
+    expect(phaseDue(some, ctx, at)).toBe(false);
+    expect(gameView(some, ctx, "u0").done).toEqual(["u1"]);
+    const all = { ...some, votes: [...some.votes, { by: "u2", target: "c0", stars: 3 }] };
+    expect(phaseDue(all, ctx, at)).toBe(true);
+    // Drawing after the bell only while the first drawing is up.
+    const second = nextPhase(all, ctx, at).state;
+    expect(mayDrawInGame(second, ctx, "u0", "c0", second.phaseStartedAt + 1)).toBe(false);
   });
 
   it("ends drawing early once everyone pressed Done", () => {
@@ -101,7 +134,7 @@ describe("Draw Battle", () => {
         { by: "u2", target: "c2", stars: 5 }, // own drawing: doesn't count
       ],
     };
-    expect(everyoneDone(voted, ctx)).toBe(true);
+    expect(everyoneDone(voted, ctx)).toBe(true); // c0, the one up, has all its ratings
     const r = battleRanking(voted, ctx);
     expect(r.map((x) => [x.userId, x.average, x.place])).toEqual([
       ["u0", 4, 1],
@@ -113,7 +146,7 @@ describe("Draw Battle", () => {
       { target: "c2", stars: 5 },
     ]);
     expect(gameView(voted, ctx, "u1").results).toBeNull();
-    const done = nextPhase(voted, ctx, T0).state;
+    const done = nextPhase({ ...voted, step: voted.totalSteps - 1 }, ctx, T0).state;
     expect(gameView(done, ctx, "u1").results?.ranking).toHaveLength(3);
   });
 });
@@ -140,9 +173,11 @@ describe("Impostor", () => {
     }
   });
 
-  it("gives each turn to one person, rounds × players turns, then a vote", () => {
+  it("gives each person one turn (of a few strokes), then a vote", () => {
     const s0 = startGame(ctx, T0);
-    expect(s0.totalSteps).toBe(8);
+    expect(s0.totalSteps).toBe(4);
+    expect(impostorStrokes(ctx)).toBe(2);
+    expect(impostorStrokes({ rounds: 3 })).toBe(3);
     let s = nextPhase(s0, ctx, s0.phaseEndsAt!).state;
     const seen: string[] = [];
     while (s.phase === "turns") {
@@ -156,7 +191,7 @@ describe("Impostor", () => {
       expect(phaseDue({ ...s, done: [who] }, ctx, s.phaseStartedAt + 1)).toBe(true);
       s = nextPhase(s, ctx, s.phaseStartedAt + 1).state;
     }
-    expect(seen).toEqual([...s0.order, ...s0.order]);
+    expect(seen).toEqual(s0.order);
     expect(s.phase).toBe("vote");
   });
 

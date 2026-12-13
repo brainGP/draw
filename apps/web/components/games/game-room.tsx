@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useCallback, useEffect, useState } from "react";
-import { Check, Handshake, Star, Timer, Trophy, X } from "lucide-react";
+import { Check, Handshake, RotateCcw, Star, Timer, Trophy, X } from "lucide-react";
 import { buttonClasses } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
 import { useToast } from "@/components/ui/toast";
@@ -468,6 +468,50 @@ export function WaitingFor({ room, label }: { room: RoomDTO; label?: string }) {
       <Spinner size={14} />
       {label ?? (left > 0 ? `Waiting for ${left} more…` : "Moving on…")}
     </p>
+  );
+}
+
+/**
+ * Once a game is over: the host takes everyone back to the waiting room for another game in
+ * the same room (same people, same code); the others see that they're waiting for it.
+ */
+export function PlayAgain({
+  conn,
+  room,
+  me,
+}: {
+  conn: RoomConnection;
+  room: RoomDTO;
+  me: { id: string };
+}) {
+  const toast = useToast();
+  const [busy, setBusy] = useState(false);
+  if (room.status !== "ended") return null;
+  const host = room.participants.find((p) => p.userId === room.hostId);
+  if (room.hostId !== me.id)
+    return (
+      <p className="self-center text-[14px] font-semibold text-dim" data-testid="again-wait">
+        {host ? `${host.name} can start another game here.` : null}
+      </p>
+    );
+  return (
+    <button
+      type="button"
+      data-testid="play-again"
+      disabled={busy}
+      onClick={async () => {
+        setBusy(true);
+        try {
+          await conn.act({ action: "again" });
+        } catch (err) {
+          toast.error(err instanceof ApiError ? err.message : "That didn't work. Try again.");
+          setBusy(false);
+        }
+      }}
+      className={buttonClasses({ variant: "primary" })}
+    >
+      {busy ? <Spinner size={16} /> : <RotateCcw size={16} aria-hidden />} Play again
+    </button>
   );
 }
 

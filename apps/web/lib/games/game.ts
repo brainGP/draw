@@ -2,10 +2,11 @@
  * Party games (pure: the server runs them, the client reads the same rules for its timers,
  * and tests drive them without a database).
  *
- *   Draw Battle  word → draw (everyone on their own hidden canvas) → vote (1–5 stars for each
- *                other drawing) → results (podium by average stars)
+ *   Draw Battle  word → draw (everyone on their own hidden canvas) → vote (the drawings are
+ *                shown one at a time to everyone at once; all but its artist give it 1–5
+ *                stars) → results (podium by average stars)
  *   Impostor     role (everyone sees the word except the impostor, who sees the category) →
- *                turns (one stroke each on the shared canvas, `rounds` times round) → vote
+ *                turns (each person in turn adds a few strokes to the shared canvas) → vote
  *                (who is it?) → guess (a caught impostor may still name the word) → results
  *   Telephone    write → draw → guess → draw → … one "book" per player passed along, each
  *                person seeing only the step before theirs → reveal (the host shows each book
@@ -16,7 +17,7 @@
  * (canvases to create or open up) in the same write.
  */
 import { ROUND_GRACE_MS, ROUNDS_MAX, type GameMode } from "@/lib/rooms/constants";
-import { guessMatches, pick, pickWord, randomIndex, shuffled, BATTLE_THEMES } from "./words";
+import { guessMatches, pickWord, randomIndex, randomTheme, shuffled } from "./words";
 
 export type GameVote = { by: string; target: string; stars: number };
 export type GameEntry = {
@@ -54,6 +55,8 @@ export type GameCtx = {
   roundMs: number;
   /** The rounds setting (0: the default for the game). */
   rounds: number;
+  /** Word categories to draw from (none or missing: all). */
+  categories?: readonly string[];
 };
 
 /* ------------------------------------------------------------- timings */
@@ -62,17 +65,21 @@ export const BATTLE_WORD_MS = 5_000;
 export const IMPOSTOR_ROLE_MS = 7_000;
 export const IMPOSTOR_VOTE_MS = 60_000;
 export const IMPOSTOR_GUESS_MS = 30_000;
-export const IMPOSTOR_ROUNDS_DEFAULT = 2;
-/** Strokes each: as many as the host likes, up to the rooms' rounds limit. */
-export const IMPOSTOR_ROUNDS_MAX = ROUNDS_MAX;
+/** Strokes in each turn (the room's rounds setting; 0 means this). */
+export const IMPOSTOR_STROKES_DEFAULT = 2;
+/** Strokes a turn: as many as the host likes, up to the rooms' rounds limit. */
+export const IMPOSTOR_STROKES_MAX = ROUNDS_MAX;
 export const TELEPHONE_WRITE_MS = 60_000;
 export const TELEPHONE_GUESS_MS = 45_000;
 /** Text sent on a telephone step (a sentence or a guess). */
 export const TELEPHONE_TEXT_MAX = 140;
 
-/** Battle voting: ~20 s a drawing, between 45 s and 2 min. */
+/** Battle voting: each drawing is up for this long (less once everyone has rated it). */
+export const BATTLE_RATE_MS = 20_000;
+
+/** Battle voting in all: one turn per drawing. */
 export function battleVoteMs(players: number): number {
-  return Math.min(120_000, Math.max(45_000, 20_000 * (players - 1)));
+  return BATTLE_RATE_MS * Math.max(1, players);
 }
 
 /** Default drawing/turn time per game, seconds (the room's `roundSeconds` when created). */
@@ -93,12 +100,14 @@ export function telephoneSteps(ctx: Pick<GameCtx, "players" | "rounds">): number
   return Math.max(2, ctx.rounds > 0 ? Math.min(ctx.rounds, players) : players);
 }
 
+/** One turn each, in drawing order. */
 export function impostorTurns(ctx: Pick<GameCtx, "players" | "rounds">): number {
-  const rounds = Math.min(
-    IMPOSTOR_ROUNDS_MAX,
-    ctx.rounds > 0 ? ctx.rounds : IMPOSTOR_ROUNDS_DEFAULT,
-  );
-  return rounds * ctx.players.length;
+  return ctx.players.length;
+}
+
+/** How many strokes each person draws in their turn before it passes on. */
+export function impostorStrokes(ctx: Pick<GameCtx, "rounds">): number {
+  return Math.min(IMPOSTOR_STROKES_MAX, ctx.rounds > 0 ? ctx.rounds : IMPOSTOR_STROKES_DEFAULT);
 }
 
 /** What a telephone step asks for. */
@@ -138,7 +147,7 @@ function phaseMs(state: GameState, ctx: GameCtx, phase: string, step: number): n
         : phase === "draw"
           ? ctx.roundMs
           : phase === "vote"
-            ? battleVoteMs(n(ctx))
+            ? BATTLE_RATE_MS
             : null;
     case "impostor":
       return phase === "role"
@@ -199,9 +208,9 @@ export function startGame(ctx: GameCtx, now: number): GameState {
   };
   switch (ctx.mode) {
     case "battle":
-      return enter({ ...base, word: pick(BATTLE_THEMES) }, ctx, "word", 0, now);
+      return enter({ ...base, word: randomTheme(ctx.categories) }, ctx, "word", 0, now);
     case "impostor": {
-      const { word, category } = pickWord();
+      const { word, category } = pickWord(ctx.categories);
       const everyone = ids(ctx);
       const impostorId = everyone[randomIndex(everyone.length)];
       // The impostor never draws first: they get to see a stroke or two before theirs.
@@ -228,7 +237,13 @@ export function everyoneDone(state: GameState, ctx: GameCtx): boolean {
   switch (ctx.mode) {
     case "battle":
       if (state.phase === "draw") return players.every((u) => state.done.includes(u));
-      if (state.phase === "vote") return players.every((u) => battleVotesLeft(state, ctx, u) === 0);
+      if (state.phase === "vote") {
+        const up = battleShowing(state, ctx);
+        if (!up) return true;
+        return players
+          .filter((u) => u !== up.userId)
+          .every((u) => state.votes.some((v) => v.by === u && v.target === up.canvasId));
+      }
       return false;
     case "impostor":
       if (state.phase === "turns") {
@@ -277,9 +292,18 @@ export function nextPhase(
   switch (ctx.mode) {
     case "battle":
       if (state.phase === "word") return { state: enter(state, ctx, "draw", 0, at), effects: {} };
-      if (state.phase === "draw")
-        return { state: enter(state, ctx, "vote", 0, at), effects: { openBattleCanvases: true } };
-      return { state: enter(state, ctx, "results", 0, at), effects: { end: true } };
+      if (state.phase === "draw") {
+        const shows = battleShowOrder(ctx).length;
+        if (shows === 0)
+          return { state: enter(state, ctx, "results", 0, at), effects: { end: true } };
+        return {
+          state: enter({ ...state, totalSteps: shows }, ctx, "vote", 0, at),
+          effects: { openBattleCanvases: true },
+        };
+      }
+      if (state.phase === "vote" && state.step + 1 < battleShowOrder(ctx).length)
+        return { state: enter(state, ctx, "vote", state.step + 1, at), effects: {} };
+      return { state: enter(state, ctx, "results", state.step, at), effects: { end: true } };
 
     case "impostor":
       if (state.phase === "role") return { state: enter(state, ctx, "turns", 0, at), effects: {} };
@@ -336,11 +360,18 @@ function fillMissing(state: GameState, ctx: GameCtx): GameState {
 
 /* ------------------------------------------------------------- votes */
 
-/** Battle: how many other drawings `userId` hasn't rated yet. */
-export function battleVotesLeft(state: GameState, ctx: GameCtx, userId: string): number {
-  const others = ctx.players.filter((p) => p.userId !== userId && p.canvasId);
-  return others.filter((p) => !state.votes.some((v) => v.by === userId && v.target === p.canvasId))
-    .length;
+/** Battle: the drawings in the order they're shown for rating (in join order). */
+export function battleShowOrder(ctx: GameCtx): { userId: string; canvasId: string }[] {
+  return ctx.players.filter((p): p is { userId: string; canvasId: string } => !!p.canvasId);
+}
+
+/** Battle: the drawing everyone is rating now (null outside the vote). */
+export function battleShowing(
+  state: GameState,
+  ctx: GameCtx,
+): { userId: string; canvasId: string } | null {
+  if (state.phase !== "vote") return null;
+  return battleShowOrder(ctx)[state.step] ?? null;
 }
 
 export type BattleRank = {
@@ -436,7 +467,8 @@ export function mayDrawInGame(
   switch (ctx.mode) {
     case "battle": {
       if (playerCanvas(ctx, userId) !== canvasId) return false;
-      return state.phase === "draw" || (state.phase === "vote" && grace);
+      // Just after the bell: the first drawing's turn to be rated (not later ones).
+      return state.phase === "draw" || (state.phase === "vote" && state.step === 0 && grace);
     }
     case "impostor": {
       if (!ctx.players.some((p) => p.canvasId === canvasId)) return false;

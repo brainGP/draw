@@ -124,8 +124,21 @@ test("layers are dragged into a new order, in one undo step", async ({
   await page.getByRole("button", { name: "Add layer" }).click();
   await expect.poll(() => names(page)).toEqual(["Layer 3", "Layer 2", "Layer 1"]);
 
-  // Drag Layer 1 (bottom) to the top.
+  // Drag Layer 1 (bottom) to the top, once the rows have finished gliding into place.
   const rows = page.getByTestId("layer-row");
+  await page.evaluate(() =>
+    Promise.all(
+      document
+        .getAnimations()
+        .filter(
+          (a) =>
+            a.effect &&
+            "target" in a.effect &&
+            (a.effect as KeyframeEffect).target?.closest?.("[data-layer-id]"),
+        )
+        .map((a) => a.finished),
+    ),
+  );
   const grip = rows.nth(2).getByTestId("layer-grip");
   const g = (await grip.boundingBox())!;
   const top = (await rows.nth(0).boundingBox())!;
@@ -199,4 +212,58 @@ test("line smoothing makes a shaky line steadier and leaner; the setting is kept
     "aria-label",
     "Line smoothing: 80%",
   );
+});
+
+test("Delete removes the layer picked in Layers, with Undo; not while working on the canvas", async ({
+  page,
+  makeUser,
+  signIn,
+  seedProject,
+}) => {
+  const ada = await makeUser("Ada");
+  const id = await seedProject(ada, { name: "Delete", canvasWidth: 800, canvasHeight: 600 });
+  await signIn(page, ada);
+  await open(page, id);
+  await page.getByRole("button", { name: "Add layer" }).click();
+  await page.getByRole("button", { name: "Add layer" }).click();
+  await expect.poll(() => names(page)).toEqual(["Layer 3", "Layer 2", "Layer 1"]);
+  const rows = page.getByTestId("layer-row");
+
+  // Pick Layer 2 in the panel, press Delete: it goes, with an Undo.
+  await rows.nth(1).getByRole("button", { name: "Layer 2", exact: true }).click();
+  await expect(rows.nth(1)).toHaveAttribute("data-picked", "true");
+  await page.keyboard.press("Delete");
+  await expect.poll(() => names(page)).toEqual(["Layer 3", "Layer 1"]);
+  await expect(page.getByText("Deleted “Layer 2”.")).toBeVisible();
+  await page.getByRole("button", { name: "Undo", exact: true }).click();
+  await expect.poll(() => names(page)).toEqual(["Layer 3", "Layer 2", "Layer 1"]);
+
+  // Backspace works the same.
+  await rows.nth(0).getByRole("button", { name: "Layer 3", exact: true }).click();
+  await page.keyboard.press("Backspace");
+  await expect.poll(() => names(page)).toEqual(["Layer 2", "Layer 1"]);
+
+  // Drawing on the canvas puts the keyboard back on the canvas: Delete leaves layers alone.
+  const a = await at(page, 300, 300);
+  await page.mouse.click(a.x, a.y);
+  await expect(page.locator('[data-picked="true"]')).toHaveCount(0);
+  await page.keyboard.press("Delete");
+  await page.waitForTimeout(200);
+  expect(await names(page)).toEqual(["Layer 2", "Layer 1"]);
+
+  // ⌘/Ctrl+Delete deletes the current layer from anywhere; so does the canvas menu.
+  await page.keyboard.press("ControlOrMeta+Delete");
+  await expect.poll(() => names(page)).toEqual(["Layer 1"]);
+  await page.getByRole("button", { name: /^Undo/ }).first().click();
+  await expect.poll(() => names(page)).toEqual(["Layer 2", "Layer 1"]);
+  await page.mouse.click(a.x, a.y, { button: "right" });
+  // (Undo brought Layer 2 back; Layer 1 is still the current one.)
+  await page.getByTestId("menu-delete-layer").click();
+  await expect.poll(() => names(page)).toEqual(["Layer 2"]);
+
+  // The last layer stays.
+  await rows.nth(0).getByRole("button", { name: "Layer 2", exact: true }).click();
+  await page.keyboard.press("Delete");
+  await expect(page.getByText("A canvas needs at least one layer.")).toBeVisible();
+  expect(await names(page)).toEqual(["Layer 2"]);
 });

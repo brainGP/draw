@@ -99,19 +99,18 @@ test("Draw Battle: same theme, hidden drawings, star votes, podium", async ({
     for (const p of people) await p.page.getByTestId("game-done").click();
     for (const p of people) await expect(p.page.getByTestId("battle-vote")).toBeVisible();
 
-    // Each rates the two other drawings (never their own).
-    for (const p of people) {
-      const others = people.filter((o) => o !== p);
-      for (const o of others) {
-        await expect(p.page.getByRole("button", { name: `${p.name}'s drawing` })).toHaveCount(0);
-        await p.page.getByRole("button", { name: new RegExp(`^${o.name}'s drawing`) }).click();
+    // One drawing at a time, the same for everyone: all but its artist rate it, then the next.
+    for (let i = 0; i < people.length; i++) {
+      const artist = people[i];
+      for (const p of people) {
+        await expect(p.page.getByTestId("vote-drawing")).toContainText(`Drawing ${i + 1} of 3`);
+      }
+      // Your own drawing: no stars, just a wait.
+      await expect(artist.page.getByTestId("own-drawing")).toBeVisible();
+      await expect(artist.page.getByTestId("stars")).toHaveCount(0);
+      for (const p of people.filter((o) => o !== artist)) {
+        await expect(p.page.getByTestId("vote-drawing")).toContainText(`by ${artist.name}`);
         await p.page.getByRole("radio", { name: "4 stars" }).click();
-        // Rated (or, after the very last vote, the results are already up).
-        await expect(
-          p.page
-            .getByRole("button", { name: `${o.name}'s drawing, rated` })
-            .or(p.page.getByTestId("battle-results")),
-        ).toBeVisible();
       }
     }
     for (const p of people) {
@@ -119,12 +118,21 @@ test("Draw Battle: same theme, hidden drawings, star votes, podium", async ({
     }
     // All got 4 stars: three drawings share first place.
     await expect(people[0].page.getByTestId("podium-1")).toHaveCount(3);
+
+    // The host plays again in the same room, with everyone.
+    await expect(people[1].page.getByTestId("again-wait")).toBeVisible();
+    await expect(people[1].page.getByTestId("play-again")).toHaveCount(0);
+    await people[0].page.getByTestId("play-again").click();
+    for (const p of people) {
+      await expect(p.page.getByTestId("waiting-room")).toBeVisible({ timeout: 15_000 });
+    }
+    await expect(people[0].page.getByTestId("participants").getByRole("listitem")).toHaveCount(3);
   } finally {
     for (const p of people) await p.close();
   }
 });
 
-test("Impostor: one secret impostor, one stroke a turn, vote, last guess", async ({
+test("Impostor: one secret impostor, two strokes a turn, vote, last guess", async ({
   browser,
   makeUser,
   signIn,
@@ -147,8 +155,8 @@ test("Impostor: one secret impostor, one stroke a turn, vote, last guess", async
 
     await skip(people[0].page);
     for (const p of people) await ready(p.page);
-    // 2 rounds × 3 people: whoever's turn it is draws one stroke, which passes the turn.
-    for (let turn = 0; turn < 6; turn++) {
+    // 3 people, one turn each: whoever's turn it is draws two strokes, then it passes on.
+    for (let turn = 0; turn < 3; turn++) {
       let drawer: Person | undefined;
       await expect(async () => {
         for (const p of people) {
@@ -157,6 +165,9 @@ test("Impostor: one secret impostor, one stroke a turn, vote, last guess", async
         expect(drawer).toBeTruthy();
       }).toPass({ timeout: 15_000 });
       await scribble(drawer!.page, (turn % 3) * 0.08 - 0.08);
+      // Still their turn after the first stroke.
+      await expect(drawer!.page.getByTestId("your-turn")).toHaveText("1 more stroke!");
+      await scribble(drawer!.page, (turn % 3) * 0.08 - 0.04);
       await expect(drawer!.page.getByTestId("your-turn")).toBeHidden({ timeout: 15_000 });
       drawer = undefined;
     }

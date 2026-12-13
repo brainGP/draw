@@ -27,6 +27,7 @@ export type ShortcutId =
   | "selectAll"
   | "duplicate"
   | "deleteSelection"
+  | "deleteLayer"
   | "zoomIn"
   | "zoomOut"
   | "fit"
@@ -56,7 +57,7 @@ export const SHORTCUTS: readonly ShortcutDef[] = [
   { id: "duplicate", label: "Duplicate selection", group: "Selection", defaults: ["mod+d"] },
   {
     id: "deleteSelection",
-    label: "Delete selection",
+    label: "Delete selection (or the layer picked in Layers)",
     group: "Selection",
     defaults: ["delete", "backspace"],
   },
@@ -64,6 +65,12 @@ export const SHORTCUTS: readonly ShortcutDef[] = [
   { id: "sizeUp", label: "Bigger brush", group: "Brush & colour", defaults: ["]"] },
   { id: "swapColors", label: "Swap colours", group: "Brush & colour", defaults: ["x"] },
   { id: "newLayer", label: "New layer", group: "Layers & export", defaults: ["n"] },
+  {
+    id: "deleteLayer",
+    label: "Delete current layer",
+    group: "Layers & export",
+    defaults: ["mod+delete", "mod+backspace"],
+  },
   { id: "importImage", label: "Add an image", group: "Layers & export", defaults: ["shift+i"] },
   { id: "export", label: "Export image", group: "Layers & export", defaults: ["mod+shift+e"] },
   { id: "zoomIn", label: "Zoom in", group: "View", defaults: ["mod+=", "mod++"] },

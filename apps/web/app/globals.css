@@ -518,6 +518,49 @@ canvas[data-brush-cursor="ring"] {
   animation: podium-rise 700ms cubic-bezier(0.2, 0.9, 0.3, 1) backwards;
   animation-delay: var(--d, 0ms);
 }
+/* Battle results: each podium column comes up from below (3rd, then 2nd, then 1st), and the
+   winner's drawing gives a little bounce once it lands. */
+@keyframes podium-up {
+  from {
+    opacity: 0;
+    transform: translateY(110%);
+  }
+  70% {
+    opacity: 1;
+  }
+}
+.podium-up {
+  animation: podium-up 900ms cubic-bezier(0.18, 0.95, 0.3, 1.08) backwards;
+  animation-delay: var(--d, 0ms);
+}
+@keyframes podium-winner {
+  0% {
+    transform: scale(1);
+  }
+  40% {
+    transform: scale(1.08) rotate(-1.5deg);
+  }
+  70% {
+    transform: scale(0.98) rotate(0.5deg);
+  }
+  100% {
+    transform: scale(1);
+  }
+}
+.podium-winner {
+  animation: podium-winner 700ms cubic-bezier(0.2, 0.9, 0.3, 1.2) both;
+  animation-delay: var(--d, 0ms);
+}
+/* Battle rating: the next drawing slides in from the right. */
+@keyframes battle-slide-in {
+  from {
+    opacity: 0;
+    transform: translateX(48px) scale(0.98);
+  }
+}
+.battle-slide-in {
+  animation: battle-slide-in 420ms cubic-bezier(0.2, 0.9, 0.3, 1) backwards;
+}
 @keyframes star-pop {
   40% {
     transform: scale(1.35) rotate(-8deg);

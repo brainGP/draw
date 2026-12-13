@@ -116,6 +116,8 @@ const RoomSchema = new Schema(
       canvasWidth: { type: Number, required: true },
       canvasHeight: { type: Number, required: true },
       backgroundColor: { type: String, match: /^#[0-9a-f]{6}$/, default: "#ffffff" },
+      /** Party games: word categories to draw from (none: all of them). */
+      categories: { type: [String], default: undefined },
     },
     status: { type: String, enum: ROOM_STATUSES, default: "lobby" },
     participants: {

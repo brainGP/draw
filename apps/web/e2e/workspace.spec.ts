@@ -509,6 +509,20 @@ test.describe("workspace (phone)", () => {
     ).toBe(true);
     const dock = page.getByRole("navigation", { name: "Tools" }).last();
     await expect(dock).toBeInViewport();
+    // Four main tools and More, each a full 44 px touch target; the rest wait under More.
+    for (const name of [/^Brush/, /^Eraser/, /^Paint bucket/, /^Select/, /^More tools/]) {
+      const box = (await dock.getByRole("button", { name }).boundingBox())!;
+      expect(box.width).toBeGreaterThanOrEqual(44);
+    }
+    await expect(dock.getByRole("button", { name: /^Eyedropper/ })).toHaveCount(0);
+    await dock.getByRole("button", { name: "More tools" }).click();
+    const more = page.getByRole("group", { name: "More tools" });
+    await more.getByRole("button", { name: "Move view" }).click();
+    await expect(more).toBeHidden();
+    // More shows the tool you're holding.
+    await expect(dock.getByRole("button", { name: "More tools (Move view)" })).toBeVisible();
+    await dock.getByRole("button", { name: /^Brush/ }).click();
+    await expect(dock.getByRole("button", { name: "More tools" })).toBeVisible();
     await dock.getByRole("button", { name: "Layers" }).click();
     const sheet = page.getByRole("dialog", { name: "Layers" });
     await expect(sheet.getByTestId("layer-row")).toHaveCount(1);

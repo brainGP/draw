@@ -533,11 +533,14 @@ export function LayersPanel({ studio, state }: { studio: Studio; state: StudioSt
               data-testid="layer-row"
               data-layer-id={l.id}
               data-selected={selected}
+              data-picked={selected && state.layerPicked ? "true" : undefined}
               data-kind={l.kind ?? "drawing"}
               style={drag ? { transform: `translateY(${offset(i)}px)` } : undefined}
               className={cn(
                 "settle-in relative flex items-center gap-0.5 rounded-2xl p-1",
                 selected ? "bg-sky/30" : "hover:bg-daylight",
+                // Picked (Delete removes it): a ring says the keyboard is on the layer now.
+                selected && state.layerPicked && !drag && "ring-2 ring-midnight/70 ring-inset",
                 lifted
                   ? "z-10 scale-[1.02] bg-paper shadow-[0_14px_32px_-12px_rgba(16,16,20,0.45)] ring-2 ring-midnight/10 transition-[scale,box-shadow] duration-150"
                   : drag
@@ -595,7 +598,7 @@ export function LayersPanel({ studio, state }: { studio: Studio; state: StudioSt
               ) : (
                 <button
                   type="button"
-                  onClick={() => studio.setActiveLayer(l.id)}
+                  onClick={() => studio.pickLayer(l.id)}
                   onDoubleClick={() => !state.readOnly && setRenaming(l.id)}
                   aria-pressed={selected}
                   className={cn(
@@ -730,9 +733,10 @@ function LayerMenu({
           <DropdownMenu.Item
             className={cn(menuClasses.item, menuClasses.danger)}
             disabled={state.layers.length <= 1}
-            onSelect={() => studio.deleteLayer(layer.id)}
+            onSelect={() => studio.removeLayer(layer.id)}
           >
-            <Trash2 size={15} aria-hidden /> Delete layer
+            <Trash2 size={15} aria-hidden /> <span className="flex-1">Delete layer</span>
+            <kbd className="font-mono text-[11px] text-paper/55">Del</kbd>
           </DropdownMenu.Item>
         </DropdownMenu.Content>
       </DropdownMenu.Portal>

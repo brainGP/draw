@@ -26,11 +26,12 @@ import {
 import { cn } from "@/lib/utils";
 import { parseDuration } from "@/lib/rooms/duration";
 import { DRAW_MODES } from "@/lib/games/labels";
+import { WORD_CATEGORY_NAMES, WORD_CATEGORIES } from "@/lib/games/words";
 import {
   battleVoteMs,
   GAME_SECONDS_DEFAULT,
-  IMPOSTOR_ROUNDS_DEFAULT,
-  IMPOSTOR_ROUNDS_MAX,
+  IMPOSTOR_STROKES_DEFAULT,
+  IMPOSTOR_STROKES_MAX,
 } from "@/lib/games/game";
 import { RECOMMENDED_SIZE, ROOM_CANVAS_SIZES } from "@/lib/rooms/canvas-sizes";
 import { ModeArt, MODE_COPY } from "./mode-art";
@@ -441,7 +442,7 @@ export function WaitingRoom({
           {room.mode === "impostor" && (
             <div className="mt-4 grid gap-2 sm:grid-cols-2">
               <Setting
-                label="Time per stroke"
+                label="Time per turn"
                 kind="time"
                 value={s.roundSeconds}
                 min={ROUND_SECONDS_MIN}
@@ -450,17 +451,17 @@ export function WaitingRoom({
                 onChange={(v) => change({ roundSeconds: v })}
               />
               <Setting
-                label="Strokes each"
+                label="Strokes per turn"
                 kind="count"
-                value={s.rounds || IMPOSTOR_ROUNDS_DEFAULT}
+                value={s.rounds || IMPOSTOR_STROKES_DEFAULT}
                 min={1}
-                max={IMPOSTOR_ROUNDS_MAX}
+                max={IMPOSTOR_STROKES_MAX}
                 editable={isHost}
                 onChange={(v) => change({ rounds: v })}
               />
               <p className="text-[13px] text-dim sm:col-span-2">
-                Everyone but one secret impostor sees the word. Take turns adding one stroke each,
-                then vote on who was faking it.
+                Everyone but one secret impostor sees the word. Take turns adding{" "}
+                {s.rounds || IMPOSTOR_STROKES_DEFAULT} strokes each, then vote on who was faking it.
               </p>
             </div>
           )}
@@ -491,6 +492,14 @@ export function WaitingRoom({
                 so on. At the end the host shows every chain, step by step.
               </p>
             </div>
+          )}
+
+          {isGameMode(room.mode) && (
+            <WordCategories
+              chosen={room.settings.categories}
+              editable={isHost}
+              onChange={(categories) => void conn.act({ action: "settings", categories })}
+            />
           )}
 
           <div className="mt-6 flex flex-wrap items-center justify-end gap-3">
@@ -542,6 +551,77 @@ function clock(seconds: number) {
  * One setting: minus, the value (a box you can type into), plus. Taps change it on screen at
  * once; the room saves it a moment later. Typed values are kept within min and max.
  */
+/**
+ * Which words the game picks from: every category (the default) or the ones the host taps.
+ * Saved at once; everyone sees the choice.
+ */
+function WordCategories({
+  chosen,
+  editable,
+  onChange,
+}: {
+  chosen: readonly string[];
+  editable: boolean;
+  onChange: (next: string[]) => void;
+}) {
+  // Shown at once while the change is on its way.
+  const [local, setLocal] = useState<string[] | null>(null);
+  const on = local ?? [...chosen];
+  const all = on.length === 0;
+  const set = (next: string[]) => {
+    const v = next.length === WORD_CATEGORY_NAMES.length ? [] : next;
+    setLocal(v);
+    onChange(v);
+    setTimeout(() => setLocal(null), 1500);
+  };
+  const words = (all ? WORD_CATEGORY_NAMES : on).reduce(
+    (n, c) => n + (WORD_CATEGORIES[c as keyof typeof WORD_CATEGORIES]?.length ?? 0),
+    0,
+  );
+  const chip = (active: boolean) =>
+    cn(
+      "h-9 rounded-full px-3.5 text-[13px] font-bold transition-[background-color,color,transform] duration-150 active:scale-95 disabled:active:scale-100",
+      active ? "bg-midnight text-sunshine" : "bg-daylight text-midnight hover:bg-elev",
+    );
+  return (
+    <div className="mt-5" data-testid="word-categories">
+      <div className="flex items-baseline justify-between gap-2 px-1 pb-2">
+        <p className="text-[13px] font-bold text-dim">Words from</p>
+        <p className="text-[12px] font-semibold text-dim tabular-nums">{words} words</p>
+      </div>
+      <div className="flex flex-wrap gap-1.5" role="group" aria-label="Word categories">
+        <button
+          type="button"
+          aria-pressed={all}
+          disabled={!editable}
+          onClick={() => set([])}
+          className={chip(all)}
+        >
+          Everything
+        </button>
+        {WORD_CATEGORY_NAMES.map((c) => {
+          const active = !all && on.includes(c);
+          return (
+            <button
+              key={c}
+              type="button"
+              aria-pressed={active}
+              disabled={!editable}
+              onClick={() => set(active ? on.filter((x) => x !== c) : [...(all ? [] : on), c])}
+              className={chip(active)}
+            >
+              {c}
+            </button>
+          );
+        })}
+      </div>
+      <p className="mt-2 px-1 text-[12px] text-dim">
+        Draw Battle themes are random sentences built from these words.
+      </p>
+    </div>
+  );
+}
+
 function Setting({
   label,
   kind,

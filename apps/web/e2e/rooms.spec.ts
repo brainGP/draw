@@ -524,21 +524,21 @@ test("waiting room settings: taps and typing change at once, Start waits for the
     const code = ada.page.url().split("/room/")[1];
     await joinWithCode(bo.page, code);
     const page = ada.page;
-    const strokes = page.getByRole("textbox", { name: "Strokes each" });
-    const time = page.getByRole("textbox", { name: "Time per stroke" });
+    const strokes = page.getByRole("textbox", { name: "Strokes per turn" });
+    const time = page.getByRole("textbox", { name: "Time per turn" });
     const startBtn = page.getByTestId("start-room");
     await expect(strokes).toHaveValue("2");
 
     // Four quick taps: the number follows each tap straight away, past the old limit of 3.
-    const more = page.getByRole("button", { name: "More: Strokes each" });
+    const more = page.getByRole("button", { name: "More: Strokes per turn" });
     for (let i = 0; i < 4; i++) await more.click();
     await expect(strokes).toHaveValue("6", { timeout: 500 });
     // Start says it's saving until the room has the new value, then is ready again.
     await expect(startBtn).toContainText("Saving");
     await expect(startBtn).toContainText("Start the game");
-    await expect(bo.page.getByText("Strokes each").locator("..")).toContainText("6");
+    await expect(bo.page.getByText("Strokes per turn").locator("..")).toContainText("6");
 
-    // Typed: minutes:seconds, kept within the limit (2 min for a stroke).
+    // Typed: minutes:seconds, kept within the limit (2 min a turn).
     await time.click();
     await time.fill("1:30");
     await time.press("Enter");
@@ -552,11 +552,11 @@ test("waiting room settings: taps and typing change at once, Start waits for the
     await strokes.press("Enter");
     await expect(strokes).toHaveValue("15");
     await expect(startBtn).toContainText("Start the game");
-    await expect(bo.page.getByText("Time per stroke").locator("..")).toContainText("2 min");
-    await expect(bo.page.getByText("Strokes each").locator("..")).toContainText("15");
+    await expect(bo.page.getByText("Time per turn").locator("..")).toContainText("2 min");
+    await expect(bo.page.getByText("Strokes per turn").locator("..")).toContainText("15");
     // And they survive a reload (they were saved, not just shown).
     await page.reload();
-    await expect(page.getByRole("textbox", { name: "Strokes each" })).toHaveValue("15");
+    await expect(page.getByRole("textbox", { name: "Strokes per turn" })).toHaveValue("15");
   } finally {
     await ada.close();
     await bo.close();

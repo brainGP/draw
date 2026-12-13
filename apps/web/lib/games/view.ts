@@ -6,9 +6,11 @@
 import type { GameDTO } from "@/lib/rooms/schemas";
 import {
   battleRanking,
+  battleShowing,
   bookOf,
   entryAt,
   impostorOutcome,
+  impostorStrokes,
   stepKind,
   turnUser,
   type GameCtx,
@@ -29,6 +31,7 @@ export function gameView(state: GameState, ctx: GameCtx, viewer: string): GameDT
     role: null,
     turnUserId: null,
     order: [],
+    strokesPerTurn: ctx.mode === "impostor" ? impostorStrokes(ctx) : 1,
     myVotes: state.votes
       .filter((v) => v.by === viewer)
       .map((v) => ({ target: v.target, stars: v.stars })),
@@ -41,6 +44,14 @@ export function gameView(state: GameState, ctx: GameCtx, viewer: string): GameDT
 
   if (ctx.mode === "battle") {
     view.word = state.word;
+    const up = battleShowing(state, ctx);
+    if (up) {
+      // The drawing on screen, and who has rated it so far (not what they gave).
+      view.turnUserId = up.userId;
+      view.done = [
+        ...new Set(state.votes.filter((v) => v.target === up.canvasId).map((v) => v.by)),
+      ];
+    }
     if (over) {
       view.results = {
         ranking: battleRanking(state, ctx),

@@ -91,6 +91,13 @@ export type StudioState = {
   filling: boolean;
   /** A short message about the last tool action (e.g. a fill that couldn't be made), or null. */
   toolNotice: string | null;
+  /**
+   * A layer was picked in the layers panel (clicked there, or focus is on its row): Delete
+   * then removes that layer. Cleared by working on the canvas, switching tools or selecting.
+   */
+  layerPicked: boolean;
+  /** The name of the layer just deleted from the keyboard (an Undo notice), or null. */
+  layerDeleted: string | null;
   /** What the select tool has picked up (being moved, scaled or turned), or null. */
   selection: SelectionInfo | null;
   /** What the select tool picks from: every visible, unlocked layer, or the current one. */
@@ -231,6 +238,8 @@ export class Studio {
       fill: loadFillSettings(),
       filling: false,
       toolNotice: null,
+      layerPicked: false,
+      layerDeleted: null,
       selection: null,
       selectScope: loadSelectScope(),
       importing: false,
@@ -516,6 +525,8 @@ export class Studio {
     this.gen++;
     if (this.paintTimer) clearInterval(this.paintTimer);
     this.paintTimer = null;
+    if (this.deletedTimer) clearTimeout(this.deletedTimer);
+    this.deletedTimer = null;
     // Take everything this run owns synchronously, so a restart that begins while the
     // awaits below are pending can't have its new resources released here.
     const cleanups = this.cleanups.splice(0).reverse();
@@ -705,9 +716,48 @@ export class Studio {
 
   deleteLayer(id: string) {
     if (this.state.layers.length <= 1) return;
+    // Anything selected on it is put down first (it's about to go).
+    if (this.session?.parts.some((p) => p.layerId === id)) this.cancelSelection();
     this.tx((tx) => tx.deleteLayer(id));
     this.refreshDoc();
   }
+
+  /** The layers panel picked a layer (click): it becomes current, and Delete removes it. */
+  pickLayer(id: string) {
+    this.setActiveLayer(id);
+    if (!this.state.layerPicked) this.set({ layerPicked: true });
+  }
+
+  /** Back to working on the canvas: Delete no longer means the layer. */
+  unpickLayer() {
+    if (this.state.layerPicked) this.set({ layerPicked: false });
+  }
+
+  dismissLayerDeleted() {
+    if (this.state.layerDeleted) this.set({ layerDeleted: null });
+  }
+
+  /**
+   * Deletes a layer (the current one by default) with an Undo notice: Delete or Backspace on
+   * a layer picked in the panel, ⌘/Ctrl + Delete, the layer menu, the canvas menu. False when
+   * there's nothing to delete.
+   */
+  removeLayer(id: string | null = this.state.activeLayerId): boolean {
+    if (!id || this.state.readOnly) return false;
+    const layer = this.state.layers.find((l) => l.id === id);
+    if (!layer) return false;
+    if (this.state.layers.length <= 1) {
+      this.set({ toolNotice: "A canvas needs at least one layer." });
+      return true;
+    }
+    this.deleteLayer(id);
+    this.set({ layerDeleted: layer.name });
+    if (this.deletedTimer) clearTimeout(this.deletedTimer);
+    this.deletedTimer = setTimeout(() => this.dismissLayerDeleted(), 6000);
+    return true;
+  }
+
+  private deletedTimer: ReturnType<typeof setTimeout> | null = null;
 
   /** Moves a layer up (toward the top) or down in the stack. */
   moveLayer(id: string, dir: 1 | -1) {
@@ -766,6 +816,7 @@ export class Studio {
     if (this.state.readOnly && tool !== "hand") return;
     // Choosing the tool already in use changes nothing (B while drawing with the brush).
     if (tool === this.state.tool) return;
+    this.unpickLayer();
     // A stroke in progress is kept as drawn, then the new tool takes over.
     this.router?.finish();
     if (this.lasso) this.endLasso(true);
@@ -1081,6 +1132,7 @@ export class Studio {
 
   private bindGestures(canvas: HTMLCanvasElement) {
     const down = (e: PointerEvent) => {
+      this.unpickLayer();
       // Starting to draw or move around ends the first-paint cover at once.
       if (this.state.painting) this.endFirstPaint();
       if (e.pointerType === "touch") this.touches.set(e.pointerId, this.local(e));
@@ -1285,9 +1337,23 @@ export class Studio {
         void this.duplicateSelection();
         return true;
       case "deleteSelection":
-        if (!this.session) return false;
-        this.deleteSelection();
-        return true;
+        if (this.session) {
+          this.deleteSelection();
+          return true;
+        }
+        {
+          // Nothing selected on the canvas, but a layer picked in the panel (clicked, or
+          // keyboard focus on its row): that layer goes.
+          const focused =
+            typeof document !== "undefined"
+              ? (document.activeElement?.closest?.("[data-layer-id]") as HTMLElement | null)
+              : null;
+          if (focused?.dataset.layerId) return this.removeLayer(focused.dataset.layerId);
+          if (this.state.layerPicked) return this.removeLayer();
+          return false;
+        }
+      case "deleteLayer":
+        return this.removeLayer();
       default:
         return false;
     }
@@ -1649,6 +1715,7 @@ export class Studio {
 
   /** Picks up some ops (layer id → op ids). */
   private beginSelection(picked: SelIds) {
+    this.unpickLayer();
     const engine = this.engine;
     const r = this.renderer;
     const store = this.store;

@@ -1,9 +1,8 @@
 "use client";
 
 import { useState } from "react";
-import { ChevronLeft, ChevronRight, Star, Trophy } from "lucide-react";
+import { Star, Trophy } from "lucide-react";
 import { headingClasses } from "@/components/ui/typography";
-import { iconButtonClasses } from "@/components/ui/icon-button";
 import { cn } from "@/lib/utils";
 import { RoomBar, RoomCanvas } from "@/components/rooms/room-view";
 import {
@@ -12,6 +11,7 @@ import {
   GameScreen,
   GameTag,
   HomeLink,
+  PlayAgain,
   OutcomeBanner,
   participant,
   PersonDot,
@@ -23,6 +23,7 @@ import {
   type GameProps,
 } from "./game-room";
 import { battleOutcome, ordinal, sharedPlaces } from "@/lib/games/outcome";
+import { Fireworks } from "./fireworks";
 
 const STAR_WORDS = ["", "Meh", "Okay", "Good", "Great", "Legendary!"];
 
@@ -83,36 +84,28 @@ export function BattleRoom(props: GameProps) {
   return <BattleVote {...props} />;
 }
 
+/**
+ * Rating: the drawings come up one at a time, the same one for everyone at once. All but its
+ * artist give it 1–5 stars; it moves on when everyone has (or its clock runs out). The artist
+ * watches the others rate theirs.
+ */
 function BattleVote({ conn, snap, me, person }: GameProps) {
   const { room } = snap;
   const g = room.game!;
   const { act } = useGameAct(conn);
-  const others = room.participants.filter((p) => p.userId !== me.id && p.canvasId);
+  const up = participant(room, g.turnUserId);
+  const mine = g.turnUserId === me.id;
+  const raters = room.participants.filter((p) => p.userId !== g.turnUserId);
   const rated = new Map(g.myVotes.map((v) => [v.target, v.stars]));
-  // Start at the first drawing you haven't rated.
-  const [index, setIndex] = useState(() =>
-    Math.max(
-      0,
-      others.findIndex((p) => !rated.has(p.canvasId!)),
-    ),
-  );
-  const [popped, setPopped] = useState<number | null>(null);
-  const current = others[Math.min(index, others.length - 1)];
-  const allRated = others.every((p) => rated.has(p.canvasId!));
+  const myStars = up?.canvasId ? rated.get(up.canvasId) : undefined;
+  const [popped, setPopped] = useState<{ step: number; stars: number } | null>(null);
+  const pop = popped?.step === g.step ? popped.stars : null;
+  const shown = myStars ?? pop ?? 0;
 
   const rate = async (stars: number) => {
-    if (!current?.canvasId) return;
-    setPopped(stars);
-    const ok = await act({ action: "vote", target: current.canvasId, stars });
-    if (!ok) return;
-    // On to the next drawing you haven't rated (after the star has popped).
-    setTimeout(() => {
-      const next = others.findIndex(
-        (p, i) => i > index && !rated.has(p.canvasId!) && p.canvasId !== current.canvasId,
-      );
-      if (next >= 0) setIndex(next);
-      setPopped(null);
-    }, 420);
+    if (!up?.canvasId || mine) return;
+    setPopped({ step: g.step, stars });
+    await act({ action: "vote", target: up.canvasId, stars });
   };
 
   return (
@@ -129,10 +122,23 @@ function BattleVote({ conn, snap, me, person }: GameProps) {
           <PhaseClock conn={conn} room={room} />
         </div>
 
-        {current && (
-          <div key={current.canvasId} className="settle-in mt-4">
+        {/* Progress: one dot per drawing. */}
+        <ol className="mt-4 flex items-center gap-1.5" aria-label="Drawings">
+          {Array.from({ length: g.totalSteps }, (_, i) => (
+            <li
+              key={i}
+              className={cn(
+                "h-1.5 flex-1 rounded-full transition-colors duration-300",
+                i < g.step ? "bg-grass" : i === g.step ? "bg-midnight" : "bg-elev",
+              )}
+            />
+          ))}
+        </ol>
+
+        {up?.canvasId && (
+          <div key={up.canvasId} className="battle-slide-in mt-4">
             <DrawingCard
-              canvasId={current.canvasId!}
+              canvasId={up.canvasId}
               conn={conn}
               me={me}
               person={person}
@@ -141,98 +147,83 @@ function BattleVote({ conn, snap, me, person }: GameProps) {
               title={
                 <span className="flex items-center justify-between gap-2">
                   <span>
-                    Drawing {index + 1} of {others.length}
+                    Drawing {g.step + 1} of {g.totalSteps}
                   </span>
-                  <span className="text-dim">by {current.name}</span>
+                  <span className="text-dim">{mine ? "yours" : `by ${up.name}`}</span>
                 </span>
               }
             />
           </div>
         )}
 
-        <div className="mt-4 flex items-center justify-between gap-2">
-          <button
-            type="button"
-            className={iconButtonClasses()}
-            aria-label="Previous drawing"
-            disabled={index === 0}
-            onClick={() => setIndex((i) => Math.max(0, i - 1))}
+        {mine ? (
+          <p
+            className="settle-in mt-4 rounded-full bg-sky/25 px-4 py-2.5 text-center text-[14px] font-semibold"
+            data-testid="own-drawing"
           >
-            <ChevronLeft size={20} />
-          </button>
-          <div className="flex flex-col items-center gap-1">
+            This one&apos;s yours! Everyone else is rating it…
+          </p>
+        ) : (
+          <div className="mt-4 flex flex-col items-center gap-1">
             <div
               className="flex gap-1"
               role="radiogroup"
               aria-label="Your rating"
               data-testid="stars"
             >
-              {[1, 2, 3, 4, 5].map((n) => {
-                const on = (rated.get(current?.canvasId ?? "") ?? popped ?? 0) >= n;
-                return (
-                  <button
-                    key={n}
-                    type="button"
-                    role="radio"
-                    aria-checked={rated.get(current?.canvasId ?? "") === n}
-                    aria-label={`${n} star${n > 1 ? "s" : ""}`}
-                    onClick={() => void rate(n)}
-                    className="rounded-full p-1.5 transition-transform hover:scale-110 active:scale-95"
-                  >
-                    <Star
-                      size={34}
-                      className={cn(
-                        on ? "fill-sunshine text-midnight" : "text-midnight/25",
-                        popped === n && "star-pop",
-                      )}
-                      strokeWidth={2}
-                    />
-                  </button>
-                );
-              })}
+              {[1, 2, 3, 4, 5].map((n) => (
+                <button
+                  key={n}
+                  type="button"
+                  role="radio"
+                  aria-checked={myStars === n}
+                  aria-label={`${n} star${n > 1 ? "s" : ""}`}
+                  onClick={() => void rate(n)}
+                  className="rounded-full p-1.5 transition-transform hover:scale-110 active:scale-95"
+                >
+                  <Star
+                    size={38}
+                    className={cn(
+                      shown >= n ? "fill-sunshine text-midnight" : "text-midnight/25",
+                      pop === n && "star-pop",
+                    )}
+                    strokeWidth={2}
+                  />
+                </button>
+              ))}
             </div>
-            <p className="h-5 text-[13px] font-semibold text-dim">
-              {STAR_WORDS[rated.get(current?.canvasId ?? "") ?? popped ?? 0]}
-            </p>
+            <p className="h-5 text-[13px] font-semibold text-dim">{STAR_WORDS[shown]}</p>
           </div>
-          <button
-            type="button"
-            className={iconButtonClasses()}
-            aria-label="Next drawing"
-            disabled={index >= others.length - 1}
-            onClick={() => setIndex((i) => Math.min(others.length - 1, i + 1))}
-          >
-            <ChevronRight size={20} />
-          </button>
-        </div>
-
-        <ul className="mt-3 flex flex-wrap justify-center gap-1.5" aria-label="Drawings">
-          {others.map((p, i) => (
-            <li key={p.userId}>
-              <button
-                type="button"
-                onClick={() => setIndex(i)}
-                aria-label={`${p.name}'s drawing${rated.has(p.canvasId!) ? ", rated" : ""}`}
-                className={cn(
-                  "size-3 rounded-full transition-[transform,background-color]",
-                  i === index
-                    ? "scale-125 bg-midnight"
-                    : rated.has(p.canvasId!)
-                      ? "bg-grass"
-                      : "bg-elev",
-                )}
-              />
-            </li>
-          ))}
-        </ul>
-        {allRated && (
-          <p
-            className="settle-in mt-4 rounded-full bg-grass/25 px-4 py-2 text-center text-[14px] font-semibold"
-            data-testid="votes-done"
-          >
-            All rated! You can change a rating until time is up.
-          </p>
         )}
+
+        {/* Who has rated this one (not what they gave). */}
+        <div
+          className="mt-3 flex flex-wrap items-center justify-center gap-1.5"
+          data-testid="raters"
+        >
+          {raters.map((p) => {
+            const done = g.done.includes(p.userId);
+            return (
+              <span
+                key={p.userId}
+                title={`${p.name}${done ? " has rated" : " is rating…"}`}
+                className={cn(
+                  "relative rounded-full transition-[opacity,transform] duration-300",
+                  done ? "scale-100 opacity-100" : "scale-90 opacity-40",
+                )}
+              >
+                <PersonDot p={p} size={26} />
+                {done && (
+                  <span className="star-pop absolute -right-1 -bottom-1 flex size-3.5 items-center justify-center rounded-full bg-grass ring-2 ring-paper" />
+                )}
+              </span>
+            );
+          })}
+        </div>
+        <p className="mt-2 text-center text-[13px] font-semibold text-dim tabular-nums">
+          {g.done.length} of {raters.length} rated
+          {!mine && myStars ? " · you can change yours until it moves on" : ""}
+        </p>
       </section>
     </GameScreen>
   );
@@ -245,7 +236,8 @@ function BattleResults({ conn, snap, me, person }: GameProps) {
   const podium = [ranking[1], ranking[0], ranking[2]]; // 2nd, 1st, 3rd: winner in the middle
   // By place, so drawings that tie stand at the same height.
   const height = (place: number) => (place === 1 ? "h-32" : place === 2 ? "h-24" : "h-16");
-  const delays = [500, 900, 200];
+  // Third rises first, then second, then the winner, then fireworks.
+  const delays = [1300, 2400, 200];
   const shared = sharedPlaces(ranking);
   const mine = battleOutcome(ranking, me.id);
   const name = (id: string) => participant(room, id)?.name ?? "Someone";
@@ -254,9 +246,10 @@ function BattleResults({ conn, snap, me, person }: GameProps) {
   return (
     <GameScreen conn={conn} snap={snap} me={me} phaseKey="results" wide>
       <section
-        className="rounded-slab bg-paper p-4 text-center sm:p-8"
+        className="relative overflow-hidden rounded-slab bg-paper p-4 text-center sm:p-8"
         data-testid="battle-results"
       >
+        {ranking.length > 0 && <Fireworks delay={3100} />}
         <GameTag room={room} />
         <h1 className={headingClasses("title", "mt-3")}>
           {ranking.length
@@ -297,13 +290,18 @@ function BattleResults({ conn, snap, me, person }: GameProps) {
         )}
 
         {ranking.length > 0 && (
-          <div className="mt-6 grid grid-cols-3 items-end gap-2 sm:gap-4">
+          <div className="relative mt-6 grid grid-cols-3 items-end gap-2 overflow-hidden pt-2 sm:gap-4">
             {podium.map((r, i) =>
               r ? (
-                <div key={r.userId} className="flex min-w-0 flex-col items-center">
+                <div
+                  key={r.userId}
+                  className="podium-up flex min-w-0 flex-col items-center"
+                  style={{ "--d": `${delays[i]}ms` } as React.CSSProperties}
+                  data-place={r.place}
+                >
                   <div
-                    className="game-zoom w-full"
-                    style={{ "--d": `${delays[i] + 300}ms` } as React.CSSProperties}
+                    className={cn("w-full", r.place === 1 && "podium-winner")}
+                    style={{ "--d": `${delays[i] + 650}ms` } as React.CSSProperties}
                   >
                     <DrawingCard
                       canvasId={r.canvasId}
@@ -335,7 +333,7 @@ function BattleResults({ conn, snap, me, person }: GameProps) {
                   </div>
                   <div
                     className={cn(
-                      "podium-rise mt-2 flex w-full items-start justify-center rounded-t-[18px] pt-2 text-[22px] font-extrabold",
+                      "mt-2 flex w-full items-start justify-center rounded-t-[18px] pt-2 text-[22px] font-extrabold",
                       height(r.place),
                       r.place === 1
                         ? "bg-sunshine"
@@ -343,7 +341,6 @@ function BattleResults({ conn, snap, me, person }: GameProps) {
                           ? "bg-sky/60"
                           : "bg-tangerine/50",
                     )}
-                    style={{ "--d": `${delays[i]}ms` } as React.CSSProperties}
                   >
                     {r.place === 1 ? <Trophy size={26} aria-label="1st" /> : `${r.place}`}
                   </div>
@@ -411,7 +408,8 @@ function BattleResults({ conn, snap, me, person }: GameProps) {
             </ol>
           </>
         )}
-        <div className="mt-8 flex justify-center">
+        <div className="mt-8 flex flex-wrap justify-center gap-2">
+          <PlayAgain conn={conn} room={room} me={me} />
           <HomeLink />
         </div>
       </section>

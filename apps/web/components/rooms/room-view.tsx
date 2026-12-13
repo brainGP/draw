@@ -1,5 +1,6 @@
 "use client";
 
+import { PlayAgain } from "@/components/games/game-room";
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { useQuery } from "@tanstack/react-query";
@@ -1348,6 +1349,9 @@ function RoomGallery({
               ? "Every canvas went around the room. Each one stays with the person who started it; everyone else can still look."
               : "Your canvases are saved on your Canvases page."}
           </p>
+          <div className="mt-5 flex flex-wrap gap-2">
+            <PlayAgain conn={conn} room={room} me={me} />
+          </div>
         </div>
         <div ref={carousel} className="scroll-mt-4">
           <ResultsCarousel

@@ -118,7 +118,9 @@ export function CanvasesView({
     if (open) sp.set("new", "1");
     else sp.delete("new");
     const qs = sp.toString();
-    router.replace(qs ? `${pathname}?${qs}` : pathname, { scroll: false });
+    // The browser's own history (Next keeps useSearchParams in step): the sheet opens at once,
+    // with no trip to the server.
+    window.history.replaceState(null, "", qs ? `${pathname}?${qs}` : pathname);
   };
 
   async function onAction(action: ProjectAction, project: ProjectDTO) {

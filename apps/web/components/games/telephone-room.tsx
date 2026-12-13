@@ -6,7 +6,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/field";
 import { headingClasses } from "@/components/ui/typography";
 import { TELEPHONE_TEXT_MAX } from "@/lib/games/game";
-import { pick, TELEPHONE_IDEAS } from "@/lib/games/words";
+import { randomIdea } from "@/lib/games/words";
 import type { GameDTO, RoomDTO } from "@/lib/rooms/schemas";
 import { cn } from "@/lib/utils";
 import { RoomBar, RoomCanvas } from "@/components/rooms/room-view";
@@ -16,6 +16,7 @@ import {
   GameScreen,
   GameTag,
   HomeLink,
+  PlayAgain,
   OutcomeBanner,
   participant,
   PersonDot,
@@ -220,7 +221,7 @@ function TelephoneText({ conn, snap, me, person }: GameProps) {
               {writing && (
                 <Button
                   variant="secondary"
-                  onClick={() => setDraft(pick(TELEPHONE_IDEAS))}
+                  onClick={() => setDraft(randomIdea(room.settings.categories))}
                   aria-label="Give me an idea"
                   title="Give me an idea"
                 >
@@ -504,7 +505,8 @@ function TelephoneBooks(props: GameProps) {
             )}
           </div>
         )}
-        <div className="mt-8 flex justify-center">
+        <div className="mt-8 flex flex-wrap justify-center gap-2">
+          <PlayAgain conn={conn} room={room} me={me} />
           <HomeLink />
         </div>
       </section>

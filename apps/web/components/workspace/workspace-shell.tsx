@@ -12,6 +12,8 @@ import {
   ArrowUpDown,
   Brush,
   Check,
+  ChevronUp,
+  Ellipsis,
   Copy,
   ImagePlus,
   RotateCcw,
@@ -491,21 +493,12 @@ export function WorkspaceShell({
               </button>
             </div>
           )}
-          <nav
-            aria-label="Tools"
-            className="flex items-center justify-between gap-0.5 rounded-full bg-paper p-1.5"
-          >
-            {TOOLS.map((t) => (
-              <ToolButton key={t.id} studio={studio} state={state} tool={t} compact />
-            ))}
-            <div className="h-6 w-px shrink-0 bg-midnight/10" aria-hidden />
-            <ColorPair state={state} studio={studio} size="sm" onOpen={() => setSheet("color")} />
-            <DockButton
-              label="Layers"
-              onClick={() => setSheet("layers")}
-              icon={<Layers size={18} />}
-            />
-          </nav>
+          <PhoneDock
+            studio={studio}
+            state={state}
+            onColor={() => setSheet("color")}
+            onLayers={() => setSheet("layers")}
+          />
         </div>
         {sheet && (
           <div
@@ -1040,6 +1033,14 @@ function CanvasMenu({
                 testId="menu-select-all"
               />
               <MenuItem
+                label="Delete layer"
+                icon={<Trash size={15} />}
+                shortcut="deleteLayer"
+                disabled={ro || state.layers.length <= 1}
+                onSelect={() => studio.removeLayer()}
+                testId="menu-delete-layer"
+              />
+              <MenuItem
                 label="Brush"
                 icon={<Brush size={15} />}
                 shortcut="brush"
@@ -1376,14 +1377,110 @@ function ToolButton({
         className={cn(
           "flex shrink-0 items-center justify-center rounded-full transition-colors disabled:opacity-30",
           compact
-            ? "size-10 max-[389px]:size-9 max-[339px]:size-8"
-            : "size-11 [@media(max-height:440px)]:size-8! [@media(max-height:560px)]:size-9",
+            ? "size-11 max-[359px]:size-10"
+            : // Touch screens (tablets) with room for it: 48 px, easy for a finger.
+              "size-11 [@media(max-height:440px)]:size-8! [@media(max-height:560px)]:size-9 [@media(pointer:coarse)_and_(min-height:700px)]:size-12",
           active ? "bg-midnight text-sunshine" : "hover:bg-daylight",
         )}
       >
-        <Icon size={20} />
+        <Icon size={20} className="[@media(pointer:coarse)_and_(min-height:700px)]:size-[22px]" />
       </button>
     </Hint>
+  );
+}
+
+/** Phones: the tools used all the time stay in the dock; the rest wait under More. */
+const PHONE_MAIN: ToolId[] = ["brush", "eraser", "fill", "select"];
+
+/**
+ * The phone dock: four main tools, More, the colours and Layers, every button a full 44 px
+ * touch target. More opens a row above with the other tools, named; while one of those is
+ * the tool in use, More shows it (highlighted), so you can see what you're holding.
+ */
+function PhoneDock({
+  studio,
+  state,
+  onColor,
+  onLayers,
+}: {
+  studio: Studio;
+  state: StudioState;
+  onColor: () => void;
+  onLayers: () => void;
+}) {
+  const [more, setMore] = useState(false);
+  const main = PHONE_MAIN.map((id) => TOOLS.find((t) => t.id === id)!);
+  const extra = TOOLS.filter((t) => !PHONE_MAIN.includes(t.id));
+  const held = extra.find((t) => t.id === state.tool);
+  const HeldIcon = held?.icon ?? Ellipsis;
+  return (
+    <div className="flex flex-col gap-2">
+      {more && (
+        <div
+          role="group"
+          aria-label="More tools"
+          data-testid="more-tools"
+          className="settle-in flex justify-center gap-1 rounded-[26px] bg-paper p-1.5"
+        >
+          {extra.map((t) => {
+            const Icon = t.icon;
+            const active = state.tool === t.id;
+            return (
+              <button
+                key={t.id}
+                type="button"
+                aria-pressed={active}
+                disabled={state.readOnly && t.id !== "hand"}
+                onClick={() => {
+                  studio.setTool(t.id);
+                  setMore(false);
+                }}
+                className={cn(
+                  "flex min-h-14 min-w-[76px] flex-1 flex-col items-center justify-center gap-0.5 rounded-[20px] px-2 text-[11px] font-semibold transition-colors active:scale-95 disabled:opacity-30",
+                  active ? "bg-midnight text-sunshine" : "hover:bg-daylight",
+                )}
+              >
+                <Icon size={20} aria-hidden />
+                {t.label}
+              </button>
+            );
+          })}
+        </div>
+      )}
+      <nav
+        aria-label="Tools"
+        className="flex items-center justify-between gap-0.5 rounded-full bg-paper p-1.5"
+      >
+        {main.map((t) => (
+          <ToolButton key={t.id} studio={studio} state={state} tool={t} compact />
+        ))}
+        <button
+          type="button"
+          aria-label={held ? `More tools (${held.label})` : "More tools"}
+          aria-expanded={more}
+          data-testid="more-tools-button"
+          onClick={() => setMore((m) => !m)}
+          className={cn(
+            "relative flex size-11 shrink-0 items-center justify-center rounded-full transition-colors max-[359px]:size-10",
+            held ? "bg-midnight text-sunshine" : more ? "bg-daylight" : "hover:bg-daylight",
+          )}
+        >
+          <HeldIcon size={20} aria-hidden />
+          <ChevronUp
+            size={12}
+            aria-hidden
+            className={cn(
+              "absolute top-0.5 transition-transform duration-200",
+              more ? "rotate-0" : "rotate-180",
+              held ? "text-sunshine/70" : "text-dim",
+            )}
+          />
+        </button>
+        <div className="h-6 w-px shrink-0 bg-midnight/10" aria-hidden />
+        <ColorPair state={state} studio={studio} onOpen={onColor} />
+        <DockButton label="Layers" onClick={onLayers} icon={<Layers size={20} />} />
+      </nav>
+    </div>
   );
 }
 
@@ -1401,7 +1498,7 @@ function DockButton({
       type="button"
       aria-label={label}
       onClick={onClick}
-      className={iconButtonClasses({ className: "max-[359px]:size-9" })}
+      className={iconButtonClasses({ className: "max-[359px]:size-10" })}
     >
       {icon}
     </button>
@@ -1469,6 +1566,14 @@ function Notices({
       text: project.roomId
         ? "Reconnecting… what you draw is kept here and shared when you're back online."
         : "Offline: your drawing is saved on this device and goes online when you're back.",
+    });
+  if (state.layerDeleted)
+    items.push({
+      key: "layer-deleted",
+      tone: "info",
+      text: `Deleted “${state.layerDeleted}”.`,
+      action: { label: "Undo", onClick: () => studio.undo() },
+      dismiss: () => studio.dismissLayerDeleted(),
     });
   if (state.toolNotice)
     items.push({

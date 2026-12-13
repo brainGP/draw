@@ -37,6 +37,7 @@ type RoomLike = {
     roundSeconds?: number | null;
     roundMinutes?: number | null;
     rounds?: number | null;
+    categories?: string[] | null;
   } | null;
   game?: Partial<StoredGame> | null;
 };
@@ -51,6 +52,7 @@ export function gameCtxOf(room: RoomLike): GameCtx | null {
     })),
     roundMs: roundSecondsOf(room.settings) * 1000,
     rounds: room.settings?.rounds ?? 0,
+    categories: [...(room.settings?.categories ?? [])],
   };
 }
 

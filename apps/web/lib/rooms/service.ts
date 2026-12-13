@@ -15,6 +15,7 @@ import { CanvasUpdate } from "@/models/CanvasUpdate";
 import { Room, type RoomDoc } from "@/models/Room";
 import { generateRoomCode, normalizeRoomCode } from "./codes";
 import {
+  battleShowing,
   bookHandler,
   bookOf,
   entryAt,
@@ -137,6 +138,7 @@ export function toRoomDTO(r: LeanRoom, now = new Date(), viewer?: string): RoomD
       canvasWidth: r.settings?.canvasWidth ?? DEFAULT_CANVAS.width,
       canvasHeight: r.settings?.canvasHeight ?? DEFAULT_CANVAS.height,
       backgroundColor: r.settings?.backgroundColor ?? "#ffffff",
+      categories: [...(r.settings?.categories ?? [])],
     },
     participants: r.participants.map((p) => ({
       userId: p.userId.toString(),
@@ -483,6 +485,9 @@ async function gameAction(
         const owner = ctx.players.find((p) => p.canvasId === input.target);
         if (!owner) throw ApiError.badRequest("That drawing isn't in this game");
         if (owner.userId === userId) throw ApiError.badRequest("You can't rate your own drawing");
+        // Everyone rates the drawing on screen together; earlier ones are closed.
+        if (battleShowing(state, ctx)?.canvasId !== input.target)
+          throw ApiError.conflict("That drawing isn't up for rating now");
         if (!input.stars) throw ApiError.badRequest("Pick 1 to 5 stars");
         next = {
           ...state,
@@ -679,6 +684,7 @@ export async function createRoom(user: CurrentUser, raw: unknown): Promise<RoomD
             canvasWidth: input.canvasWidth ?? DEFAULT_CANVAS.width,
             canvasHeight: input.canvasHeight ?? DEFAULT_CANVAS.height,
             backgroundColor: input.backgroundColor ?? "#ffffff",
+            ...(input.categories?.length ? { categories: input.categories } : {}),
           },
           participants: [
             {
@@ -843,6 +849,7 @@ export async function roomAction(
         "canvasWidth",
         "canvasHeight",
         "backgroundColor",
+        "categories",
       ] as const) {
         if (input[k] !== undefined) set[`settings.${k}`] = input[k];
       }
@@ -941,6 +948,30 @@ export async function roomAction(
             status: "live",
             roundEndsAt: new Date(now.getTime() + (room.pausedRemainingMs ?? 0)),
             pausedRemainingMs: null,
+          },
+        }),
+      );
+    }
+
+    case "again": {
+      hostOnly();
+      if (room.status !== "ended") throw ApiError.conflict("Finish this game first");
+      // Everyone stays; the finished canvases stay with their owners. A fresh waiting room:
+      // the host can change the game and settings, then start again.
+      return dto(
+        await cas({
+          $set: {
+            status: "lobby",
+            game: null,
+            participants: room.participants.map((p) => ({ ...p, canvasId: null })),
+            requests: [],
+            round: 0,
+            totalRounds: 0,
+            roundEndsAt: null,
+            pausedRemainingMs: null,
+            startedAt: null,
+            endedAt: null,
+            expiresAt: new Date(now.getTime() + ROOM_TTL_MS),
           },
         }),
       );

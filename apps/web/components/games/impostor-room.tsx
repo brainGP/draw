@@ -14,6 +14,7 @@ import {
   GameScreen,
   GameTag,
   HomeLink,
+  PlayAgain,
   OutcomeBanner,
   participant,
   PersonDot,
@@ -99,18 +100,19 @@ function ImpostorTurns({ conn, snap, me, person }: GameProps) {
   const { act } = useGameAct(conn);
   const canvasId = room.participants[0]?.canvasId;
   const myTurn = g.turnUserId === me.id;
-  // After your one stroke the canvas locks until the next person's turn.
-  const [sentStep, setSentStep] = useState(-1);
-  const sent = sentStep === g.step;
+  // Your turn is `strokesPerTurn` strokes; after the last the canvas locks until the next
+  // person's turn. Strokes are counted per turn (the step).
+  const per = Math.max(1, g.strokesPerTurn);
+  const [drawn, setDrawn] = useState({ step: -1, n: 0 });
+  const mine = drawn.step === g.step ? drawn.n : 0;
+  const sent = mine >= per;
   const drawer = participant(room, g.turnUserId);
   const lock = !myTurn
-    ? `${drawer?.name ?? "Someone"} is drawing their stroke…`
+    ? `${drawer?.name ?? "Someone"} is drawing…`
     : sent
-      ? "Nice stroke! Passing it on…"
+      ? "Nice! Passing it on…"
       : null;
   if (!canvasId) return null;
-  const round = Math.floor(g.step / Math.max(1, g.order.length)) + 1;
-  const rounds = Math.max(1, g.totalSteps / Math.max(1, g.order.length));
   return (
     <RoomCanvas
       key={canvasId}
@@ -129,10 +131,10 @@ function ImpostorTurns({ conn, snap, me, person }: GameProps) {
             text={g.role === "impostor" ? g.category : g.word}
           >
             <span className="text-[13px] font-semibold text-dim tabular-nums">
-              Round {round} of {rounds}
+              Turn {Math.min(g.step + 1, g.totalSteps)} of {g.totalSteps}
             </span>
           </GameBanner>
-          <TurnStrip room={room} me={me.id} />
+          <TurnStrip room={room} me={me.id} left={myTurn ? per - mine : per} per={per} />
         </div>
       }
     >
@@ -141,8 +143,9 @@ function ImpostorTurns({ conn, snap, me, person }: GameProps) {
           studio={studio}
           active={myTurn && !sent}
           onStroke={() => {
-            setSentStep(g.step);
-            void act({ action: "done" }, true);
+            const n = mine + 1;
+            setDrawn({ step: g.step, n });
+            if (n >= per) void act({ action: "done" }, true);
           }}
         />
       )}
@@ -150,7 +153,7 @@ function ImpostorTurns({ conn, snap, me, person }: GameProps) {
   );
 }
 
-/** Calls `onStroke` after your first stroke while `active` (then you wait for the others). */
+/** Calls `onStroke` after each stroke of yours while `active`. */
 function OneStroke({
   studio,
   active,
@@ -172,7 +175,18 @@ function OneStroke({
 }
 
 /** Everyone's avatar in drawing order; the one drawing now is raised. */
-function TurnStrip({ room, me }: { room: GameProps["snap"]["room"]; me: string }) {
+function TurnStrip({
+  room,
+  me,
+  left,
+  per,
+}: {
+  room: GameProps["snap"]["room"];
+  me: string;
+  /** Strokes left in your turn. */
+  left: number;
+  per: number;
+}) {
   const g = room.game!;
   const mine = g.turnUserId === me;
   return (
@@ -204,7 +218,11 @@ function TurnStrip({ room, me }: { room: GameProps["snap"]["room"]; me: string }
           className="game-zoom rounded-full bg-midnight px-4 py-1.5 text-[14px] font-bold text-paper"
           data-testid="your-turn"
         >
-          Your turn: one stroke!
+          {left >= per
+            ? `Your turn: ${per === 1 ? "one stroke" : `${per} strokes`}!`
+            : left > 0
+              ? `${left} more stroke${left === 1 ? "" : "s"}!`
+              : "Done!"}
         </p>
       )}
     </div>
@@ -546,7 +564,8 @@ function ImpostorResults({ conn, snap, me, person }: GameProps) {
             </div>
           )}
         </div>
-        <div className="mt-6 flex justify-center">
+        <div className="mt-6 flex flex-wrap justify-center gap-2">
+          <PlayAgain conn={conn} room={room} me={me} />
           <HomeLink />
         </div>
       </section>
