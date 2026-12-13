@@ -43,7 +43,7 @@ beforeEach(async () => {
 
 async function signInAs(name: string) {
   const id = await makeUser(name);
-  currentUser.value = { id, name, email: `${name}@example.com`, image: null };
+  currentUser.value = { id, name, email: `${name}@example.com`, image: null, username: null };
   return id;
 }
 

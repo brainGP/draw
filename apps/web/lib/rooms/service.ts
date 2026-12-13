@@ -61,8 +61,34 @@ function roomOid(id: string): Types.ObjectId {
   return new Types.ObjectId(id);
 }
 
-function firstName(user: CurrentUser): string {
+/**
+ * The name the others see: the person's username, or (before they've picked one) their
+ * account name. Copied into the room at join; `renameInRooms` updates it.
+ */
+export function displayName(user: Pick<CurrentUser, "name" | "email" | "username">): string {
+  if (user.username) return user.username;
   return (user.name ?? user.email.split("@")[0] ?? "Someone").trim().slice(0, 40) || "Someone";
+}
+
+/**
+ * After a username change: the new name everywhere the person is listed in a room that is
+ * still going (participant or pending join request). Ended rooms keep the old name, like a
+ * signature on a finished drawing.
+ */
+export async function renameInRooms(userId: string, name: string): Promise<void> {
+  const _id = new Types.ObjectId(userId);
+  await Promise.all([
+    Room.updateMany(
+      { "participants.userId": _id, status: trusted({ $ne: "ended" }) },
+      { $set: { "participants.$[p].name": name }, $inc: { rev: 1 } },
+      { arrayFilters: [{ "p.userId": _id }] },
+    ),
+    Room.updateMany(
+      { "requests.userId": _id, status: trusted({ $ne: "ended" }) },
+      { $set: { "requests.$[q].name": name }, $inc: { rev: 1 } },
+      { arrayFilters: [{ "q.userId": _id }] },
+    ),
+  ]);
 }
 
 /* -------------------------------------------------------------------- DTOs */
@@ -261,7 +287,7 @@ export async function createRoom(user: CurrentUser, raw: unknown): Promise<RoomD
       `You already host ${MAX_OPEN_ROOMS_PER_HOST} open rooms. End one before starting another.`,
     );
   }
-  const name = input.name ?? `${firstName(user)}'s ${DEFAULT_ROOM_NOUN[input.mode]}`;
+  const name = input.name ?? `${displayName(user)}'s ${DEFAULT_ROOM_NOUN[input.mode]}`;
   const now = new Date();
   for (let attempt = 0; attempt < 5; attempt++) {
     try {
@@ -284,7 +310,7 @@ export async function createRoom(user: CurrentUser, raw: unknown): Promise<RoomD
           participants: [
             {
               userId: me,
-              name: firstName(user),
+              name: displayName(user),
               image: user.image,
               color: PARTICIPANT_COLORS[0],
               joinedAt: now,
@@ -352,7 +378,7 @@ export async function joinRoom(
               ...others,
               {
                 userId: me,
-                name: firstName(user),
+                name: displayName(user),
                 image: user.image,
                 at: new Date(),
                 status: "pending",
@@ -378,7 +404,7 @@ export async function joinRoom(
         $push: {
           participants: {
             userId: me,
-            name: firstName(user),
+            name: displayName(user),
             image: user.image,
             color,
             joinedAt: new Date(),

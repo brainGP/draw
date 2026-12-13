@@ -50,6 +50,37 @@ Use your production domain: either the `*.vercel.app` one or your custom domain.
 
 You can keep the local `http://localhost:3000` entries for development.
 
+## 2b. Facebook and Apple sign-in (optional)
+
+Each button appears only when both of its variables are set. Without them the app offers Google alone.
+
+**Facebook** (Meta for Developers → create an app → add **Facebook Login**):
+
+- Valid OAuth Redirect URI: `https://<your-domain>/api/auth/callback/facebook`.
+- Permissions: `email` and `public_profile` (the defaults). Switch the app to **Live** mode, or only its developers can sign in.
+- Set `AUTH_FACEBOOK_ID` (App ID) and `AUTH_FACEBOOK_SECRET` (App Secret).
+- Facebook accounts without an email address can't sign in; the login page explains it.
+
+**URLs Meta (and Apple) ask for** (App settings → Basic):
+
+- Privacy Policy URL: `https://<your-domain>/privacy`
+- Terms of Service URL: `https://<your-domain>/terms`
+- User data deletion → "Data deletion instructions URL": `https://<your-domain>/data-deletion`
+- Optional: set `CONTACT_EMAIL` (a public support address) and the pages show it.
+
+Don't add the Facebook JavaScript SDK or its login button: sign-in runs on the server through Auth.js, and the CSP blocks outside scripts.
+
+**Apple** (Apple Developer → Certificates, Identifiers & Profiles; needs a paid developer account):
+
+1. An **App ID** with "Sign in with Apple" enabled.
+2. A **Services ID** (this is `AUTH_APPLE_ID`) with "Sign in with Apple" configured: domain `<your-domain>`, return URL `https://<your-domain>/api/auth/callback/apple`. Apple needs HTTPS and a real domain: it can't be tested on localhost or on random preview URLs.
+3. A **Key** with "Sign in with Apple". Turn it into the client secret JWT with `npx auth add apple` (it asks for the Team ID, Key ID, Services ID and the `.p8` file). The result is `AUTH_APPLE_SECRET`. **It expires after at most 6 months**: put a reminder in the calendar to make a new one.
+4. Keep the `.p8` file out of the repository and out of chats; only the generated secret goes into Vercel.
+
+Apple shares the person's name only on their very first sign-in, and the email may be a private relay address (`…@privaterelay.appleid.com`). Both work.
+
+**One account, several providers.** An email that already has an account isn't merged automatically. The person signs in the way they did before, then uses Profile → "Connect another way to sign in".
+
 ## 3. Create the Vercel project
 
 1. Push the repository to GitHub, GitLab or Bitbucket, then in Vercel choose **Add New → Project** and import it.
@@ -67,6 +98,9 @@ Set these in Project Settings → Environment Variables. Mark the secret ones **
 | `AUTH_SECRET`        | Production (and Preview if used) | A new random value: `openssl rand -base64 32`. Use a different one from local development.                                 |
 | `AUTH_GOOGLE_ID`     | Production, Preview              | OAuth client ID                                                                                                            |
 | `AUTH_GOOGLE_SECRET` | Production, Preview              | OAuth client secret                                                                                                        |
+| `AUTH_FACEBOOK_ID`, `AUTH_FACEBOOK_SECRET` | Production (optional) | Facebook app ID and secret (§2b) |
+| `AUTH_APPLE_ID`, `AUTH_APPLE_SECRET` | Production (optional) | Apple Services ID and the generated client secret (§2b) |
+| `CONTACT_EMAIL` | Production (optional) | Public support address shown on /privacy, /terms and /data-deletion |
 | `MONGODB_URI`        | Production, Preview              | Atlas connection string (`mongodb+srv://…`)                                                                                |
 | `MONGODB_DB`         | Production, Preview              | Production database name. Use a separate one (for example `draw_dev`) for Preview so previews never write production data. |
 
@@ -76,6 +110,22 @@ Set these in Project Settings → Environment Variables. Mark the secret ones **
 - `DRAWTOGETHER_DEV_PAGES`: it would expose the developer pages.
 
 Changing a variable takes effect on the next deployment.
+
+### Usernames need their index before this release
+
+Usernames are unique through an index on `users.username`. **Create it before deploying this version**, or two people could briefly claim the same name. Run the dry run first, read it, then apply:
+
+```sh
+cd apps/web
+npm run db:indexes                                  # lists what's missing
+npm run db:indexes -- --apply --allow-db=<prod db>  # creates username_unique
+```
+
+The index only covers accounts that have a username, so existing accounts can't conflict and the build is quick.
+
+### Firewall (recommended at launch)
+
+In the Vercel dashboard → Firewall: add a rate-limit rule for `/api/*` (for example 600 requests per minute per IP, action: deny for a minute) and enable Bot Protection. The app's own limits count per server instance; this is the global layer (SECURITY_PLAN §7.14).
 
 ## 5. Deploy and verify
 

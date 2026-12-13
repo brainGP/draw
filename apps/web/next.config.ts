@@ -1,14 +1,8 @@
 import type { NextConfig } from "next";
+import { securityHeaders } from "./lib/security/headers";
 
-// Baseline security headers. A nonce-based Content-Security-Policy is planned for
-// Phase 9 (docs/SECURITY_PLAN.md §7.6); it needs per-request nonces from proxy.ts.
-const securityHeaders = [
-  { key: "X-Content-Type-Options", value: "nosniff" },
-  { key: "Referrer-Policy", value: "strict-origin-when-cross-origin" },
-  { key: "X-Frame-Options", value: "DENY" },
-  { key: "Permissions-Policy", value: "camera=(), microphone=(), geolocation=()" },
-  { key: "Strict-Transport-Security", value: "max-age=63072000; includeSubDomains" },
-];
+// Helmet-style security headers, CSP included (lib/security/headers.ts).
+const headers = securityHeaders({ dev: process.env.NODE_ENV === "development" });
 
 const nextConfig: NextConfig = {
   cacheComponents: true,
@@ -29,7 +23,7 @@ const nextConfig: NextConfig = {
     return [{ source: "/lobby", destination: "/canvas", permanent: true }];
   },
   async headers() {
-    return [{ source: "/:path*", headers: securityHeaders }];
+    return [{ source: "/:path*", headers }];
   },
 };
 

@@ -23,6 +23,9 @@ function declared(model: Model<never>) {
     if (options?.expireAfterSeconds !== undefined)
       o.expireAfterSeconds = options.expireAfterSeconds;
     if (options?.collation) o.collation = options.collation;
+    if (options?.partialFilterExpression)
+      o.partialFilterExpression = options.partialFilterExpression;
+    if (options?.name) o.name = options.name;
     return { key: key as Record<string, unknown>, options: o };
   });
 }
@@ -55,6 +58,17 @@ describe("scripts/index-spec.mjs", () => {
       expect(norm(INDEX_SPEC[m.collection.collectionName])).toEqual(norm(declared(m)));
     });
   }
+});
+
+describe("users", () => {
+  it("indexes usernames uniquely, only where set, and never automatically", () => {
+    const spec = INDEX_SPEC.users.find((s) => "username" in s.key);
+    expect(spec?.options).toMatchObject({
+      unique: true,
+      partialFilterExpression: { username: { $type: "string" } },
+    });
+    expect((User as unknown as Model<never>).schema.get("autoIndex")).toBe(false);
+  });
 });
 
 describe("room collections", () => {

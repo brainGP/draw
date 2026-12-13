@@ -732,7 +732,7 @@ async function deleteFileQuietly(id: string) {
   }
 }
 
-async function deleteProjectFiles(projectId: string) {
+export async function deleteProjectFiles(projectId: string) {
   try {
     const files = await storage.listByProject("thumbnails", projectId);
     await Promise.all(files.map((f) => deleteFileQuietly(f.id)));

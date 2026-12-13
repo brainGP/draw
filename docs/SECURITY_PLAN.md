@@ -110,7 +110,7 @@ The MVP implementation is a fixed-window limiter stored in Mongo (TTL collection
 ## 7.9 Secrets management
 
 - Secrets live only in environment variables: `.env.local` locally (git-ignored), Vercel env vars, and the realtime host's secret store.
-- Variables: `AUTH_SECRET`, `AUTH_GOOGLE_ID`, `AUTH_GOOGLE_SECRET`, `MONGODB_URI`, `REALTIME_TICKET_SECRET`, `REALTIME_INTERNAL_HMAC`.
+- Variables: `AUTH_SECRET`, `AUTH_GOOGLE_ID`, `AUTH_GOOGLE_SECRET`, optional `AUTH_FACEBOOK_ID`/`AUTH_FACEBOOK_SECRET` and `AUTH_APPLE_ID`/`AUTH_APPLE_SECRET`, `MONGODB_URI`, `REALTIME_TICKET_SECRET`, `REALTIME_INTERNAL_HMAC`.
 - A committed `.env.example` lists the names only.
 - Only `NEXT_PUBLIC_REALTIME_URL` is exposed to the client.
 - Secrets get rotated by documented procedures. Tickets are short-lived, so rotating the ticket secret costs only a reconnect.
@@ -157,6 +157,54 @@ See [DB §3.7–3.8](DATABASE_DESIGN.md#37-limits). In summary:
 
 ## 7.13 Invite links for signed-out visitors (2026-12-12)
 - `/room/CODE` is no longer redirected to `/login` by the proxy. Instead, the page reads the session itself:
-  - **Signed out:** it shows a static invite card and a "Continue with Google" button that returns to the room. It never looks the code up, so it shows the same thing for real and made-up codes, and nothing about the room (name, host, people).
+  - **Signed out:** it shows a static invite card and the sign-in buttons (Google, plus Facebook and Apple when configured) that return to the room. It never looks the code up, so it shows the same thing for real and made-up codes, and nothing about the room (name, host, people).
   - **Signed in:** it behaves as before (join preview, then the room).
 - The link preview image (`/og/invite`) and title are the same for every room.
+
+## 7.14 Hardening, usernames and more sign-in options, as built 2026-12-13
+
+- **Sessions, and why there are no refresh tokens.** Refresh tokens exist to renew short-lived access tokens (JWTs) that a server can't revoke. This app doesn't hand out such tokens: the cookie holds an opaque random id of a session row in MongoDB, checked on every request, and deleting the row ends the session at once. So the job a refresh token does here is done by the session itself:
+  - 30-day rolling expiry, extended at most once a day (as before);
+  - **new: a 90-day absolute lifetime.** A session older than 90 days is deleted on its next use, however active it was (`SESSION_MAX_AGE_MS` in `lib/auth/mongoose-adapter.ts`), so a stolen cookie can't be kept alive forever.
+  - If a native app or public API is added later, it gets its own short-lived access tokens with rotating refresh tokens (each use issues a new one and revokes the old; reuse of a revoked one revokes the whole family). Not needed for the web app.
+- **Sign-in providers.** Google always; Facebook and Apple when their keys are set (`lib/auth/providers.ts`). Every account needs an email the provider has confirmed: Google and Apple via `email_verified`; Facebook only returns confirmed emails and none for phone-only accounts, which are refused.
+  - **No automatic account merging by email.** Someone else could control that address on the other service. A second provider with a known email gets "sign in the way you did before, then connect it in Profile". Profile → "Connect another way to sign in" runs the provider's sign-in while signed in, which links it to the current account.
+  - **Apple** answers with a cross-site POST. Its short-lived handshake cookies (`state`, `nonce`, return address) are SameSite=None + Secure on HTTPS; the session cookie stays Lax.
+  - The browser only follows a sign-in address on this site or the chosen provider's consent page (`PROVIDER_ORIGINS`).
+- **Usernames.** 3–20 characters (`a–z 0–9 _ .`, starting with a letter), stored lowercase, reserved names refused, checked by the same rules in the browser and on the server, and unique by a partial unique index (`users.username`, only where set). Two people racing for one name: the index lets one win, the other gets 409. The name others see in rooms is the username; changing it renames the person in rooms that are still going. Rate limits: checks 60/min, changes 10/hour per user.
+- **Headers (what `helmet` does, in `lib/security/headers.ts`):** CSP, HSTS (2 years), `nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy`, `Permissions-Policy` (camera, microphone, geolocation, payment, USB, topics off), `Cross-Origin-Opener-Policy: same-origin`, `Cross-Origin-Resource-Policy: same-site`, `Origin-Agent-Cluster`, `X-DNS-Prefetch-Control: off`, `X-Permitted-Cross-Domain-Policies: none`.
+  - **CSP:** `default-src 'self'`; scripts only from this site; images from this site plus Google/Facebook avatar CDNs; `connect-src 'self'` (no sending data elsewhere); `object-src`, `frame-src`, `frame-ancestors 'none'`; `base-uri 'self'`; forms only to this site and the sign-in providers. Development adds `'unsafe-eval'` and the hot-reload socket.
+  - **Trade-off:** inline scripts are still allowed, because Next.js streams page data in inline scripts. A per-request nonce would remove `'unsafe-inline'`, but makes every page fully dynamic (no static shells). Revisit if the app ever renders untrusted HTML; React escaping is the XSS defence today.
+- **Rate limiting:** starting a sign-in is limited to 20/min per IP (`TooManyAttempts` on the login page). The per-route limiters stay per instance (§7.7). The global layer belongs to the host: on Vercel, add a WAF rate-limit rule on `/api/*` (for example 600 requests/min per IP) and enable Bot Protection. That needs no code.
+
+## 7.15 Still to do (security roadmap)
+
+| Item | Why | When |
+| --- | --- | --- |
+| Shared rate-limit store (Redis/Upstash, or Mongo TTL) | The in-memory limits count per server instance | Before heavy traffic, or with payments |
+| WAF rules + bot protection | Global per-IP limits, scraping, credential stuffing at the edge | At launch (dashboard only) |
+| Account deletion + data export | Users' right to leave; required by app stores and privacy laws | Before public launch |
+| Audit log (sign-in, provider connected, username changed, room ended) | Investigating abuse and support requests | With payments |
+| Reporting / blocking users in rooms, username moderation | Usernames are public to friends; offensive names will happen | Before rooms are public |
+| Dependency scanning in CI (`npm audit`, Dependabot), secret scanning | Supply chain | Now (repo settings) |
+| CSP `report-to` endpoint | See violations in production | After launch |
+| Nonce CSP (no `'unsafe-inline'`) | Stronger XSS containment | If untrusted HTML is ever rendered |
+
+### Payments (future plan)
+
+Designed so adding a paid plan doesn't weaken anything above:
+
+- **The provider holds the card.** Use hosted checkout and a customer portal; card numbers never reach this app's servers or pages (this keeps PCI scope minimal). The provider is chosen when payments are built.
+- **Entitlements come only from webhooks.** A `subscriptions` record (userId, provider customer id, plan, status, current period end) is written only by the webhook handler after verifying its signature, and processing is idempotent (the event id stored with a unique index). The success redirect after checkout never grants anything by itself.
+- **Checks on the server.** Plan limits (canvas count, room size, storage) are enforced in the same services that enforce today's limits; the client only displays them.
+- **Headers then change:** `Permissions-Policy` `payment=(self)` and the provider's checkout origin in `form-action`/`frame-src` if it's embedded.
+- **Secrets:** the provider's API key and webhook secret are server-only environment variables, like the others (§7.9).
+
+## 7.16 Account deletion and legal pages, as built 2026-12-13
+
+- **Profile → Delete account** (`DELETE /api/me`, `lib/users/delete-account.ts`). The dialog asks the person to type their username (or `delete` before they have one); the server checks the same word, so a stray or forged request can't delete an account (and the route also has the usual same-origin check). Limited to 5 tries an hour.
+  - Deleted: their canvases (with Recently deleted and room canvases), saved drawings, history, thumbnails and opens; their place in every room (rooms they host end); access grants on others' canvases; provider links, sessions and the user record. Author ids on others' canvases (`canvasupdates.by`, `projects.lastEditedBy`) are cleared; the strokes stay part of those drawings.
+  - Every step can be repeated, and the user record goes last, so a failure halfway is finished by trying again.
+  - The response clears the session cookie; the browser then clears its local canvas copies.
+- **Public pages:** `/privacy`, `/terms`, `/data-deletion` (indexed, in the sitemap, linked from the landing page, login, invite cards and Profile). `/data-deletion` is the "data deletion instructions URL" for Facebook and Apple.
+- `CONTACT_EMAIL` (optional, public) adds a contact address to those pages.

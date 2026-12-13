@@ -131,6 +131,12 @@ Every page uses the same building blocks from `apps/web/components/ui/` instead 
 - **Empty state:** an illustration (original) and a "Create your first canvas" button.
 - Loading uses skeleton cards. Errors show an inline retry.
 
+### Username and sign-in (2026-12-13)
+
+- **Pick your username** opens right after the first sign-in (and once for older accounts), over whatever page they landed on, invite rooms included. It's the shared dialog (bottom sheet on phones) without a close button: the one step that must be finished. The field starts with a free suggestion from their name, checks the rules as they type and "is it free?" after a short pause (spinner, then a green check or the reason in red), and shows the name on a cursor tag the way friends will see it. "Let's draw" saves, then a toast says hi.
+- **Profile** shows the username with an Edit button (same dialog, closable, "Save username" / Cancel), the providers the account uses, and "Connect another way to sign in" for configured providers not linked yet. The sidebar account block shows `@username` under the name.
+- **Login and invite cards** list one button per configured provider: the first is the Midnight button, the others secondary, each with the provider's mark on a paper circle.
+
 ## 6.5 Editor details
 
 - **Active tool indicator:** the accent background on the rail button, the tool name in the options bar, and a canvas cursor that matches the tool (brush outline at the true size and angle, crosshair under 4 px on screen).

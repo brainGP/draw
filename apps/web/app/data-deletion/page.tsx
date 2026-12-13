@@ -1,0 +1,83 @@
+import type { Metadata } from "next";
+import Link from "next/link";
+import { ContactLine, LegalPage } from "@/components/legal/legal-page";
+
+export const metadata: Metadata = {
+  title: "Delete your data",
+  description:
+    "How to delete your DrawTogether account and data, including data from signing in with Facebook, Google or Apple.",
+  alternates: { canonical: "/data-deletion" },
+};
+
+/** Also the "data deletion instructions URL" given to Facebook and Apple. */
+export default function DataDeletionPage() {
+  return (
+    <LegalPage
+      eyebrow="Your data"
+      title="Delete your data"
+      intro={
+        <p>
+          You can delete your DrawTogether account and everything in it yourself, any time. It takes
+          a few seconds and happens right away.
+        </p>
+      }
+    >
+      <h2>Delete your account</h2>
+      <ol>
+        <li>
+          <Link href="/login?callbackUrl=%2Fsettings">Sign in</Link> the way you usually do (Google,
+          Facebook or Apple).
+        </li>
+        <li>
+          Open <strong>Profile</strong> (in the menu, or go to{" "}
+          <Link href="/settings">/settings</Link>).
+        </li>
+        <li>
+          At the bottom, choose <strong>Delete account</strong>, type the word it asks for, and
+          confirm.
+        </li>
+      </ol>
+
+      <h2>What gets deleted</h2>
+      <ul>
+        <li>Your account: name, email, picture, username and your sign-in links.</li>
+        <li>
+          All your canvases, including &quot;Recently deleted&quot; ones and canvases from rooms,
+          with their drawings and preview images.
+        </li>
+        <li>Your place in every room; rooms you host end.</li>
+        <li>Your sessions: you&apos;re signed out everywhere.</li>
+      </ul>
+      <p>
+        Strokes you drew on other people&apos;s canvases in a room stay part of their drawing,
+        without your name. Copies in database backups, if any, are gone when those backups expire.
+        Deleting can&apos;t be undone.
+      </p>
+
+      <h2>Signed in with Facebook?</h2>
+      <p>
+        Deleting your account here removes everything DrawTogether got from Facebook. To also stop
+        Facebook from sharing with us, open Facebook →{" "}
+        <strong>Settings &amp; privacy → Settings → Apps and websites</strong>, find DrawTogether,
+        and remove it.
+      </p>
+
+      <h2>Signed in with Apple or Google?</h2>
+      <p>
+        After deleting your account, you can also remove DrawTogether from your Apple ID (Settings →
+        your name → Sign in with Apple) or your Google account (Security → Your connections to
+        third-party apps &amp; services).
+      </p>
+
+      <h2>Can&apos;t sign in anymore?</h2>
+      <p>
+        If you lost access to the account you signed in with, sign in with the same email through
+        another provider if you connected one.
+      </p>
+      <ContactLine before="Or write to " />
+      <p>
+        More about what we keep is in the <Link href="/privacy">privacy policy</Link>.
+      </p>
+    </LegalPage>
+  );
+}

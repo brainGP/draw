@@ -30,6 +30,10 @@ erDiagram
 ### users / accounts / sessions (Auth.js managed)
 
 `users`: `_id, name, email, image, emailVerified`, plus our fields: `projectCount: number` (denormalized, maintained transactionally), `settings: { pressureCurve, handedness, theme }`, `createdAt`.
+
+- **`username`** (2026-12-13): the unique name others see when drawing together; lowercase, 3–20 characters (`lib/users/username.ts`). Missing until the person picks it right after their first sign-in. Index `{ username: 1 }`, unique, with `partialFilterExpression: { username: { $type: "string" } }` (named `username_unique`), so accounts without one never collide. The `users` model no longer builds indexes on connect (`autoIndex: false`); `npm run db:indexes` creates them.
+- Rooms keep a copy of the name in `participants.name` / `requests.name`; a username change updates rooms that haven't ended.
+- `sessions.createdAt` now also bounds a session's life: 90 days at most, however active (SECURITY_PLAN §7.14).
 `sessions`: `sessionToken (unique), userId, expires`. The TTL index on `expires` cleans up expired sessions automatically.
 
 ### projects ✅ implemented (Phase 2), `apps/web/models/Project.ts`

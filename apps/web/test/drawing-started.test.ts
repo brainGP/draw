@@ -45,7 +45,13 @@ async function user(name: string) {
   return id;
 }
 const as = (name: string) => {
-  currentUser.value = { id: users[name], name, email: `${name}@example.com`, image: null };
+  currentUser.value = {
+    id: users[name],
+    name,
+    email: `${name}@example.com`,
+    image: null,
+    username: null,
+  };
 };
 
 async function create(name = "Canvas") {

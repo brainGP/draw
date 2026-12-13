@@ -17,16 +17,23 @@ export function DialogContent({
   description,
   children,
   className,
+  dismissible = true,
 }: {
   title: string;
   description?: string;
   children: ReactNode;
   className?: string;
+  /** False for a step that must be finished (no close button, Escape and outside clicks do nothing). */
+  dismissible?: boolean;
 }) {
+  const stay = dismissible ? undefined : (e: Event) => e.preventDefault();
   return (
     <D.Portal>
       <D.Overlay className="fixed inset-0 z-50 bg-midnight/45 data-[state=closed]:animate-[fade-out_120ms_ease-in_both] data-[state=open]:animate-[fade-in_150ms_ease-out]" />
       <D.Content
+        onEscapeKeyDown={stay}
+        onPointerDownOutside={stay}
+        onInteractOutside={stay}
         className={cn(
           "fixed z-50 flex max-h-[92dvh] w-full flex-col overflow-hidden bg-panel outline-none",
           "inset-x-0 bottom-0 rounded-t-slab pb-[env(safe-area-inset-bottom)]",
@@ -47,12 +54,14 @@ export function DialogContent({
               <D.Description className="sr-only">{title}</D.Description>
             )}
           </div>
-          <D.Close
-            aria-label="Close"
-            className={iconButtonClasses({ variant: "soft", className: "-mt-2 -mr-2" })}
-          >
-            <X size={18} />
-          </D.Close>
+          {dismissible && (
+            <D.Close
+              aria-label="Close"
+              className={iconButtonClasses({ variant: "soft", className: "-mt-2 -mr-2" })}
+            >
+              <X size={18} />
+            </D.Close>
+          )}
         </div>
         <div className="overflow-y-auto px-6 pt-5 pb-6 sm:px-8 sm:pb-8">{children}</div>
       </D.Content>

@@ -1,3 +1,4 @@
+import { LEGAL_LINKS } from "@/lib/site/legal";
 import type { Metadata } from "next";
 import Link from "next/link";
 import { Suspense } from "react";
@@ -172,8 +173,15 @@ export default function LandingPage() {
           </section>
         </main>
 
-        <footer className="mx-auto w-full max-w-[1440px] px-5 py-10 text-sm text-dim sm:px-10">
-          DrawTogether · Draw with friends, live, in your browser.
+        <footer className="mx-auto flex w-full max-w-[1440px] flex-wrap items-center justify-between gap-4 px-5 py-10 text-sm text-dim sm:px-10">
+          <span>DrawTogether · Draw with friends, live, in your browser.</span>
+          <nav aria-label="Legal" className="flex flex-wrap gap-x-5 gap-y-2">
+            {LEGAL_LINKS.map((l) => (
+              <Link key={l.href} href={l.href} className="font-semibold hover:text-fg">
+                {l.label}
+              </Link>
+            ))}
+          </nav>
         </footer>
       </div>
     </PageTransition>

@@ -66,3 +66,13 @@ export const roomActionLimiter = createRateLimiter({ limit: 60, windowMs: 60_000
 export const roomLiveLimiter = createRateLimiter({ limit: 220, windowMs: 10_000 });
 export const canvasUpdateLimiter = createRateLimiter({ limit: 900, windowMs: 60_000 });
 export const canvasSyncLimiter = createRateLimiter({ limit: 120, windowMs: 60_000 });
+
+// Accounts and sign-in.
+/** Starting a sign-in, per IP: a person needs a handful; this stops scripted loops. */
+export const signInLimiter = createRateLimiter({ limit: 20, windowMs: 60_000 });
+/** "Is this username free?" while typing (debounced in the dialog), per user. */
+export const usernameCheckLimiter = createRateLimiter({ limit: 60, windowMs: 60_000 });
+/** Saving a username, per user. Changes also rename the person in their rooms. */
+export const usernameChangeLimiter = createRateLimiter({ limit: 10, windowMs: 60 * 60_000 });
+/** Deleting the account, per user: one real attempt, plus retries if a step failed. */
+export const accountDeleteLimiter = createRateLimiter({ limit: 5, windowMs: 60 * 60_000 });

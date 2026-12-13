@@ -14,6 +14,9 @@ import { User } from "@/models/User";
  * `ensureConnected` is awaited before every operation so the adapter works in any
  * serverless instance without a separate warm-up step.
  */
+/** Sign in again at least this often, however active the session is (90 days). */
+export const SESSION_MAX_AGE_MS = 90 * 24 * 60 * 60 * 1000;
+
 export function MongooseAdapter(ensureConnected: () => Promise<unknown>): Adapter {
   type LeanUser = {
     _id: Types.ObjectId;
@@ -21,8 +24,14 @@ export function MongooseAdapter(ensureConnected: () => Promise<unknown>): Adapte
     email: string;
     emailVerified?: Date | null;
     image?: string | null;
+    username?: string | null;
   };
-  type LeanSession = { sessionToken: string; userId: Types.ObjectId; expires: Date };
+  type LeanSession = {
+    sessionToken: string;
+    userId: Types.ObjectId;
+    expires: Date;
+    createdAt?: Date;
+  };
 
   const toUser = (u: LeanUser): AdapterUser => ({
     id: u._id.toString(),
@@ -30,6 +39,7 @@ export function MongooseAdapter(ensureConnected: () => Promise<unknown>): Adapte
     email: u.email,
     emailVerified: u.emailVerified ?? null,
     image: u.image ?? null,
+    username: u.username ?? null,
   });
   const toSession = (s: LeanSession): AdapterSession => ({
     sessionToken: s.sessionToken,
@@ -131,6 +141,12 @@ export function MongooseAdapter(ensureConnected: () => Promise<unknown>): Adapte
       await ensureConnected();
       const s = await Session.findOne({ sessionToken }).lean<LeanSession>();
       if (!s) return null;
+      // Absolute lifetime: a session that keeps being used still ends after
+      // SESSION_MAX_AGE_MS, so a stolen cookie can't live forever on the rolling expiry.
+      if (s.createdAt && Date.now() - s.createdAt.getTime() > SESSION_MAX_AGE_MS) {
+        await Session.deleteOne({ sessionToken });
+        return null;
+      }
       const u = await User.findById(s.userId).lean<LeanUser>();
       if (!u) return null;
       return { session: toSession(s), user: toUser(u) };

@@ -10,7 +10,17 @@ const ROOM_PRESENCE_TTL_SECONDS = 90;
 
 /** @type {Record<string, Array<{ key: Record<string, 1 | -1>, options?: Record<string, unknown> }>>} */
 export const INDEX_SPEC = {
-  users: [{ key: { email: 1 }, options: { unique: true } }],
+  users: [
+    { key: { email: 1 }, options: { unique: true } },
+    {
+      key: { username: 1 },
+      options: {
+        unique: true,
+        partialFilterExpression: { username: { $type: "string" } },
+        name: "username_unique",
+      },
+    },
+  ],
   accounts: [
     { key: { userId: 1 } },
     { key: { provider: 1, providerAccountId: 1 }, options: { unique: true } },

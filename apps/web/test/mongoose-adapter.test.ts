@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
-import { MongooseAdapter } from "@/lib/auth/mongoose-adapter";
+import { MongooseAdapter, SESSION_MAX_AGE_MS } from "@/lib/auth/mongoose-adapter";
 import { Account } from "@/models/Account";
 import { Session } from "@/models/Session";
 import { User } from "@/models/User";
@@ -80,6 +80,27 @@ describe("MongooseAdapter", () => {
 
     await adapter.deleteSession!("tok-1");
     expect(await adapter.getSessionAndUser!("tok-1")).toBeNull();
+  });
+
+  it("ends a session after its absolute lifetime, however recently it was extended", async () => {
+    const u = await newUser();
+    const expires = new Date(Date.now() + 30 * 86_400_000);
+    await adapter.createSession!({ sessionToken: "old", userId: u.id, expires });
+    await adapter.createSession!({ sessionToken: "fresh", userId: u.id, expires });
+    await Session.collection.updateOne(
+      { sessionToken: "old" },
+      { $set: { createdAt: new Date(Date.now() - SESSION_MAX_AGE_MS - 60_000) } },
+    );
+    expect(await adapter.getSessionAndUser!("old")).toBeNull();
+    expect(await Session.countDocuments({ sessionToken: "old" })).toBe(0);
+    expect((await adapter.getSessionAndUser!("fresh"))?.user.id).toBe(u.id);
+  });
+
+  it("returns the username with the user", async () => {
+    const u = await newUser();
+    expect(u.username).toBeNull();
+    await User.updateOne({ email: "ada@example.com" }, { $set: { username: "ada" } });
+    expect((await adapter.getUser!(u.id))?.username).toBe("ada");
   });
 
   it("treats filter objects as literals (no operator injection)", async () => {

@@ -46,10 +46,20 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
 
 async function HeaderUser() {
   const user = await requireUser();
-  return <UserMenu name={user.name} email={user.email} image={user.image} />;
+  return (
+    <UserMenu name={user.name} email={user.email} image={user.image} username={user.username} />
+  );
 }
 
 async function SidebarUser() {
   const user = await requireUser();
-  return <UserMenu name={user.name} email={user.email} image={user.image} variant="row" />;
+  return (
+    <UserMenu
+      name={user.name}
+      email={user.email}
+      image={user.image}
+      username={user.username}
+      variant="row"
+    />
+  );
 }

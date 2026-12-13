@@ -47,7 +47,7 @@ function req(path: string, init: RequestInit & { json?: unknown } = {}) {
 
 async function signInAs(name: string, projectCount = 0) {
   const id = await makeUser(name, projectCount);
-  currentUser.value = { id, name, email: `${name}@example.com`, image: null };
+  currentUser.value = { id, name, email: `${name}@example.com`, image: null, username: null };
   return id;
 }
 

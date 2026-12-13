@@ -1,0 +1,49 @@
+import { describe, expect, it } from "vitest";
+import { contentSecurityPolicy, securityHeaders } from "@/lib/security/headers";
+
+const directives = (csp: string) =>
+  Object.fromEntries(
+    csp.split(";").map((d) => {
+      const [k, ...v] = d.trim().split(/\s+/);
+      return [k, v];
+    }),
+  );
+
+describe("security headers", () => {
+  it("sets the helmet set", () => {
+    const keys = securityHeaders().map((h) => h.key);
+    for (const k of [
+      "Content-Security-Policy",
+      "Strict-Transport-Security",
+      "X-Content-Type-Options",
+      "X-Frame-Options",
+      "Referrer-Policy",
+      "Permissions-Policy",
+      "Cross-Origin-Opener-Policy",
+      "Cross-Origin-Resource-Policy",
+      "X-DNS-Prefetch-Control",
+      "X-Permitted-Cross-Domain-Policies",
+      "Origin-Agent-Cluster",
+    ]) {
+      expect(keys).toContain(k);
+    }
+  });
+
+  it("keeps production scripts and connections on this site", () => {
+    const d = directives(contentSecurityPolicy());
+    expect(d["script-src"]).not.toContain("'unsafe-eval'");
+    expect(d["script-src"]).not.toContain("*");
+    expect(d["connect-src"]).not.toContain("ws:");
+    expect(d["object-src"]).toEqual(["'none'"]);
+    expect(d["frame-ancestors"]).toEqual(["'none'"]);
+    expect(d["base-uri"]).toEqual(["'self'"]);
+    expect(d["form-action"]).toContain("https://accounts.google.com");
+    expect(d["form-action"]).toContain("https://appleid.apple.com");
+  });
+
+  it("allows eval and the hot-reload socket only in development", () => {
+    const d = directives(contentSecurityPolicy({ dev: true }));
+    expect(d["script-src"]).toContain("'unsafe-eval'");
+    expect(d["connect-src"]).toContain("ws:");
+  });
+});

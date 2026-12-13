@@ -55,7 +55,7 @@ function req(path: string, init: RequestInit & { json?: unknown; bytes?: Uint8Ar
 type U = CurrentUser;
 async function user(name: string, projectCount = 0): Promise<U> {
   const id = await makeUser(name, projectCount);
-  return { id, name, email: `${name.toLowerCase()}@example.com`, image: null };
+  return { id, name, email: `${name.toLowerCase()}@example.com`, image: null, username: null };
 }
 function as(u: U) {
   currentUser.value = u;

@@ -187,10 +187,11 @@ test("side by side: everyone draws on their own canvas and watches the other liv
         timeout: 20_000,
       });
     }
-    await expect(ada.page.getByTestId("workspace-title")).toContainText("Ada");
-    await expect(bo.page.getByTestId("workspace-title")).toContainText("Bo");
+    // Canvases carry the owner's username (the name friends see).
+    await expect(ada.page.getByTestId("workspace-title")).toContainText("· ada");
+    await expect(bo.page.getByTestId("workspace-title")).toContainText("· bo");
     // Nothing is pinned until you choose: the side panel stays away.
-    await expect(bo.page.getByTestId("surface-tile")).toHaveAttribute("aria-label", "Ada's canvas");
+    await expect(bo.page.getByTestId("surface-tile")).toHaveAttribute("aria-label", "ada's canvas");
     await expect(bo.page.getByTestId("canvas-peek")).toHaveCount(0);
 
     await scribble(ada.page);
@@ -236,7 +237,7 @@ test("side by side, after the start: a friend asks, the host admits; pin, unpin 
 
     // The host sees who's knocking, and lets them in.
     const knock = ada.page.getByTestId("join-requests");
-    await expect(knock).toContainText("Cy");
+    await expect(knock).toContainText("cy");
     await expect(knock).toContainText("wants to join");
     await knock.getByRole("button", { name: "Admit" }).click();
     await expect(knock).toBeHidden();
@@ -245,7 +246,7 @@ test("side by side, after the start: a friend asks, the host admits; pin, unpin 
     await expect(cy.page.getByTestId("workspace")).toHaveAttribute("data-status", "ready", {
       timeout: 30_000,
     });
-    await expect(cy.page.getByTestId("workspace-title")).toContainText("Cy");
+    await expect(cy.page.getByTestId("workspace-title")).toContainText("cy");
 
     // Everyone's canvas is on Cy's surface, next to Cy's own: Cy first, then Ada and Bo in one
     // row (up to 4 a row). Nothing is pinned yet, so there's no side panel.
@@ -267,7 +268,7 @@ test("side by side, after the start: a friend asks, the host admits; pin, unpin 
     const peek = cy.page.getByTestId("canvas-peek");
     await expect(surface.getByRole("button", { name: /^Pin / })).toHaveCount(0);
     await surface.getByRole("button", { name: "Watch Bo live" }).click();
-    await expect(peek.getByTestId("pinned-canvas")).toHaveAttribute("aria-label", "Bo's canvas");
+    await expect(peek.getByTestId("pinned-canvas")).toHaveAttribute("aria-label", "bo's canvas");
     await surface.getByRole("button", { name: "Watch Ada live" }).click();
     await expect(peek.getByTestId("pinned-canvas")).toHaveCount(2);
     // Watched canvases float: drag one by its header and it follows the pointer.
@@ -287,7 +288,7 @@ test("side by side, after the start: a friend asks, the host admits; pin, unpin 
     expect(after.y).toBeGreaterThan(before.y + 100);
     await adaWin.getByRole("button", { name: "Close Ada's canvas" }).click();
     await expect(peek.getByTestId("pinned-canvas")).toHaveCount(1);
-    await expect(peek.getByTestId("pinned-canvas")).toHaveAttribute("aria-label", "Bo's canvas");
+    await expect(peek.getByTestId("pinned-canvas")).toHaveAttribute("aria-label", "bo's canvas");
     // The card at the side is just a name and a close button (no pin, no status words).
     const boCard = peek.getByTestId("pinned-canvas");
     await expect(boCard.getByTestId("watch-live")).toHaveCount(0);
@@ -335,7 +336,7 @@ test("relay: canvases swap at the host's signal, then the gallery shows them all
       // Just the countdown and the round: "4:59 · 1/2".
       await expect(p.page.getByTestId("relay-clock")).toHaveText(/^\d+:\d\d\s?· 1\/2$/);
     }
-    await expect(ada.page.getByTestId("workspace-title")).toContainText("Ada");
+    await expect(ada.page.getByTestId("workspace-title")).toContainText("· ada");
     await scribble(ada.page);
     await expect.poll(() => opCount(ada.page)).toBe(1);
 
@@ -348,10 +349,14 @@ test("relay: canvases swap at the host's signal, then the gallery shows them all
     await expect(swap.getByTestId("swap-from")).toContainText("Your canvas");
     await bo.page.waitForTimeout(500);
     await bo.page.waitForTimeout(1100);
-    await expect(swap.getByTestId("swap-to")).toContainText("Ada's canvas");
+    await expect(swap.getByTestId("swap-to")).toContainText("ada's canvas");
     await expect(swap).toContainText("Your turn!", { timeout: 5_000 });
-    await expect(ada.page.getByTestId("workspace-title")).toContainText("Bo", { timeout: 15_000 });
-    await expect(bo.page.getByTestId("workspace-title")).toContainText("Ada", { timeout: 15_000 });
+    await expect(ada.page.getByTestId("workspace-title")).toContainText("· bo", {
+      timeout: 15_000,
+    });
+    await expect(bo.page.getByTestId("workspace-title")).toContainText("· ada", {
+      timeout: 15_000,
+    });
     await ready(bo.page);
     await expect(bo.page.getByTestId("swap-overlay")).toBeHidden();
     // Bo continues Ada's drawing: her stroke is there.
@@ -370,13 +375,13 @@ test("relay: canvases swap at the host's signal, then the gallery shows them all
     const results = ada.page.getByTestId("results-carousel");
     await expect(results.getByTestId("results-page")).toHaveText("1 / 2");
     await expect(results).toContainText("Your canvas");
-    await expect(results).toContainText("Drawn by Ada → Bo");
+    await expect(results).toContainText("Drawn by ada → bo");
     // How it was made: Ada's start alone, then with Bo's part added.
     const slide = results.getByTestId("results-slide").first().getByTestId("peek-artboard");
     await expect(slide).toHaveAttribute("data-status", "ready", { timeout: 20_000 });
     const steps = results.getByTestId("made-steps");
     await expect(steps.getByRole("button", { name: /You started it/ })).toBeVisible();
-    await expect(steps.getByRole("button", { name: /Bo added/ })).toHaveAttribute(
+    await expect(steps.getByRole("button", { name: /Bo added/i })).toHaveAttribute(
       "aria-pressed",
       "true",
     );
@@ -386,13 +391,13 @@ test("relay: canvases swap at the host's signal, then the gallery shows them all
     await expect
       .poll(async () => Buffer.compare(await slide.screenshot(), all) !== 0, { timeout: 5_000 })
       .toBe(true);
-    await steps.getByRole("button", { name: /Bo added/ }).click();
+    await steps.getByRole("button", { name: /Bo added/i }).click();
     await steps.getByTestId("made-play").click();
     await expect(steps.getByTestId("made-play")).toHaveText("Stop");
     await expect(steps.getByTestId("made-play")).toHaveText("Play it back", { timeout: 5_000 });
     await results.getByRole("button", { name: "Next canvas" }).click();
     await expect(results.getByTestId("results-page")).toHaveText("2 / 2");
-    await expect(results).toContainText("Bo's canvas");
+    await expect(results).toContainText("bo's canvas");
     await ada.page.waitForTimeout(1500);
     await expect(results.getByRole("button", { name: "Next canvas" })).toBeDisabled();
     await results.focus();

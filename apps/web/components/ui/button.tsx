@@ -5,6 +5,8 @@ import { cn } from "@/lib/utils";
 const variants = {
   primary: "bg-midnight text-paper hover:bg-[#2a2a33]",
   secondary: "bg-elev text-fg hover:bg-[#dcdcf0]",
+  /** On a colour or tinted background (login, legal pages): a white pill. */
+  paper: "bg-paper text-fg shadow-[0_1px_2px_rgba(16,16,20,0.06)] hover:bg-elev",
   ghost: "text-dim hover:bg-elev hover:text-fg",
   danger: "bg-danger/10 text-danger hover:bg-danger/15",
   sky: "bg-sky text-midnight hover:brightness-105",

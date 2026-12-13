@@ -13,11 +13,12 @@ type Props = {
   name: string | null;
   email: string;
   image: string | null;
+  username?: string | null;
   /** "row": the sidebar's whole profile block (avatar, name, email) opens the menu upward. */
   variant?: "avatar" | "row";
 };
 
-export function UserMenu({ name, email, image, variant = "avatar" }: Props) {
+export function UserMenu({ name, email, image, username, variant = "avatar" }: Props) {
   const [signingOut, setSigningOut] = useState(false);
   return (
     <>
@@ -31,7 +32,7 @@ export function UserMenu({ name, email, image, variant = "avatar" }: Props) {
             <UserAvatar name={name} email={email} image={image} />
             <span className="min-w-0 flex-1 text-[13px]">
               <span className="block truncate font-semibold">{name ?? "Unnamed artist"}</span>
-              <span className="block truncate text-dim">{email}</span>
+              <span className="block truncate text-dim">{username ? `@${username}` : email}</span>
             </span>
             <ChevronsUpDown size={15} aria-hidden className="shrink-0 text-dim" />
           </DropdownMenu.Trigger>
@@ -52,6 +53,9 @@ export function UserMenu({ name, email, image, variant = "avatar" }: Props) {
           >
             <div className="px-4 py-3">
               <p className="truncate text-sm font-medium">{name ?? "Unnamed artist"}</p>
+              {username && (
+                <p className="truncate text-xs font-semibold text-sunshine">@{username}</p>
+              )}
               <p className="truncate text-xs text-paper/70">{email}</p>
             </div>
             <DropdownMenu.Separator className={menuClasses.separator} />

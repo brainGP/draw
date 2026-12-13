@@ -56,7 +56,10 @@ export function CanvasesPageSkeleton() {
     >
       <div className="rounded-slab bg-grass px-6 py-8 sm:px-10 sm:py-10">
         <Skeleton tone="paper" className="h-7 w-40 rounded-full opacity-80" />
-        <Skeleton tone="paper" className="mt-4 h-12 w-[min(32rem,80%)] max-w-full rounded-2xl opacity-60" />
+        <Skeleton
+          tone="paper"
+          className="mt-4 h-12 w-[min(32rem,80%)] max-w-full rounded-2xl opacity-60"
+        />
         <Skeleton tone="paper" className="mt-3 h-4 w-48 rounded-full opacity-60" />
       </div>
       <div className={cardClasses({ className: "mt-3 p-5 sm:p-7" })}>

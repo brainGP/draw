@@ -35,6 +35,8 @@ const sameKey = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 const optionsDiffer = (existing, options = {}) =>
   Boolean(existing.unique) !== Boolean(options.unique) ||
   existing.expireAfterSeconds !== options.expireAfterSeconds ||
+  JSON.stringify(existing.partialFilterExpression ?? null) !==
+    JSON.stringify(options.partialFilterExpression ?? null) ||
   JSON.stringify(existing.collation ? pick(existing.collation) : null) !==
     JSON.stringify(options.collation ? pick(options.collation) : null);
 const pick = (c) => ({ locale: c.locale, strength: c.strength });

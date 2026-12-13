@@ -16,7 +16,14 @@ export type Seeded = { id: ObjectId; name: string; cookie: string };
 type Fixtures = {
   db: Db;
   /** Creates a user with a valid database session. */
-  makeUser: (name: string, opts?: { projectCount?: number }) => Promise<Seeded>;
+  /**
+   * A signed-up user with a session. They have a username (their name in lowercase, without
+   * spaces) unless `username: null`: then the "Pick your username" step opens first.
+   */
+  makeUser: (
+    name: string,
+    opts?: { projectCount?: number; username?: string | null },
+  ) => Promise<Seeded>;
   /** Signs the page's browser context in as `user` (sets the httpOnly session cookie). */
   signIn: (page: Page, user: Seeded) => Promise<void>;
   /** Inserts a project directly (for setup), keeping the owner's counter in sync. */
@@ -51,6 +58,9 @@ export const test = base.extend<Fixtures>({
         email: `${name.toLowerCase().replace(/\s+/g, ".")}.${randomBytes(3).toString("hex")}@example.com`,
         emailVerified: null,
         image: null,
+        ...(opts.username === null
+          ? {}
+          : { username: opts.username ?? name.toLowerCase().replace(/[^a-z0-9_.]/g, "") }),
         projectCount: opts.projectCount ?? 0,
         createdAt: new Date(),
         updatedAt: new Date(),

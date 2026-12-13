@@ -11,6 +11,8 @@ export type CurrentUser = {
   name: string | null;
   email: string;
   image: string | null;
+  /** Null until the person picks one (the prompt appears right after sign-in). */
+  username: string | null;
 };
 
 /**
@@ -23,7 +25,13 @@ export const getCurrentUser = cache(async (): Promise<CurrentUser | null> => {
   const session = await auth();
   const u = session?.user;
   if (!u?.id || !u.email) return null;
-  return { id: u.id, name: u.name ?? null, email: u.email, image: u.image ?? null };
+  return {
+    id: u.id,
+    name: u.name ?? null,
+    email: u.email,
+    image: u.image ?? null,
+    username: u.username ?? null,
+  };
 });
 
 /** For protected Server Components: returns the user or redirects to /login. */
