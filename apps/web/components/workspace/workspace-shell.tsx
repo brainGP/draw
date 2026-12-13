@@ -331,7 +331,10 @@ export function WorkspaceShell({
           onClick={() => setPanelsOpen((v) => !v)}
           aria-expanded={panelsOpen}
           aria-label={panelsOpen ? "Hide panels" : "Show panels"}
-          className="absolute right-3 bottom-3 z-20 hidden size-12 items-center justify-center rounded-full bg-midnight text-paper md:flex lg:hidden"
+          className={iconButtonClasses({
+            className:
+              "absolute right-3 bottom-3 z-20 hidden bg-midnight text-paper hover:bg-midnight md:flex lg:hidden",
+          })}
         >
           {panelsOpen ? <X size={20} /> : <SlidersHorizontal size={20} />}
         </button>
@@ -352,7 +355,7 @@ export function WorkspaceShell({
                 type="button"
                 aria-label="Brush settings"
                 onClick={() => setSheet("brush")}
-                className={iconButtonClasses()}
+                className={iconButtonClasses({ className: "max-[359px]:size-9" })}
               >
                 <SlidersHorizontal size={16} />
               </button>
@@ -370,7 +373,7 @@ export function WorkspaceShell({
                 type="button"
                 aria-label="Fill settings"
                 onClick={() => setSheet("brush")}
-                className={iconButtonClasses()}
+                className={iconButtonClasses({ className: "max-[359px]:size-9" })}
               >
                 <SlidersHorizontal size={16} />
               </button>
