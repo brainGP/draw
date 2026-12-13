@@ -1,5 +1,6 @@
 "use client";
 
+import { useEffect } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { apiFetch } from "@/lib/api/api-fetch";
 import { ProjectResponse } from "@/lib/projects/schemas";
@@ -34,10 +35,18 @@ export const roomsApi = {
 
 /** Rooms you're in that haven't ended (canvases page). Refreshed every 20 s while shown. */
 export function useMyRooms() {
-  return useQuery({
+  const query = useQuery({
     queryKey: roomKeys.mine(),
     queryFn: roomsApi.mine,
     refetchInterval: 20_000,
     staleTime: 5_000,
   });
+  // Next keeps the canvases page mounted but hidden while you're in a room (cacheComponents
+  // uses <Activity>); effects run again each time it's shown. Fetch then, so a room you just
+  // joined appears and one whose game finished goes away, instead of the list from before.
+  const { refetch } = query;
+  useEffect(() => {
+    void refetch();
+  }, [refetch]);
+  return query;
 }

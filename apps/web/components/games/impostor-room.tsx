@@ -14,12 +14,16 @@ import {
   GameScreen,
   GameTag,
   HomeLink,
+  OutcomeBanner,
   participant,
   PersonDot,
   PhaseClock,
+  TONE_STYLE,
+  ToneChip,
   useGameAct,
   type GameProps,
 } from "./game-room";
+import { impostorTone, voteTally, type Tone } from "@/lib/games/outcome";
 
 export function ImpostorRoom(props: GameProps) {
   const { conn, snap, me } = props;
@@ -327,89 +331,224 @@ function ImpostorResults({ conn, snap, me, person }: GameProps) {
   const r = g.results;
   const impostor = participant(room, r?.impostorId);
   const artistsWin = r?.winner === "artists";
-  const iWon = r ? (g.role === "impostor") === !artistsWin : false;
+  const tone = impostorTone(r?.winner ?? null, g.role);
   const canvasId = room.participants[0]?.canvasId;
+  const name = (id: string | null | undefined) => participant(room, id)?.name ?? "Someone";
+  const tally = voteTally(r?.accusations ?? []);
+  const most = tally.rows[0]?.voters.length ?? 1;
+  const voted = new Set((r?.accusations ?? []).map((a) => a.by));
+  const silent = room.participants.filter((p) => !voted.has(p.userId));
+  const artists = room.participants.filter((p) => p.userId !== r?.impostorId);
+  const winners = artistsWin ? artists : impostor ? [impostor] : [];
+  const losers = artistsWin ? (impostor ? [impostor] : []) : artists;
+  // How the vote went, in the same colours: caught the impostor (green), voted out someone
+  // who knew the word (red), or a tie (yellow).
+  const rowTone = (target: string, top: boolean): Tone | null =>
+    !top ? null : tally.tied ? "tie" : target === r?.impostorId ? "win" : "lose";
+  const why = !r
+    ? null
+    : r.caught
+      ? r.guessedRight
+        ? `${name(r.impostorId)} was caught, then named the word: “${r.guess}”. Sneaky!`
+        : r.guess
+          ? `${name(r.impostorId)} was caught and guessed “${r.guess}”: wrong.`
+          : `${name(r.impostorId)} was caught and didn't guess in time.`
+      : r.accused
+        ? `Most votes went to ${name(r.accused)}, who knew the word.`
+        : tally.rows.length
+          ? "The vote was a tie, so nobody was caught."
+          : "Nobody voted, so nobody was caught.";
+
   return (
     <GameScreen conn={conn} snap={snap} me={me} phaseKey="results" wide>
       <section
-        className="grid gap-4 rounded-slab bg-paper p-4 sm:p-6 md:grid-cols-[1fr_1.2fr]"
+        className="rounded-slab bg-paper p-4 sm:p-6"
         data-testid="impostor-results"
         data-winner={r?.winner ?? ""}
       >
-        <div className="flex flex-col items-center justify-center text-center">
+        <div className="flex flex-col items-center text-center">
           <GameTag room={room} />
-          {r?.winner ? (
-            <>
-              <p className="game-zoom mt-4 text-[15px] font-bold text-dim">
-                {iWon ? "You win!" : "You lose this time"}
-              </p>
-              <h1
-                className={headingClasses("page", "game-zoom mt-1")}
-                style={{ "--d": "200ms" } as React.CSSProperties}
-              >
-                {artistsWin ? "The artists win!" : "The impostor wins!"}
-              </h1>
-            </>
-          ) : (
-            <h1 className={headingClasses("page", "mt-4")}>Game over</h1>
+          <h1 className={headingClasses("page", "game-zoom mt-3")}>
+            {!r?.winner ? "Game over" : artistsWin ? "The artists win!" : "The impostor wins!"}
+          </h1>
+          {tone && (
+            <OutcomeBanner
+              className="mt-4 w-full max-w-lg"
+              delay={250}
+              tone={tone}
+              title={tone === "win" ? "You win!" : "You lose this time"}
+              detail={why}
+            />
           )}
-          <div
-            className="game-flip mt-5 flex items-center gap-3 rounded-full bg-daylight py-1.5 pr-4 pl-1.5"
-            style={{ "--d": "500ms" } as React.CSSProperties}
-          >
-            <PersonDot p={impostor} size={40} />
-            <span className="text-left text-[14px]">
-              <span className="block font-bold">{impostor?.name ?? "Nobody"}</span>
-              <span className="text-dim">was the impostor</span>
-            </span>
-          </div>
-          <p className="mt-4 text-[15px]">
-            The word was <span className="font-extrabold">{r?.word ?? g.word}</span>
-          </p>
-          {r?.caught && (
-            <p className="mt-1 text-[14px] text-dim">
-              {r.guess
-                ? `Their guess: “${r.guess}”, ${r.guessedRight ? "right! Sneaky." : "wrong."}`
-                : "They didn't guess in time."}
-            </p>
-          )}
-          {r && !r.caught && (
-            <p className="mt-1 text-[14px] text-dim">
-              {r.accused
-                ? `You voted out ${participant(room, r.accused)?.name}, who knew the word.`
-                : r.accusations.length
-                  ? "The vote was a tie: nobody was caught."
-                  : "Nobody voted, so nobody was caught."}
-            </p>
-          )}
-          {r && r.accusations.length > 0 && (
-            <ul className="mt-4 w-full max-w-xs space-y-1 text-left text-[13px]">
-              {r.accusations.map((a) => (
-                <li key={a.by} className="flex items-center gap-2">
-                  <PersonDot p={participant(room, a.by)} size={20} />
-                  <span className="truncate">{participant(room, a.by)?.name}</span>
-                  <span className="text-dim">voted for</span>
-                  <span className="truncate font-semibold">
-                    {participant(room, a.target)?.name}
-                  </span>
-                </li>
-              ))}
-            </ul>
-          )}
-          <div className="mt-6">
-            <HomeLink />
-          </div>
+          {!tone && why && <p className="mt-3 text-[14px] text-dim">{why}</p>}
         </div>
-        {canvasId && (
-          <DrawingCard
-            canvasId={canvasId}
-            conn={conn}
-            me={me}
-            person={person}
-            room={room}
-            title="Your drawing together"
-          />
-        )}
+
+        <div className="mt-6 grid gap-4 md:grid-cols-2">
+          <div className="space-y-4">
+            {/* The reveal: who it was, and the word. */}
+            <div
+              className="game-flip flex items-center gap-3 rounded-[24px] bg-midnight p-3 pr-5 text-paper"
+              style={{ "--d": "500ms" } as React.CSSProperties}
+            >
+              <PersonDot p={impostor} size={48} />
+              <span className="min-w-0 flex-1">
+                <span className="block truncate text-[17px] font-extrabold">
+                  {impostor?.name ?? "Nobody"}
+                  {r?.impostorId === me.id && " (you)"}
+                </span>
+                <span className="text-[13px] text-paper/70">was the impostor</span>
+              </span>
+              <span className="text-right">
+                <span className="block text-[11px] font-bold tracking-wide text-paper/60 uppercase">
+                  The word
+                </span>
+                <span className="text-[18px] font-extrabold">{r?.word ?? g.word}</span>
+              </span>
+            </div>
+
+            {/* Teams: who won and who lost. */}
+            {r?.winner && (
+              <div className="grid gap-2 sm:grid-cols-2">
+                {(
+                  [
+                    ["win", "Won", winners],
+                    ["lose", "Lost", losers],
+                  ] as const
+                ).map(([t, label, people]) => (
+                  <div
+                    key={t}
+                    className={cn("rounded-[20px] p-3", TONE_STYLE[t].panel)}
+                    data-testid={`team-${t}`}
+                  >
+                    <p className="mb-2 flex items-center gap-2 text-[13px] font-extrabold">
+                      <ToneChip tone={t}>{label}</ToneChip>
+                      <span className="text-dim">
+                        {people.length === 1 && people[0]?.userId === r.impostorId
+                          ? "The impostor"
+                          : `${people.length} ${people.length === 1 ? "artist" : "artists"}`}
+                      </span>
+                    </p>
+                    <ul className="flex flex-wrap gap-1">
+                      {people.map((p) => (
+                        <li
+                          key={p.userId}
+                          title={p.name}
+                          className="flex items-center gap-1 rounded-full bg-paper/80 py-0.5 pr-2 pl-0.5 text-[12px] font-semibold"
+                        >
+                          <PersonDot p={p} size={20} />
+                          <span className="max-w-[7rem] truncate">
+                            {p.name}
+                            {p.userId === me.id && " (you)"}
+                          </span>
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            {/* The vote, as a tally that stays short with 16 people. */}
+            {r && (
+              <div>
+                <h2 className="mb-2 flex items-center gap-2 text-[15px] font-extrabold">
+                  The vote
+                  {tally.tied && <ToneChip tone="tie">Tie</ToneChip>}
+                </h2>
+                {tally.rows.length === 0 ? (
+                  <p className="rounded-[20px] bg-daylight p-3 text-[14px] text-dim">
+                    Nobody voted.
+                  </p>
+                ) : (
+                  <ol className="space-y-1.5" data-testid="vote-tally">
+                    {tally.rows.map((row, i) => {
+                      const t = rowTone(row.target, row.top);
+                      const isImpostor = row.target === r.impostorId;
+                      return (
+                        <li
+                          key={row.target}
+                          className={cn(
+                            "game-flip rounded-[18px] p-2 pr-3",
+                            t ? TONE_STYLE[t].panel : "bg-daylight",
+                          )}
+                          style={{ "--d": `${700 + i * 70}ms` } as React.CSSProperties}
+                          data-testid={`tally-${row.target}`}
+                          data-tone={t ?? ""}
+                        >
+                          <div className="flex items-center gap-2">
+                            <PersonDot p={participant(room, row.target)} size={28} />
+                            <span className="min-w-0 truncate text-[14px] font-bold">
+                              {name(row.target)}
+                              {row.target === me.id && " (you)"}
+                            </span>
+                            {isImpostor && <ToneChip tone="lose">Impostor</ToneChip>}
+                            <span className="ml-auto shrink-0 text-[13px] font-bold tabular-nums">
+                              {row.voters.length} vote{row.voters.length === 1 ? "" : "s"}
+                            </span>
+                          </div>
+                          <div className="mt-1.5 flex items-center gap-2 pl-9">
+                            <span
+                              className="relative h-2 flex-1 overflow-hidden rounded-full bg-paper"
+                              aria-hidden
+                            >
+                              <span
+                                className={cn(
+                                  "absolute inset-y-0 left-0 rounded-full",
+                                  t ? TONE_STYLE[t].solid : "bg-midnight/30",
+                                )}
+                                style={{ width: `${(row.voters.length / most) * 100}%` }}
+                              />
+                            </span>
+                            <span
+                              className="flex shrink-0 -space-x-1.5"
+                              aria-label={`Voted by ${row.voters.map(name).join(", ")}`}
+                            >
+                              {row.voters.slice(0, 6).map((v) => (
+                                <span key={v} title={name(v)}>
+                                  <PersonDot p={participant(room, v)} size={20} />
+                                </span>
+                              ))}
+                              {row.voters.length > 6 && (
+                                <span className="flex size-5 items-center justify-center rounded-full border-2 border-paper bg-elev text-[9px] font-bold">
+                                  +{row.voters.length - 6}
+                                </span>
+                              )}
+                            </span>
+                          </div>
+                        </li>
+                      );
+                    })}
+                  </ol>
+                )}
+                {silent.length > 0 && tally.rows.length > 0 && (
+                  <p className="mt-2 flex flex-wrap items-center gap-1 text-[12.5px] text-dim">
+                    Didn&apos;t vote:
+                    {silent.map((p) => (
+                      <span key={p.userId} title={p.name}>
+                        <PersonDot p={p} size={18} />
+                      </span>
+                    ))}
+                  </p>
+                )}
+              </div>
+            )}
+          </div>
+          {canvasId && (
+            <div>
+              <DrawingCard
+                canvasId={canvasId}
+                conn={conn}
+                me={me}
+                person={person}
+                room={room}
+                title="Your drawing together"
+              />
+            </div>
+          )}
+        </div>
+        <div className="mt-6 flex justify-center">
+          <HomeLink />
+        </div>
       </section>
     </GameScreen>
   );

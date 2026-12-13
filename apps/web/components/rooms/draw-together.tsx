@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useId, useState } from "react";
+import { useId, useLayoutEffect, useState } from "react";
 import { ArrowRight, Check, Link2, Minus, Plus, Users } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent } from "@/components/ui/dialog";
@@ -56,6 +56,10 @@ const TOGETHER_STARS: Sparkle[] = [
  */
 export function DrawTogether({ me = null }: { me?: string | null }) {
   const [open, setOpen] = useState<RoomMode | null>(null);
+  // Next keeps this page mounted but hidden while you're in a room (cacheComponents uses
+  // <Activity>), so close the "Start a room" dialog on the way out: coming back shows the
+  // page fresh, not the dialog still spinning on "Create room".
+  useLayoutEffect(() => () => setOpen(null), []);
   return (
     <section
       aria-labelledby="together-h"
@@ -147,6 +151,16 @@ function JoinByCode() {
   const [code, setCode] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  // Hidden (not unmounted) after joining, see DrawTogether: start empty when you come back
+  // instead of showing the old code still "joining".
+  useLayoutEffect(
+    () => () => {
+      setCode("");
+      setError(null);
+      setBusy(false);
+    },
+    [],
+  );
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
     const normal = normalizeRoomCode(code);

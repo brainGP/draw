@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useState, useSyncExternalStore } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { ArrowLeft, Check, Copy, Crown, Minus, Plus, Share2, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { useToast } from "@/components/ui/toast";
@@ -19,10 +19,12 @@ import {
   ROUND_SECONDS_MAX,
   ROUND_SECONDS_MIN,
   ROUND_SECONDS_STEPS,
+  ROUNDS_MAX,
   formatTurn,
   type RoomMode,
 } from "@/lib/rooms/constants";
 import { cn } from "@/lib/utils";
+import { parseDuration } from "@/lib/rooms/duration";
 import { DRAW_MODES } from "@/lib/games/labels";
 import {
   battleVoteMs,
@@ -98,7 +100,40 @@ export function WaitingRoom({
   );
   const n = room.participants.length;
   const needs = n < MIN_PLAYERS[room.mode];
-  const s = room.settings;
+
+  // Time and rounds change on screen the moment you tap or type; they're saved together a
+  // moment later (one request for several taps). Start waits until they're saved.
+  const [draft, setDraft] = useState<Draft>({});
+  const [saving, setSaving] = useState(false);
+  const dirty = draft.roundSeconds !== undefined || draft.rounds !== undefined;
+  const latest = useRef(draft);
+  useEffect(() => {
+    latest.current = draft;
+  }, [draft]);
+  useEffect(() => {
+    if (!dirty || saving) return;
+    const t = setTimeout(async () => {
+      const sent = latest.current;
+      setSaving(true);
+      try {
+        await conn.act({ action: "settings", ...sent });
+        // Keep only what changed again while this was on its way.
+        setDraft((d) => ({
+          ...(d.roundSeconds !== sent.roundSeconds ? { roundSeconds: d.roundSeconds } : {}),
+          ...(d.rounds !== sent.rounds ? { rounds: d.rounds } : {}),
+        }));
+      } catch (err) {
+        toast.error(err instanceof ApiError ? err.message : "Couldn't save that. Try again.");
+        setDraft({});
+      } finally {
+        setSaving(false);
+      }
+    }, 350);
+    return () => clearTimeout(t);
+  }, [draft, dirty, saving, conn, toast]);
+  const change = (patch: Draft) => setDraft((d) => ({ ...d, ...patch }));
+  const pending = dirty || saving;
+  const s = { ...room.settings, ...clean(draft) };
   const rounds = s.rounds === 0 ? n : s.rounds;
 
   return (
@@ -276,8 +311,10 @@ export function WaitingRoom({
                     aria-checked={room.mode === m}
                     disabled={!isHost || busy !== null}
                     data-testid={`mode-${m}`}
-                    onClick={() =>
-                      room.mode !== m &&
+                    onClick={() => {
+                      if (room.mode === m) return;
+                      // The new mode brings its own times; unsaved edits to the old ones go.
+                      setDraft({});
                       void act({
                         action: "settings",
                         mode: m,
@@ -287,8 +324,8 @@ export function WaitingRoom({
                           : m === "relay" && isGameMode(room.mode)
                             ? { roundSeconds: ROUND_SECONDS_DEFAULT, rounds: 0 }
                             : {}),
-                      })
-                    }
+                      });
+                    }}
                     className={cn(
                       "flex flex-col items-center gap-1.5 rounded-[20px] border-2 bg-daylight p-1.5 pb-2 text-center text-[13px] font-bold transition-[opacity,border-color,background-color]",
                       room.mode === m ? "border-midnight" : "border-transparent",
@@ -357,27 +394,22 @@ export function WaitingRoom({
             <div className="mt-4 grid gap-2 sm:grid-cols-2">
               <Setting
                 label="Time per turn"
-                value={formatTurn(s.roundSeconds)}
+                kind="time"
+                value={s.roundSeconds}
+                min={ROUND_SECONDS_MIN}
+                max={ROUND_SECONDS_MAX}
                 editable={isHost}
-                disabled={busy !== null}
-                onDec={() =>
-                  void act({ action: "settings", roundSeconds: turnStep(s.roundSeconds, -1) })
-                }
-                onInc={() =>
-                  void act({ action: "settings", roundSeconds: turnStep(s.roundSeconds, 1) })
-                }
-                canDec={s.roundSeconds > ROUND_SECONDS_MIN}
-                canInc={s.roundSeconds < ROUND_SECONDS_MAX}
+                onChange={(v) => change({ roundSeconds: v })}
               />
               <Setting
                 label="Rounds"
-                value={s.rounds === 0 ? `Everyone (${n})` : String(s.rounds)}
+                kind="count"
+                value={s.rounds}
+                min={0}
+                max={ROUNDS_MAX}
+                zeroLabel={`Everyone (${n})`}
                 editable={isHost}
-                disabled={busy !== null}
-                onDec={() => void act({ action: "settings", rounds: Math.max(0, s.rounds - 1) })}
-                onInc={() => void act({ action: "settings", rounds: s.rounds + 1 })}
-                canDec={s.rounds > 0}
-                canInc={s.rounds < 12}
+                onChange={(v) => change({ rounds: v })}
               />
               <p className="text-[13px] text-dim sm:col-span-2">
                 {n} {n === 1 ? "canvas" : "canvases"} · about{" "}
@@ -391,17 +423,12 @@ export function WaitingRoom({
             <div className="mt-4 grid gap-2 sm:grid-cols-2">
               <Setting
                 label="Drawing time"
-                value={formatTurn(s.roundSeconds)}
+                kind="time"
+                value={s.roundSeconds}
+                min={ROUND_SECONDS_MIN}
+                max={ROUND_SECONDS_MAX}
                 editable={isHost}
-                disabled={busy !== null}
-                onDec={() =>
-                  void act({ action: "settings", roundSeconds: turnStep(s.roundSeconds, -1) })
-                }
-                onInc={() =>
-                  void act({ action: "settings", roundSeconds: turnStep(s.roundSeconds, 1) })
-                }
-                canDec={s.roundSeconds > ROUND_SECONDS_MIN}
-                canInc={s.roundSeconds < ROUND_SECONDS_MAX}
+                onChange={(v) => change({ roundSeconds: v })}
               />
               <p className="self-center text-[13px] text-dim">
                 Everyone gets the same theme. Then about{" "}
@@ -415,40 +442,21 @@ export function WaitingRoom({
             <div className="mt-4 grid gap-2 sm:grid-cols-2">
               <Setting
                 label="Time per stroke"
-                value={formatTurn(s.roundSeconds)}
+                kind="time"
+                value={s.roundSeconds}
+                min={ROUND_SECONDS_MIN}
+                max={120}
                 editable={isHost}
-                disabled={busy !== null}
-                onDec={() =>
-                  void act({ action: "settings", roundSeconds: turnStep(s.roundSeconds, -1) })
-                }
-                onInc={() =>
-                  void act({ action: "settings", roundSeconds: turnStep(s.roundSeconds, 1) })
-                }
-                canDec={s.roundSeconds > ROUND_SECONDS_MIN}
-                canInc={s.roundSeconds < 120}
+                onChange={(v) => change({ roundSeconds: v })}
               />
               <Setting
                 label="Strokes each"
-                value={String(s.rounds === 0 ? IMPOSTOR_ROUNDS_DEFAULT : s.rounds)}
+                kind="count"
+                value={s.rounds || IMPOSTOR_ROUNDS_DEFAULT}
+                min={1}
+                max={IMPOSTOR_ROUNDS_MAX}
                 editable={isHost}
-                disabled={busy !== null}
-                onDec={() =>
-                  void act({
-                    action: "settings",
-                    rounds: Math.max(1, (s.rounds || IMPOSTOR_ROUNDS_DEFAULT) - 1),
-                  })
-                }
-                onInc={() =>
-                  void act({
-                    action: "settings",
-                    rounds: Math.min(
-                      IMPOSTOR_ROUNDS_MAX,
-                      (s.rounds || IMPOSTOR_ROUNDS_DEFAULT) + 1,
-                    ),
-                  })
-                }
-                canDec={(s.rounds || IMPOSTOR_ROUNDS_DEFAULT) > 1}
-                canInc={(s.rounds || IMPOSTOR_ROUNDS_DEFAULT) < IMPOSTOR_ROUNDS_MAX}
+                onChange={(v) => change({ rounds: v })}
               />
               <p className="text-[13px] text-dim sm:col-span-2">
                 Everyone but one secret impostor sees the word. Take turns adding one stroke each,
@@ -461,27 +469,22 @@ export function WaitingRoom({
             <div className="mt-4 grid gap-2 sm:grid-cols-2">
               <Setting
                 label="Drawing time"
-                value={formatTurn(s.roundSeconds)}
+                kind="time"
+                value={s.roundSeconds}
+                min={ROUND_SECONDS_MIN}
+                max={ROUND_SECONDS_MAX}
                 editable={isHost}
-                disabled={busy !== null}
-                onDec={() =>
-                  void act({ action: "settings", roundSeconds: turnStep(s.roundSeconds, -1) })
-                }
-                onInc={() =>
-                  void act({ action: "settings", roundSeconds: turnStep(s.roundSeconds, 1) })
-                }
-                canDec={s.roundSeconds > ROUND_SECONDS_MIN}
-                canInc={s.roundSeconds < ROUND_SECONDS_MAX}
+                onChange={(v) => change({ roundSeconds: v })}
               />
               <Setting
                 label="Steps"
-                value={s.rounds === 0 ? `Everyone (${Math.max(n, 2)})` : String(s.rounds)}
+                kind="count"
+                value={s.rounds}
+                min={0}
+                max={Math.max(n, 2)}
+                zeroLabel={`Everyone (${Math.max(n, 2)})`}
                 editable={isHost}
-                disabled={busy !== null}
-                onDec={() => void act({ action: "settings", rounds: Math.max(0, s.rounds - 1) })}
-                onInc={() => void act({ action: "settings", rounds: s.rounds + 1 })}
-                canDec={s.rounds > 0}
-                canInc={s.rounds < 12}
+                onChange={(v) => change({ rounds: v })}
               />
               <p className="text-[13px] text-dim sm:col-span-2">
                 Write a sentence, draw a friend&apos;s sentence, guess another&apos;s drawing, and
@@ -499,12 +502,12 @@ export function WaitingRoom({
             {isHost ? (
               <Button
                 size="lg"
-                disabled={needs || busy !== null}
+                disabled={needs || busy !== null || pending}
                 onClick={() => void act({ action: "start" })}
                 data-testid="start-room"
               >
-                {busy === "start" && <Spinner size={18} />}
-                {isGameMode(room.mode) ? "Start the game" : "Start drawing"}
+                {(busy === "start" || pending) && <Spinner size={18} />}
+                {pending ? "Saving…" : isGameMode(room.mode) ? "Start the game" : "Start drawing"}
               </Button>
             ) : (
               <p className="flex items-center gap-2 rounded-full bg-daylight px-5 py-3 text-[14px] font-semibold">
@@ -520,25 +523,72 @@ export function WaitingRoom({
 
 const noSubscribe = () => () => {};
 
+type Draft = { roundSeconds?: number; rounds?: number };
+
+/** A draft without its unset fields (so spreading it over the settings keeps theirs). */
+function clean(d: Draft): Draft {
+  return {
+    ...(d.roundSeconds !== undefined ? { roundSeconds: d.roundSeconds } : {}),
+    ...(d.rounds !== undefined ? { rounds: d.rounds } : {}),
+  };
+}
+
+/** "2:30", as typed into a time box. */
+function clock(seconds: number) {
+  return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
+}
+
+/**
+ * One setting: minus, the value (a box you can type into), plus. Taps change it on screen at
+ * once; the room saves it a moment later. Typed values are kept within min and max.
+ */
 function Setting({
   label,
+  kind,
   value,
+  min,
+  max,
+  zeroLabel,
   editable,
-  disabled,
-  onDec,
-  onInc,
-  canDec,
-  canInc,
+  onChange,
 }: {
   label: string;
-  value: string;
+  kind: "time" | "count";
+  value: number;
+  min: number;
+  max: number;
+  /** What 0 means, for counts where it's "the default" (shown instead of 0). */
+  zeroLabel?: string;
   editable: boolean;
-  disabled: boolean;
-  onDec: () => void;
-  onInc: () => void;
-  canDec: boolean;
-  canInc: boolean;
+  onChange: (v: number) => void;
 }) {
+  const shown =
+    kind === "time" ? formatTurn(value) : value === 0 && zeroLabel ? zeroLabel : String(value);
+  // While typing: the text as typed; otherwise the value.
+  const [text, setText] = useState<string | null>(null);
+  const clamp = (v: number) => Math.min(max, Math.max(min, v));
+  const commit = () => {
+    if (text === null) return;
+    const raw = text.trim();
+    const v =
+      kind === "time"
+        ? parseDuration(raw)
+        : raw === "" && zeroLabel
+          ? 0
+          : /^\d+$/.test(raw)
+            ? Number(raw)
+            : null;
+    if (v !== null && clamp(v) !== value) onChange(clamp(v));
+    setText(null);
+  };
+  const step = (dir: 1 | -1) => {
+    setText(null);
+    onChange(kind === "time" ? clamp(turnStep(value, dir)) : clamp(value + dir));
+  };
+  const range =
+    kind === "time"
+      ? `${formatTurn(min)} to ${formatTurn(max)}. Type minutes, like 2 or 1:30.`
+      : `${zeroLabel ? "Empty for everyone, or " : ""}${min || 1} to ${max}.`;
   return (
     <div className="flex items-center justify-between gap-3 rounded-[20px] bg-daylight p-2 pl-4">
       <span className="text-[14px] font-bold">{label}</span>
@@ -547,23 +597,57 @@ function Setting({
           <button
             type="button"
             aria-label={`Less: ${label}`}
-            disabled={disabled || !canDec}
-            onClick={onDec}
-            className={iconButtonClasses()}
+            disabled={value <= min}
+            onClick={() => step(-1)}
+            className={cn(iconButtonClasses(), "active:scale-90")}
           >
             <Minus size={15} />
           </button>
         )}
-        <output className="min-w-[96px] text-center text-[14px] font-bold tabular-nums">
-          {value}
-        </output>
+        {editable ? (
+          <input
+            aria-label={label}
+            title={range}
+            inputMode={kind === "time" ? "decimal" : "numeric"}
+            value={text ?? shown}
+            onFocus={(e) => {
+              setText(
+                kind === "time" ? clock(value) : value === 0 && zeroLabel ? "" : String(value),
+              );
+              const el = e.currentTarget;
+              // Select it all to type over (only if still focused: select() would focus it again).
+              requestAnimationFrame(() => {
+                if (document.activeElement === el) el.select();
+              });
+            }}
+            onChange={(e) => setText(e.target.value)}
+            onBlur={commit}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") e.currentTarget.blur();
+              if (e.key === "Escape") {
+                setText(null);
+                e.currentTarget.blur();
+              }
+              if (e.key === "ArrowUp" || e.key === "ArrowDown") {
+                e.preventDefault();
+                step(e.key === "ArrowUp" ? 1 : -1);
+              }
+            }}
+            placeholder={zeroLabel}
+            className="h-9 w-[110px] rounded-full bg-transparent text-center text-[14px] font-bold tabular-nums transition-colors hover:bg-daylight focus:bg-daylight focus:outline-2 focus:outline-midnight"
+          />
+        ) : (
+          <output className="min-w-[96px] text-center text-[14px] font-bold tabular-nums">
+            {shown}
+          </output>
+        )}
         {editable && (
           <button
             type="button"
             aria-label={`More: ${label}`}
-            disabled={disabled || !canInc}
-            onClick={onInc}
-            className={iconButtonClasses()}
+            disabled={value >= max}
+            onClick={() => step(1)}
+            className={cn(iconButtonClasses(), "active:scale-90")}
           >
             <Plus size={15} />
           </button>

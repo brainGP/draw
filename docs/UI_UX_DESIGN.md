@@ -131,6 +131,15 @@ Every page uses the same building blocks from `apps/web/components/ui/` instead 
 - **Empty state:** an illustration (original) and a "Create your first canvas" button.
 - Loading uses skeleton cards. Errors show an inline retry.
 
+### Waiting room settings
+
+- Time and rounds/strokes/steps change on screen the moment the host taps − / + (or presses ↑ / ↓ in the box), and several taps are saved together a moment later. Until the room has them, **Start** shows a spinner and "Saving…" and can't be pressed; if saving fails, a toast says so and the values go back to the saved ones.
+- The value is also a box to type in: a time takes minutes ("2", "1.5"), minutes and seconds ("1:30") or a unit ("45s", "3 min"); counts take a number, and an empty box means "Everyone" where that's the default. Typed values are kept within the limits: 30 s to 15 min (2 min a stroke in Impostor), up to 24 rounds or strokes each, and Telephone steps up to the number of players. Tapping the box selects it to type over; Escape cancels.
+
+### Pages kept while you're away
+
+- `cacheComponents` keeps a page you navigate away from mounted but hidden (React `<Activity>`), and shows it with its state when you come back. Things that only make sense once are reset when the page is hidden: the canvases page's "Have a code?" box (it no longer shows the old code still joining) and the "Start a room" dialog. "Your rooms" refetches each time the page is shown, so a room you just joined appears and a finished game goes away.
+
 ### Room cards
 
 - A room card sizes its footer by its own width (container query): up to 4 faces then "+N" when there is room, 3 faces then "+N" on a narrow card, and "N artists" only on a wide one. The Open / Rejoin button never shrinks, so it stays inside the card with any number of people.
@@ -147,6 +156,11 @@ Every page uses the same building blocks from `apps/web/components/ui/` instead 
 - **While drawing** (battle, impostor turns, telephone drawing steps) the normal workspace is used. Under the room bar a banner shows what to draw, the clock (sunshine, tangerine and pulsing in the last 10 s) and **I'm done** (becomes "Done · 2/3"). In Impostor a strip of avatars shows the drawing order with the current artist raised, and "Your turn: one stroke!" pops in; after your stroke the canvas locks until the next turn.
 - **Between drawing** (theme, secret role, vote, guess, reveal, results) a single card sits under the room bar, and each phase eases in. The theme zooms in; the role card flips (dark for the impostor); stars pop when tapped and the next unrated drawing follows; the podium blocks rise (height by place, so ties stand level) and the drawings zoom in on top; telephone chains appear as chat-like sentence bubbles and drawing cards. Drawing cards are at most about half the screen tall, so the answer box stays in view.
 - Phones get the same screens in one column; animations are shortened by reduced motion.
+- **Results speak one colour language** (`lib/games/outcome.ts`, `OutcomeBanner`, `ToneChip` in `components/games/game-room.tsx`): **green** = win, **red** = lose, **yellow** = tie. Each results screen opens with your own banner (a solid circle with a trophy, a cross or a handshake, then a line saying why).
+  - **Draw Battle:** "You won!" (1st alone), "You tied for 1st!" (sharing 1st) or "You came 9th of 10" with who took 1st. The podium marks shared places with a yellow "Tie" chip and rings your drawing. Below it, **Everyone else** (up to 13 more with 16 players) is a grid of rows (three, two or one to a row by width): the place in a circle (yellow when shared), the drawing as a small budgeted preview, the name, a star bar and the vote count; your row is ringed.
+  - **Impostor:** "You win!" / "You lose this time" for your side, with the reason; the reveal (who it was and the word) on a dark card; **Won** and **Lost** panels listing each side; **The vote** as a tally, most votes first: a bar, the voters' faces (6, then "+N") and an "Impostor" chip. The most-voted row is green if it caught the impostor, red if it voted out someone who knew the word, yellow (and a "Tie" chip) if the top was tied. Who didn't vote is listed under it.
+  - **Telephone:** each chain ends with a verdict comparing its first sentence with its last guess: **Made it through!** (green: the same, or nearly every word survived), **Close!** (yellow: about a third or more), **Lost on the way** (red), with "Started as / Ended as". The reveal shows it once a chain is fully shown. The final screen sums them up ("3 made it · 1 close · 1 lost on the way"), and the chain picker has arrows, "3 of 16" and one chip per chain with its verdict dot; with 16 chains the chips scroll sideways. "Next: Bo's chain" at the bottom moves on.
+- Previews keep 5% of their short side as margin under 240 px (24 px otherwise), so small thumbnails show the drawing, not a frame.
 - **Mode stickers** (`components/rooms/mode-art.tsx`) each show what happens, not just a theme: Together, two friends' pencils (A, B) on one canvas; Side by side, a canvas each with an eye between them (watching live); Relay, a canvas each with the timer and arrows passing them on; Draw Battle, the same theme (a cat) drawn two ways with a trophy and stars; Impostor, a house drawn stroke by stroke with one stroke that doesn't belong under a magnifier; Telephone, a sentence, a drawing of it and a guess, linked by arrows.
 
 ## 6.5 Editor details

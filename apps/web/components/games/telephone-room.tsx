@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { Lightbulb, Pencil, Send } from "lucide-react";
+import { ArrowRight, ChevronLeft, ChevronRight, Lightbulb, Pencil, Send } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/field";
 import { headingClasses } from "@/components/ui/typography";
@@ -16,13 +16,54 @@ import {
   GameScreen,
   GameTag,
   HomeLink,
+  OutcomeBanner,
   participant,
   PersonDot,
   PhaseClock,
+  TONE_STYLE,
   useGameAct,
   WaitingFor,
   type GameProps,
 } from "./game-room";
+import { iconButtonClasses } from "@/components/ui/icon-button";
+import { chainVerdict, VERDICT_TONE } from "@/lib/games/outcome";
+
+type Book = GameDTO["books"][number];
+
+/** First sentence and last written guess of a chain, and whether it survived. */
+function verdictOf(book: Book | undefined) {
+  const first = book?.entries.find((e) => e.step === 0)?.text ?? null;
+  const last = [...(book?.entries ?? [])].reverse().find((e) => e.step > 0 && !e.canvasId);
+  const verdict = last ? chainVerdict(first, last.text) : null;
+  return { first, last: last?.text ?? null, verdict };
+}
+
+const VERDICT_TITLE = {
+  match: "Made it through!",
+  close: "Close!",
+  lost: "Lost on the way",
+} as const;
+
+/** "Started as … / Ended as …", coloured by how well the sentence survived. */
+function ChainVerdict({ book, delay = 0 }: { book: Book | undefined; delay?: number }) {
+  const { first, last, verdict } = verdictOf(book);
+  if (!verdict) return null;
+  return (
+    <OutcomeBanner
+      tone={VERDICT_TONE[verdict]}
+      delay={delay}
+      title={VERDICT_TITLE[verdict]}
+      detail={
+        <span className="mt-1 grid gap-0.5 sm:grid-cols-[auto_1fr] sm:gap-x-2">
+          <span className="font-semibold">Started as</span>
+          <span className="text-fg">“{first}”</span>
+          <span className="font-semibold">Ended as</span>
+          <span className="text-fg">{last ? `“${last}”` : "(nothing)"}</span>
+        </span>
+      }
+    />
+  );
+}
 
 export function TelephoneRoom(props: GameProps) {
   const { conn, snap, me, person } = props;
@@ -234,6 +275,8 @@ function ChainEntry({
           person={props.person}
           room={room}
           className="bg-daylight"
+          // A long chain (16 players) has ~8 drawings: share the page's WebGL budget.
+          budgeted
           title={
             <span className="flex items-center gap-2">
               <PersonDot p={who} size={22} /> {who?.name} {verb}
@@ -299,6 +342,11 @@ function TelephoneReveal(props: GameProps) {
               index={0}
             />
           ))}
+          {lastStep && (
+            <li>
+              <ChainVerdict book={book} delay={150} />
+            </li>
+          )}
           <li ref={end} aria-hidden />
         </ol>
         <div className="mt-6 flex justify-center">
@@ -328,39 +376,133 @@ function TelephoneBooks(props: GameProps) {
   const { room } = snap;
   const g = room.game!;
   const [index, setIndex] = useState(0);
-  const book = g.books[Math.min(index, g.books.length - 1)];
+  const count = g.books.length;
+  const at = Math.min(index, count - 1);
+  const book = g.books[at];
+  const verdicts = g.books.map((b) => verdictOf(b).verdict);
+  const tally = (v: "match" | "close" | "lost") => verdicts.filter((x) => x === v).length;
+  const tabs = useRef<HTMLDivElement>(null);
+  const go = (i: number) => {
+    const next = (i + count) % count;
+    setIndex(next);
+    tabs.current
+      ?.querySelectorAll<HTMLElement>('[role="tab"]')
+      [next]?.scrollIntoView({ behavior: "smooth", block: "nearest", inline: "center" });
+  };
+  const starter = participant(room, book?.starter);
   return (
     <GameScreen conn={conn} snap={snap} me={me} phaseKey="results">
       <section className="rounded-slab bg-paper p-5 sm:p-8" data-testid="telephone-results">
         <GameTag room={room} />
         <h1 className={headingClasses("title", "mt-4")}>Every chain</h1>
-        <div className="mt-3 flex flex-wrap gap-1.5" role="tablist" aria-label="Chains">
-          {g.books.map((b, i) => {
-            const p = participant(room, b.starter);
-            return (
-              <button
-                key={b.book}
-                type="button"
-                role="tab"
-                aria-selected={i === index}
-                onClick={() => setIndex(i)}
+        {/* How the chains went, at a glance. */}
+        <div className="mt-3 flex flex-wrap gap-2 text-[13px] font-bold">
+          {(["match", "close", "lost"] as const).map((v) => (
+            <span
+              key={v}
+              className={cn(
+                "flex items-center gap-1.5 rounded-full py-1 pr-3 pl-1",
+                TONE_STYLE[VERDICT_TONE[v]].panel,
+              )}
+            >
+              <span
                 className={cn(
-                  "flex items-center gap-1.5 rounded-full py-1 pr-3 pl-1 text-[13px] font-semibold",
-                  i === index ? "bg-midnight text-paper" : "bg-daylight hover:bg-elev",
+                  "flex size-6 items-center justify-center rounded-full text-[12px] tabular-nums",
+                  TONE_STYLE[VERDICT_TONE[v]].solid,
                 )}
               >
-                <PersonDot p={p} size={22} />
-                {p?.name}
-              </button>
-            );
-          })}
+                {tally(v)}
+              </span>
+              {v === "match" ? "made it" : v === "close" ? "close" : "lost on the way"}
+            </span>
+          ))}
         </div>
+
+        {/* Pick a chain: arrows, and one chip per chain (scrolls sideways with 16). */}
+        <div className="mt-4 flex items-center gap-2">
+          <button
+            type="button"
+            aria-label="Previous chain"
+            onClick={() => go(at - 1)}
+            className={cn(iconButtonClasses(), "shrink-0 bg-daylight")}
+          >
+            <ChevronLeft size={18} />
+          </button>
+          <div
+            ref={tabs}
+            className="flex min-w-0 flex-1 [scrollbar-width:thin] gap-1.5 overflow-x-auto pb-1"
+            role="tablist"
+            aria-label="Chains"
+          >
+            {g.books.map((b, i) => {
+              const p = participant(room, b.starter);
+              const v = verdicts[i];
+              return (
+                <button
+                  key={b.book}
+                  type="button"
+                  role="tab"
+                  aria-selected={i === at}
+                  onClick={() => go(i)}
+                  className={cn(
+                    "flex shrink-0 items-center gap-1.5 rounded-full py-1 pr-3 pl-1 text-[13px] font-semibold whitespace-nowrap",
+                    i === at ? "bg-midnight text-paper" : "bg-daylight hover:bg-elev",
+                  )}
+                >
+                  <PersonDot p={p} size={22} />
+                  {p?.name}
+                  {v && (
+                    <span
+                      className={cn("size-2.5 rounded-full", TONE_STYLE[VERDICT_TONE[v]].solid)}
+                      aria-label={VERDICT_TITLE[v]}
+                    />
+                  )}
+                </button>
+              );
+            })}
+          </div>
+          <button
+            type="button"
+            aria-label="Next chain"
+            onClick={() => go(at + 1)}
+            className={cn(iconButtonClasses(), "shrink-0 bg-daylight")}
+          >
+            <ChevronRight size={18} />
+          </button>
+        </div>
+
         {book && (
-          <ol key={book.book} className="mt-5 space-y-4">
-            {book.entries.map((e, i) => (
-              <ChainEntry key={e.step} entry={e} room={room} props={props} index={i} />
-            ))}
-          </ol>
+          <div key={book.book}>
+            <p className="mt-5 flex items-center gap-2 text-[15px] font-extrabold">
+              <PersonDot p={starter} size={26} />
+              {starter?.name}&apos;s chain
+              <span className="ml-auto text-[13px] font-semibold text-dim tabular-nums">
+                {at + 1} of {count}
+              </span>
+            </p>
+            <div className="mt-3">
+              <ChainVerdict book={book} />
+            </div>
+            <ol className="mt-5 space-y-4">
+              {book.entries.map((e, i) => (
+                <ChainEntry key={e.step} entry={e} room={room} props={props} index={i} />
+              ))}
+            </ol>
+            {count > 1 && (
+              <div className="mt-5 flex justify-end">
+                <button
+                  type="button"
+                  onClick={() => go(at + 1)}
+                  className="inline-flex items-center gap-1.5 rounded-full bg-daylight px-4 py-2 text-[14px] font-bold hover:bg-elev"
+                >
+                  {at + 1 < count
+                    ? `Next: ${participant(room, g.books[at + 1]?.starter)?.name}'s chain`
+                    : "Back to the first chain"}
+                  <ArrowRight size={16} aria-hidden />
+                </button>
+              </div>
+            )}
+          </div>
         )}
         <div className="mt-8 flex justify-center">
           <HomeLink />

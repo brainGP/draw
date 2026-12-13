@@ -475,6 +475,94 @@ test("joining: wrong codes are explained, and links open a join screen", async (
   }
 });
 
+test("coming back to the canvases page after joining or starting a room shows it fresh", async ({
+  browser,
+  makeUser,
+  signIn,
+}) => {
+  // Next keeps the canvases page mounted but hidden while you're in a room (cacheComponents
+  // uses <Activity>). Coming back must not show the old code still "joining", or the
+  // "Start a room" dialog still open.
+  const ada = await person(browser, await makeUser("Ada"), signIn);
+  const bo = await person(browser, await makeUser("Bo"), signIn);
+  try {
+    const code = await createRoom(ada.page, "shared");
+    await joinWithCode(bo.page, code);
+    await expect(bo.page.getByTestId("waiting-room")).toBeVisible();
+    // In-app links (client-side navigation), the way people leave a room.
+    await bo.page.getByRole("link", { name: "Your canvases" }).click();
+    await bo.page.waitForURL(/\/canvas$/);
+    await expect(bo.page.getByLabel("Have a code?")).toHaveValue("");
+    await expect(bo.page.getByRole("button", { name: "Join", exact: true })).toBeDisabled();
+    await expect(bo.page.getByTestId("my-rooms").getByTestId("room-card")).toHaveCount(1);
+
+    await ada.page.getByRole("link", { name: "Your canvases" }).click();
+    await ada.page.waitForURL(/\/canvas$/);
+    await expect(ada.page.getByTestId("my-rooms")).toBeVisible();
+    await expect(ada.page.getByRole("dialog", { name: "Start a room" })).toHaveCount(0);
+    // And it still works the second time round.
+    await ada.page.getByTestId("start-relay").click();
+    await expect(ada.page.getByRole("button", { name: "Create room" })).toBeEnabled();
+  } finally {
+    await ada.close();
+    await bo.close();
+  }
+});
+
+test("waiting room settings: taps and typing change at once, Start waits for the save", async ({
+  browser,
+  makeUser,
+  signIn,
+}) => {
+  const ada = await person(browser, await makeUser("Ada"), signIn);
+  const bo = await person(browser, await makeUser("Bo"), signIn);
+  try {
+    await ada.page.goto("/canvas");
+    await ada.page.getByTestId("start-impostor").click();
+    await ada.page.getByRole("button", { name: "Create room" }).click();
+    await ada.page.waitForURL(/\/room\/[A-Z0-9]{8}$/);
+    const code = ada.page.url().split("/room/")[1];
+    await joinWithCode(bo.page, code);
+    const page = ada.page;
+    const strokes = page.getByRole("textbox", { name: "Strokes each" });
+    const time = page.getByRole("textbox", { name: "Time per stroke" });
+    const startBtn = page.getByTestId("start-room");
+    await expect(strokes).toHaveValue("2");
+
+    // Four quick taps: the number follows each tap straight away, past the old limit of 3.
+    const more = page.getByRole("button", { name: "More: Strokes each" });
+    for (let i = 0; i < 4; i++) await more.click();
+    await expect(strokes).toHaveValue("6", { timeout: 500 });
+    // Start says it's saving until the room has the new value, then is ready again.
+    await expect(startBtn).toContainText("Saving");
+    await expect(startBtn).toContainText("Start the game");
+    await expect(bo.page.getByText("Strokes each").locator("..")).toContainText("6");
+
+    // Typed: minutes:seconds, kept within the limit (2 min for a stroke).
+    await time.click();
+    await time.fill("1:30");
+    await time.press("Enter");
+    await expect(time).toHaveValue("1 min 30 s");
+    await time.click();
+    await time.fill("10");
+    await time.press("Enter");
+    await expect(time).toHaveValue("2 min");
+    await strokes.click();
+    await strokes.fill("15");
+    await strokes.press("Enter");
+    await expect(strokes).toHaveValue("15");
+    await expect(startBtn).toContainText("Start the game");
+    await expect(bo.page.getByText("Time per stroke").locator("..")).toContainText("2 min");
+    await expect(bo.page.getByText("Strokes each").locator("..")).toContainText("15");
+    // And they survive a reload (they were saved, not just shown).
+    await page.reload();
+    await expect(page.getByRole("textbox", { name: "Strokes each" })).toHaveValue("15");
+  } finally {
+    await ada.close();
+    await bo.close();
+  }
+});
+
 test("your rooms: right-click or ⋯ to rename, close or leave", async ({
   browser,
   makeUser,

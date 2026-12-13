@@ -788,7 +788,11 @@ export class Studio {
     const h = v.cssH - top - bottom;
     const box =
       w > 120 && h > 120 ? { w, h, x: left, y: top } : { w: v.cssW, h: v.cssH, x: 0, y: 0 };
-    const cam = this.engine.fitCamera({ w: box.w, h: box.h }, { w: m.width, h: m.height }, 24);
+    // 24 px around the canvas, less in small views (a 56 px thumbnail would keep 8 px of
+    // drawing): views under 240 px keep 5% of their short side. The editor never is.
+    const short = Math.min(box.w, box.h);
+    const pad = short < 240 ? Math.max(2, Math.round(short * 0.05)) : 24;
+    const cam = this.engine.fitCamera({ w: box.w, h: box.h }, { w: m.width, h: m.height }, pad);
     this.setCamera(this.engine.panBy(cam, box.x, box.y), true);
     this.fittedView = true;
   }

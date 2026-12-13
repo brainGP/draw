@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useCallback, useEffect, useState } from "react";
-import { Check, Timer } from "lucide-react";
+import { Check, Handshake, Star, Timer, Trophy, X } from "lucide-react";
 import { buttonClasses } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
 import { useToast } from "@/components/ui/toast";
@@ -10,6 +10,7 @@ import { ApiError } from "@/lib/api/errors";
 import type { RoomConnection, RoomSnapshot } from "@/lib/rooms/connection";
 import type { RoomDTO, RoomParticipantDTO } from "@/lib/rooms/schemas";
 import { cn } from "@/lib/utils";
+import type { Tone } from "@/lib/games/outcome";
 import { MODE_COPY, ModeArt } from "@/components/rooms/mode-art";
 import { fmtClock, MiniCanvas, RoomBar, useNow, type Me } from "@/components/rooms/room-view";
 import { BattleRoom } from "./battle-room";
@@ -239,6 +240,7 @@ export function DrawingCard({
   title,
   className,
   testId,
+  budgeted = false,
 }: {
   canvasId: string;
   conn: RoomConnection;
@@ -248,6 +250,8 @@ export function DrawingCard({
   title?: React.ReactNode;
   className?: string;
   testId?: string;
+  /** One of many on screen: share the page's WebGL budget (see MiniCanvas). */
+  budgeted?: boolean;
 }) {
   return (
     <figure
@@ -263,9 +267,174 @@ export function DrawingCard({
         className="relative overflow-hidden rounded-[18px] bg-[#e9e9f1]"
         style={{ aspectRatio: `${room.settings.canvasWidth} / ${room.settings.canvasHeight}` }}
       >
-        <MiniCanvas key={canvasId} canvasId={canvasId} conn={conn} me={me} person={person} />
+        <MiniCanvas
+          key={canvasId}
+          canvasId={canvasId}
+          conn={conn}
+          me={me}
+          person={person}
+          budgeted={budgeted}
+          maxDpr={budgeted ? 1 : undefined}
+        />
       </div>
     </figure>
+  );
+}
+
+/** A small drawing preview for long lists (16 players): budgeted, low pixel ratio. */
+export function Thumb({
+  canvasId,
+  conn,
+  me,
+  person,
+  room,
+  className,
+}: {
+  canvasId: string;
+  conn: RoomConnection;
+  me: Me;
+  person: Person;
+  room: RoomDTO;
+  className?: string;
+}) {
+  return (
+    <span
+      className={cn(
+        "relative block shrink-0 overflow-hidden rounded-[12px] bg-[#e9e9f1]",
+        className,
+      )}
+      style={{ aspectRatio: `${room.settings.canvasWidth} / ${room.settings.canvasHeight}` }}
+    >
+      <MiniCanvas canvasId={canvasId} conn={conn} me={me} person={person} budgeted maxDpr={1} />
+    </span>
+  );
+}
+
+/**
+ * Win, lose or tie, in one colour language across the games: green, red and yellow (text
+ * stays dark on the light tints; the solid circle carries the icon).
+ */
+export const TONE_STYLE: Record<
+  Tone,
+  { panel: string; solid: string; text: string; icon: typeof Trophy; label: string }
+> = {
+  win: {
+    panel: "bg-grass/25",
+    solid: "bg-grass text-midnight",
+    text: "text-success",
+    icon: Trophy,
+    label: "Win",
+  },
+  lose: {
+    panel: "bg-danger/10",
+    solid: "bg-danger text-paper",
+    text: "text-danger",
+    icon: X,
+    label: "Lose",
+  },
+  tie: {
+    panel: "bg-sunshine/45",
+    solid: "bg-sunshine text-midnight",
+    text: "text-midnight",
+    icon: Handshake,
+    label: "Tie",
+  },
+};
+
+/** The big "You won!" / "You lose" / "It's a tie" panel at the top of a results screen. */
+export function OutcomeBanner({
+  tone,
+  title,
+  detail,
+  delay = 0,
+  className,
+}: {
+  tone: Tone;
+  title: React.ReactNode;
+  detail?: React.ReactNode;
+  delay?: number;
+  className?: string;
+}) {
+  const t = TONE_STYLE[tone];
+  const Icon = t.icon;
+  return (
+    <div
+      className={cn(
+        "game-zoom flex items-center gap-3 rounded-[26px] p-3 pr-5 text-left sm:gap-4",
+        t.panel,
+        className,
+      )}
+      style={{ "--d": `${delay}ms` } as React.CSSProperties}
+      data-testid="outcome"
+      data-tone={tone}
+    >
+      <span
+        className={cn(
+          "flex size-12 shrink-0 items-center justify-center rounded-full sm:size-14",
+          t.solid,
+        )}
+        aria-hidden
+      >
+        <Icon size={26} strokeWidth={2.5} />
+      </span>
+      <span className="min-w-0">
+        <span
+          className={cn("block text-[20px] leading-tight font-extrabold sm:text-[24px]", t.text)}
+        >
+          {title}
+        </span>
+        {detail && <span className="mt-0.5 block text-[14px] text-dim">{detail}</span>}
+      </span>
+    </div>
+  );
+}
+
+/** A small coloured label in the same language ("Tie", "Impostor", "Caught"). */
+export function ToneChip({
+  tone,
+  children,
+  className,
+}: {
+  tone: Tone;
+  children: React.ReactNode;
+  className?: string;
+}) {
+  return (
+    <span
+      className={cn(
+        "inline-flex shrink-0 items-center rounded-full px-2 py-0.5 text-[11px] font-extrabold tracking-wide uppercase",
+        TONE_STYLE[tone].solid,
+        className,
+      )}
+    >
+      {children}
+    </span>
+  );
+}
+
+/** Average stars as a bar (0 to 5) and the number. */
+export function StarBar({ average, votes }: { average: number; votes: number }) {
+  return (
+    <span className="flex items-center gap-2 text-[12.5px] text-dim tabular-nums">
+      <span
+        className="relative h-1.5 w-full max-w-28 overflow-hidden rounded-full bg-paper"
+        aria-hidden
+      >
+        <span
+          className="absolute inset-y-0 left-0 rounded-full bg-sunshine"
+          style={{ width: `${(Math.max(0, Math.min(5, average)) / 5) * 100}%` }}
+        />
+      </span>
+      <span className="flex shrink-0 items-center gap-0.5">
+        <Star size={12} className="fill-current" aria-hidden />
+        {average.toFixed(1)}
+        <span className="sr-only"> stars</span>
+        <span>
+          {" "}
+          · {votes} vote{votes === 1 ? "" : "s"}
+        </span>
+      </span>
+    </span>
   );
 }
 

@@ -12,12 +12,17 @@ import {
   GameScreen,
   GameTag,
   HomeLink,
+  OutcomeBanner,
   participant,
   PersonDot,
   PhaseClock,
+  StarBar,
+  Thumb,
+  ToneChip,
   useGameAct,
   type GameProps,
 } from "./game-room";
+import { battleOutcome, ordinal, sharedPlaces } from "@/lib/games/outcome";
 
 const STAR_WORDS = ["", "Meh", "Okay", "Good", "Great", "Legendary!"];
 
@@ -241,6 +246,11 @@ function BattleResults({ conn, snap, me, person }: GameProps) {
   // By place, so drawings that tie stand at the same height.
   const height = (place: number) => (place === 1 ? "h-32" : place === 2 ? "h-24" : "h-16");
   const delays = [500, 900, 200];
+  const shared = sharedPlaces(ranking);
+  const mine = battleOutcome(ranking, me.id);
+  const name = (id: string) => participant(room, id)?.name ?? "Someone";
+  const winners = ranking.filter((r) => r.place === 1);
+  const rest = ranking.slice(3);
   return (
     <GameScreen conn={conn} snap={snap} me={me} phaseKey="results" wide>
       <section
@@ -249,17 +259,48 @@ function BattleResults({ conn, snap, me, person }: GameProps) {
       >
         <GameTag room={room} />
         <h1 className={headingClasses("title", "mt-3")}>
-          {ranking.length ? "And the winner is…" : "Game over"}
+          {ranking.length
+            ? winners.length > 1
+              ? "It's a tie at the top!"
+              : "And the winner is…"
+            : "Game over"}
         </h1>
         <p className="text-[14px] text-dim">
           Theme: <span className="font-bold text-fg">{g.word}</span>
+          {ranking.length > 0 && ` · ${ranking.length} drawings`}
         </p>
+
+        {mine && (
+          <OutcomeBanner
+            className="mx-auto mt-5 max-w-lg"
+            delay={1300}
+            tone={mine.tone}
+            title={
+              mine.tone === "win"
+                ? "You won!"
+                : mine.tone === "tie"
+                  ? "You tied for 1st!"
+                  : `You came ${ordinal(mine.place)} of ${mine.of}`
+            }
+            detail={
+              mine.tone === "win"
+                ? "Best drawing in the room. Take a bow."
+                : mine.tone === "tie"
+                  ? `Sharing the top spot with ${mine.tiedWith.map(name).join(", ")}.`
+                  : `${winners.map((w) => name(w.userId)).join(" and ")} took 1st.${
+                      mine.tiedWith.length
+                        ? ` Level with ${mine.tiedWith.map(name).join(", ")}.`
+                        : ""
+                    }`
+            }
+          />
+        )}
 
         {ranking.length > 0 && (
           <div className="mt-6 grid grid-cols-3 items-end gap-2 sm:gap-4">
             {podium.map((r, i) =>
               r ? (
-                <div key={r.userId} className="flex flex-col items-center">
+                <div key={r.userId} className="flex min-w-0 flex-col items-center">
                   <div
                     className="game-zoom w-full"
                     style={{ "--d": `${delays[i] + 300}ms` } as React.CSSProperties}
@@ -271,16 +312,25 @@ function BattleResults({ conn, snap, me, person }: GameProps) {
                       person={person}
                       room={room}
                       testId={`podium-${r.place}`}
+                      className={cn(r.userId === me.id && "ring-[3px] ring-midnight")}
                     />
-                    <p className="mt-2 flex items-center justify-center gap-1.5 text-[14px] font-bold">
+                    <p className="mt-2 flex min-w-0 items-center justify-center gap-1.5 text-[14px] font-bold">
                       <PersonDot p={participant(room, r.userId)} size={22} />
                       <span className="truncate">
-                        {participant(room, r.userId)?.name}
+                        {name(r.userId)}
                         {r.userId === me.id && " (you)"}
                       </span>
                     </p>
-                    <p className="text-[13px] text-dim tabular-nums">
-                      ★ {r.average.toFixed(1)} · {r.votes} vote{r.votes === 1 ? "" : "s"}
+                    <p className="flex flex-wrap items-center justify-center gap-x-1.5 gap-y-1 text-[13px] text-dim tabular-nums">
+                      <span className="whitespace-nowrap">
+                        ★ {r.average.toFixed(1)}
+                        {/* Phones: three columns are narrow, the vote count waits for the list. */}
+                        <span className="hidden sm:inline">
+                          {" "}
+                          · {r.votes} vote{r.votes === 1 ? "" : "s"}
+                        </span>
+                      </span>
+                      {shared.has(r.place) && <ToneChip tone="tie">Tie</ToneChip>}
                     </p>
                   </div>
                   <div
@@ -305,22 +355,61 @@ function BattleResults({ conn, snap, me, person }: GameProps) {
           </div>
         )}
 
-        {ranking.length > 3 && (
-          <ol className="mx-auto mt-6 max-w-md space-y-1.5 text-left">
-            {ranking.slice(3).map((r) => (
-              <li
-                key={r.userId}
-                className="flex items-center gap-3 rounded-full bg-daylight px-3 py-1.5 text-[14px]"
-              >
-                <span className="w-6 text-center font-bold tabular-nums">{r.place}</span>
-                <PersonDot p={participant(room, r.userId)} size={24} />
-                <span className="min-w-0 flex-1 truncate font-semibold">
-                  {participant(room, r.userId)?.name}
-                </span>
-                <span className="text-dim tabular-nums">★ {r.average.toFixed(1)}</span>
-              </li>
-            ))}
-          </ol>
+        {rest.length > 0 && (
+          <>
+            <h2 className="mt-8 mb-3 text-left text-[15px] font-extrabold">Everyone else</h2>
+            {/* Up to 13 more: two or three to a row, each with its drawing. */}
+            <ol
+              className="grid gap-2 text-left sm:grid-cols-2 lg:grid-cols-3"
+              data-testid="ranking"
+            >
+              {rest.map((r, i) => {
+                const you = r.userId === me.id;
+                return (
+                  <li
+                    key={r.userId}
+                    className={cn(
+                      "game-flip flex items-center gap-3 rounded-[20px] bg-daylight p-2 pr-3",
+                      you && "ring-[3px] ring-midnight",
+                    )}
+                    style={{ "--d": `${1500 + i * 60}ms` } as React.CSSProperties}
+                    data-testid={`rank-${r.place}`}
+                  >
+                    <span
+                      className={cn(
+                        "flex size-8 shrink-0 items-center justify-center rounded-full text-[13px] font-extrabold tabular-nums",
+                        shared.has(r.place) ? "bg-sunshine" : "bg-paper",
+                      )}
+                      title={
+                        shared.has(r.place) ? `Tied for ${ordinal(r.place)}` : ordinal(r.place)
+                      }
+                    >
+                      {r.place}
+                    </span>
+                    <Thumb
+                      canvasId={r.canvasId}
+                      conn={conn}
+                      me={me}
+                      person={person}
+                      room={room}
+                      className="h-14"
+                    />
+                    <span className="min-w-0 flex-1">
+                      <span className="flex min-w-0 items-center gap-1.5 text-[14px] font-bold">
+                        <PersonDot p={participant(room, r.userId)} size={20} />
+                        <span className="truncate">
+                          {name(r.userId)}
+                          {you && " (you)"}
+                        </span>
+                        {shared.has(r.place) && <ToneChip tone="tie">Tie</ToneChip>}
+                      </span>
+                      <StarBar average={r.average} votes={r.votes} />
+                    </span>
+                  </li>
+                );
+              })}
+            </ol>
+          </>
         )}
         <div className="mt-8 flex justify-center">
           <HomeLink />

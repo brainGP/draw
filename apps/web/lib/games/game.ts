@@ -15,7 +15,7 @@
  * server moves phases one at a time (`nextPhase`) and applies each one's side effects
  * (canvases to create or open up) in the same write.
  */
-import { ROUND_GRACE_MS, type GameMode } from "@/lib/rooms/constants";
+import { ROUND_GRACE_MS, ROUNDS_MAX, type GameMode } from "@/lib/rooms/constants";
 import { guessMatches, pick, pickWord, randomIndex, shuffled, BATTLE_THEMES } from "./words";
 
 export type GameVote = { by: string; target: string; stars: number };
@@ -63,7 +63,8 @@ export const IMPOSTOR_ROLE_MS = 7_000;
 export const IMPOSTOR_VOTE_MS = 60_000;
 export const IMPOSTOR_GUESS_MS = 30_000;
 export const IMPOSTOR_ROUNDS_DEFAULT = 2;
-export const IMPOSTOR_ROUNDS_MAX = 3;
+/** Strokes each: as many as the host likes, up to the rooms' rounds limit. */
+export const IMPOSTOR_ROUNDS_MAX = ROUNDS_MAX;
 export const TELEPHONE_WRITE_MS = 60_000;
 export const TELEPHONE_GUESS_MS = 45_000;
 /** Text sent on a telephone step (a sentence or a guess). */
