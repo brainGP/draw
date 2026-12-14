@@ -279,6 +279,7 @@ function ChainEntry({
           still
           // A long chain (16 players) has ~8 drawings: share the page's WebGL budget.
           budgeted
+          timelapse={`${who?.name ?? "Someone"}'s drawing`}
           title={
             <span className="flex items-center gap-2">
               <PersonDot p={who} size={22} /> {who?.name} {verb}

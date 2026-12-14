@@ -1,5 +1,6 @@
 "use client";
 
+import { TimelapseButton, timelapseArtists } from "@/components/rooms/timelapse";
 import Link from "next/link";
 import { useCallback, useEffect, useState } from "react";
 import { Check, Handshake, RotateCcw, Star, Timer, Trophy, X } from "lucide-react";
@@ -242,6 +243,7 @@ export function DrawingCard({
   testId,
   budgeted = false,
   still = false,
+  timelapse,
 }: {
   canvasId: string;
   conn: RoomConnection;
@@ -255,6 +257,8 @@ export function DrawingCard({
   testId?: string;
   /** One of many on screen: share the page's WebGL budget (see MiniCanvas). */
   budgeted?: boolean;
+  /** Results: a Timelapse button on the picture; this names it ("Ada's drawing"). */
+  timelapse?: string;
 }) {
   return (
     <figure
@@ -280,6 +284,15 @@ export function DrawingCard({
           maxDpr={budgeted ? 1 : undefined}
           still={still}
         />
+        {timelapse && (
+          <TimelapseButton
+            look="overlay"
+            canvasId={canvasId}
+            title={timelapse}
+            artists={timelapseArtists(room)}
+            className="absolute right-2 bottom-2"
+          />
+        )}
       </div>
     </figure>
   );

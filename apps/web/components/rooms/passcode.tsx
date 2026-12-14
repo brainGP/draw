@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { Popover, Switch } from "radix-ui";
 import { Lock, LockOpen, RefreshCw } from "lucide-react";
 import { useToast } from "@/components/ui/toast";
@@ -20,35 +20,52 @@ function randomPasscode(): string {
   }
 }
 
+/** What a newly locked room starts with: the host types their own over it. */
+const DEFAULT_PASSCODE = "0000";
+
 /**
  * Host: the room's passcode. On, friends need the room code and these 4 digits to come in;
  * without them they can ask, and you see them in "Asking to join" (no pop-up). Off, the
  * code alone opens the waiting room, and after the start people ask with a pop-up.
+ *
+ * Everything answers at once: the switch, the digits and New code change on screen straight
+ * away and are saved behind (in order); a failed save puts back what the room has.
  */
 export function PasscodeControl({ conn, room }: { conn: RoomConnection; room: RoomDTO }) {
   const toast = useToast();
-  const [busy, setBusy] = useState(false);
-  /** What's being typed (null: show the saved passcode). */
-  const [edit, setEdit] = useState<string | null>(null);
-  const on = room.locked;
-  const shown = edit ?? room.passcode ?? "";
-  const save = async (passcode: string | null) => {
-    setBusy(true);
-    try {
-      await conn.act({ action: "passcode", passcode });
-      setEdit(null);
-    } catch (err) {
-      toast.error(err instanceof ApiError ? err.message : "Couldn't save that. Try again.");
-    } finally {
-      setBusy(false);
-    }
+  const input = useRef<HTMLInputElement>(null);
+  /** A change on its way to the server (undefined: none; null: turning it off). */
+  const [want, setWant] = useState<string | null | undefined>(undefined);
+  /** Digits being typed, until there are four. */
+  const [typing, setTyping] = useState<string | null>(null);
+  const queue = useRef<Promise<void>>(Promise.resolve());
+  const seq = useRef(0);
+  const on = want !== undefined ? want !== null : room.locked;
+  const shown = typing ?? (want !== undefined ? want : room.passcode) ?? "";
+  const save = (passcode: string | null) => {
+    setWant(passcode);
+    const mine = ++seq.current;
+    queue.current = queue.current.then(async () => {
+      try {
+        await conn.act({ action: "passcode", passcode });
+        if (mine === seq.current) setWant(undefined); // the room has it now
+      } catch (err) {
+        if (mine === seq.current) setWant(undefined);
+        toast.error(err instanceof ApiError ? err.message : "Couldn't save that. Try again.");
+      }
+    });
   };
+  const focusDigits = () =>
+    requestAnimationFrame(() => {
+      input.current?.focus();
+      input.current?.select();
+    });
   return (
     <div data-testid="passcode-control">
       <label className="flex cursor-pointer items-center gap-3">
         <span
           className={cn(
-            "flex size-10 shrink-0 items-center justify-center rounded-full transition-colors",
+            "flex size-10 shrink-0 items-center justify-center rounded-full transition-colors duration-150",
             on ? "bg-midnight text-sunshine" : "bg-paper text-dim",
           )}
           aria-hidden
@@ -65,27 +82,32 @@ export function PasscodeControl({ conn, room }: { conn: RoomConnection; room: Ro
         </span>
         <Switch.Root
           checked={on}
-          disabled={busy}
-          onCheckedChange={(v) => void save(v ? randomPasscode() : null)}
+          onCheckedChange={(v) => {
+            setTyping(null);
+            save(v ? DEFAULT_PASSCODE : null);
+            if (v) focusDigits();
+          }}
           aria-label="Passcode"
           data-testid="passcode-switch"
-          className="relative h-7 w-12 shrink-0 rounded-full bg-elev transition-colors disabled:opacity-60 data-[state=checked]:bg-grass"
+          className="relative h-7 w-12 shrink-0 rounded-full bg-elev transition-colors duration-150 data-[state=checked]:bg-grass"
         >
-          <Switch.Thumb className="block size-5 translate-x-1 rounded-full bg-paper transition-transform data-[state=checked]:translate-x-6" />
+          <Switch.Thumb className="block size-5 translate-x-1 rounded-full bg-paper shadow-sm transition-transform duration-150 ease-out data-[state=checked]:translate-x-6" />
         </Switch.Root>
       </label>
       {on && (
-        <div className="mt-3 flex items-center gap-2 pl-[52px]">
+        <div className="settle-in mt-3 flex items-center gap-2 pl-[52px]">
           <input
+            ref={input}
             value={shown}
+            onFocus={(e) => e.currentTarget.select()}
             onChange={(e) => {
               const v = e.target.value.replace(/\D/g, "").slice(0, 4);
-              setEdit(v);
-              if (v.length === 4 && v !== room.passcode) void save(v);
+              if (v.length === 4) {
+                setTyping(null);
+                if (v !== (want !== undefined ? want : room.passcode)) save(v);
+              } else setTyping(v);
             }}
-            onBlur={() => {
-              if (edit !== null && edit.length < 4) setEdit(null); // unfinished: keep the saved one
-            }}
+            onBlur={() => setTyping(null)} // unfinished: keep the saved one
             inputMode="numeric"
             autoComplete="off"
             maxLength={4}
@@ -95,12 +117,15 @@ export function PasscodeControl({ conn, room }: { conn: RoomConnection; room: Ro
           />
           <button
             type="button"
-            disabled={busy}
-            onClick={() => void save(randomPasscode())}
-            className="flex h-11 items-center gap-1.5 rounded-full px-3.5 text-[13px] font-semibold text-dim hover:bg-paper hover:text-fg disabled:opacity-50"
+            onClick={() => {
+              setTyping(null);
+              save(randomPasscode());
+            }}
+            data-testid="passcode-new"
+            className="flex h-11 items-center gap-1.5 rounded-full px-3.5 text-[13px] font-semibold text-dim hover:bg-paper hover:text-fg active:scale-95"
           >
-            {busy ? <Spinner size={14} /> : <RefreshCw size={14} aria-hidden />}
-            New passcode
+            <RefreshCw size={14} aria-hidden />
+            New code
           </button>
         </div>
       )}

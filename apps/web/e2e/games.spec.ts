@@ -118,6 +118,12 @@ test("Draw Battle: same theme, hidden drawings, star votes, podium", async ({
     }
     // All got 4 stars: three drawings share first place.
     await expect(people[0].page.getByTestId("podium-1")).toHaveCount(3);
+    // Each drawing on the podium has its timelapse.
+    const first = people[0].page.getByTestId("podium-1").first();
+    await first.getByTestId("timelapse-open").click();
+    await expect(people[0].page.getByTestId("timelapse-video")).toBeVisible({ timeout: 60_000 });
+    await people[0].page.keyboard.press("Escape");
+    await expect(people[0].page.getByTestId("timelapse")).toBeHidden();
 
     // The host plays again in the same room, with everyone.
     await expect(people[1].page.getByTestId("again-wait")).toBeVisible();
@@ -195,6 +201,9 @@ test("Impostor: one secret impostor, two strokes a turn, vote, last guess", asyn
     }
     await expect(impostor.page.getByText("You lose this time")).toBeVisible();
     await expect(artist.page.getByText("You win!")).toBeVisible();
+    // The drawing made together, as a timelapse.
+    await artist.page.getByRole("button", { name: "Timelapse of Your drawing together" }).click();
+    await expect(artist.page.getByTestId("timelapse-video")).toBeVisible({ timeout: 60_000 });
   } finally {
     for (const p of people) await p.close();
   }

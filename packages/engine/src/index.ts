@@ -153,3 +153,13 @@ export {
   SHAPE_UNITS,
   type PolygonSource,
 } from "./render/polygon";
+export {
+  planTimelapse,
+  timelapseSeconds,
+  TimelapseDoc,
+  TIMELAPSE_DEFAULTS,
+  type TimelapseEvent,
+  type TimelapseOptions,
+  type TimelapsePlan,
+  type TimelapseTurn,
+} from "./replay/timelapse";

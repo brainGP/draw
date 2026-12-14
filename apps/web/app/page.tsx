@@ -124,10 +124,22 @@ export default function LandingPage() {
                 Free online drawing canvas
               </p>
               <h1
-                className="rise relative mt-6 max-w-[14ch] text-[clamp(2.75rem,8vw,7.5rem)] leading-[0.95] font-extrabold tracking-[-0.03em] text-white"
+                className="rise relative isolate mt-6 max-w-[14ch] text-[clamp(2.75rem,8vw,7.5rem)] leading-[0.95] font-extrabold tracking-[-0.03em] text-midnight"
                 style={{ "--d": "120ms" } as React.CSSProperties}
               >
-                Draw online, together.
+                {/* Each word on a stroke of paint in the brand colours. The letters stay
+                    Midnight: no brand colour reads on the sky blue (all under 2:1). */}
+                <Swash color="var(--grass)" delay={520} tilt={-1.5}>
+                  Draw
+                </Swash>{" "}
+                <Swash color="var(--sunshine)" delay={700} tilt={1}>
+                  online
+                </Swash>
+                ,{" "}
+                <Swash color="var(--bubblegum)" delay={880} tilt={-0.8}>
+                  together
+                </Swash>
+                .
               </h1>
               <p
                 className="rise relative mt-6 max-w-xl text-lg font-medium sm:text-xl"
@@ -272,5 +284,40 @@ async function PrimaryCta({ variant }: { variant?: "primary" | "sunshine" }) {
     <Link href={user ? "/canvas" : "/login"} className={buttonClasses({ size: "lg", variant })}>
       {user ? "Go to your canvases" : "Start drawing"}
     </Link>
+  );
+}
+
+/**
+ * A word with a stroke of paint behind its lower half, painted in from left to right on
+ * load (in turn, after the headline rises in). Decoration only: the text is the word.
+ */
+function Swash({
+  color,
+  delay,
+  tilt,
+  children,
+}: {
+  color: string;
+  delay: number;
+  tilt: number;
+  children: string;
+}) {
+  return (
+    <span className="relative inline-block whitespace-nowrap">
+      <svg
+        viewBox="0 0 300 60"
+        preserveAspectRatio="none"
+        aria-hidden
+        className="swash absolute bottom-[0.02em] -left-[0.08em] -z-10 h-[0.52em] w-[calc(100%+0.18em)]"
+        style={{ "--d": `${delay}ms`, transform: `rotate(${tilt}deg)` } as React.CSSProperties}
+      >
+        {/* A flat brush: rounded, a little uneven, thinner where the stroke lifts off. */}
+        <path
+          d="M8 30 C 6 14, 22 8, 46 9 C 110 11, 190 6, 262 10 C 286 11, 296 20, 293 32 C 290 44, 274 50, 250 50 C 180 52, 110 55, 44 52 C 20 51, 9 44, 8 30 Z"
+          fill={color}
+        />
+      </svg>
+      {children}
+    </span>
   );
 }

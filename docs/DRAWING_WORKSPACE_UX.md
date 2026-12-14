@@ -599,7 +599,7 @@ Click-to-open rather than hover, because hover flyouts on a rail close when the 
 
 The host can lock a room with a 4-digit passcode.
 - **Where:** the Passcode switch in the waiting room's invite card, or the lock in the room bar once drawing has started. The lock shows the digits and a count of people asking.
-- **Turning it on:** picks four random digits. The host can type their own or get a new one.
+- **Turning it on:** happens at once (the save follows behind) and starts at `0000`, selected so the host can type their own straight over it. **New code** swaps in four random digits. A failed save puts back what the room has.
 
 With the passcode **on**:
 - A friend with the code sees "Enter the room's passcode". Four digits join at once (no button needed), in the waiting room or straight onto the canvas after the start.
@@ -609,3 +609,20 @@ With the passcode **on**:
 With the passcode **off**, rooms work as before: the code opens the waiting room, and after the start people ask and the host gets the pop-up.
 
 Party games and relays still can't take anyone new once started, passcode or not.
+
+## Timelapse videos (2026-12-14)
+
+When a room or game ends, each finished drawing gets a **Timelapse** button:
+- in the results carousel of relay, Together and Side-by-side rooms;
+- on the Draw Battle podium;
+- on the Impostor drawing;
+- on each drawing in a Telephone chain.
+
+The button opens a dialog. It makes the video (with a progress bar), plays it on a loop, and offers **Save video** (and **Share** where the device can share files).
+
+**How it's made:**
+- The canvas is drawn again in this browser from its own ops, in the order they were made (engine `planTimelapse` / `TimelapseDoc`). Every frame is the real renderer's output at video size: full HD in the canvas's shape (1920×1080, 1080×1080 or 1080×1920), 30 fps. It's never a screen recording.
+- **Length:** not real time. Pauses longer than 6 s count as 6 s. The drawing part lasts `4 + 8·√minutes` seconds, kept between 6 and 30 s: a 1-minute sketch gets about 12 s, a 3-minute relay about 18 s, and 10 minutes or more gets 30 s. Half a second of blank paper comes first, then 2.5 s on the finished picture.
+- **Caption:** who is drawing, with their colour; a relay adds "Round 2 of 3". A progress line sits under the canvas, and the end card says "Drawn by ada and bo".
+- **Encoding:** H.264 via WebCodecs, packed by our own MP4 writer (`lib/video/mp4.ts`, index first so phones and galleries open it at once). Making a video takes seconds. Browsers without a usable H.264 encoder record the same frames with MediaRecorder instead: WebM or MP4, made in real time.
+- What's on the canvas at the end is what's replayed: strokes that were undone or deleted aren't in the video.

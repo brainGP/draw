@@ -48,6 +48,7 @@ import { Spinner } from "@/components/ui/spinner";
 import { headingClasses } from "@/components/ui/typography";
 import { cardClasses } from "@/components/ui/card";
 import { RoomLockButton } from "./passcode";
+import { TimelapseButton, timelapseArtists } from "./timelapse";
 
 export type Me = { id: string; name: string; image: string | null };
 
@@ -1604,6 +1605,15 @@ function ResultsCarousel({
             </p>
           )}
         </div>
+        {current?.canvasId && (
+          <TimelapseButton
+            key={`timelapse-${current.canvasId}`}
+            canvasId={current.canvasId}
+            title={current.userId === me.id ? "Your canvas" : `${current.name}'s canvas`}
+            artists={timelapseArtists(room)}
+            rounds={room.mode === "relay" ? room.totalRounds : undefined}
+          />
+        )}
         {n > 1 && (
           <div className="flex items-center gap-2" role="group" aria-label="Pages">
             <span

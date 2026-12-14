@@ -397,3 +397,7 @@ interface DocStore {
 | Context loss                     | Force a loss mid-session, then restore, then compare pixels                                                                                                                                                                                                     | Playwright                                                                        |
 | Perf                             | Recorded input traces and a 10k-op document; frame-time p50/p95, input-to-present latency, memory                                                                                                                                                               | Perf harness page ([Perf §8.7](RENDERING_PERFORMANCE.md#87-measurement))          |
 | Device matrix (manual, recorded) | Wacom on Windows Chrome, Edge and Firefox; Wacom on macOS Safari and Chrome; iPad with Apple Pencil (hover and non-hover models); Android with S Pen; Surface Pen; Linux Firefox and Chrome (pressure caveat). Mouse and touch on each.                         | Checklist in [Phase 3 plan §6](PHASE_3_IMPLEMENTATION_PLAN.md#6-testing-strategy) |
+
+**Timelapse (2026-12-14):** `replay/timelapse.ts`.
+- `planTimelapse(store)` orders the ops by time (each layer keeps its own order), caps pauses and maps each op to a video frame. It is pure and unit-tested.
+- `TimelapseDoc` is a copy of the canvas with empty layers that gets the ops back frame by frame. A renderer on it draws each frame through the ordinary append path, and `exportTiles` reads the frame out.

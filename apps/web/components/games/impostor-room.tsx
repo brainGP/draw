@@ -561,6 +561,7 @@ function ImpostorResults({ conn, snap, me, person }: GameProps) {
                 room={room}
                 title="Your drawing together"
                 still
+                timelapse="Your drawing together"
               />
             </div>
           )}

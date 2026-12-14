@@ -311,6 +311,9 @@ function BattleResults({ conn, snap, me, person }: GameProps) {
                       room={room}
                       testId={`podium-${r.place}`}
                       still
+                      timelapse={
+                        r.userId === me.id ? "Your drawing" : `${name(r.userId)}'s drawing`
+                      }
                       className={cn(r.userId === me.id && "ring-[3px] ring-midnight")}
                     />
                     <p className="mt-2 flex min-w-0 items-center justify-center gap-1.5 text-[14px] font-bold">

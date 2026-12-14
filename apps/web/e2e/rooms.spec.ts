@@ -462,11 +462,95 @@ test("relay: canvases swap at the host's signal, then the gallery shows them all
     await ada.page.getByRole("button", { name: "Show your canvas big" }).click();
     await expect(results.getByTestId("results-page")).toHaveText("1 / 2");
     await expect(ada.page.getByRole("link", { name: "Keep drawing" })).toBeVisible();
+    // One title under the picture (switching canvases leaves no stale ones behind).
+    await expect(results.getByText("Drawn by", { exact: false })).toHaveCount(1);
+
+    // Timelapse: the canvas drawn again, stroke by stroke, as a video to watch and save.
+    if (process.env.SHOTS)
+      await results.screenshot({ path: `${process.env.SHOTS}/timelapse-carousel.png` });
+    await results.getByTestId("timelapse-open").click();
+    const lapse = ada.page.getByTestId("timelapse");
+    await expect(lapse.getByTestId("timelapse-making")).toBeVisible();
+    const video = lapse.getByTestId("timelapse-video");
+    await expect(video).toBeVisible({ timeout: 60_000 });
+    // Full HD in the canvas's shape (a square canvas makes a square video).
+    await expect(lapse).toContainText(/\d+ s · (1920×1080|1080×1080|1080×1920) · MP4/);
+    const [, w, h] = (await lapse.textContent())!.match(/(\d+)×(\d+)/)!;
+    const facts = await videoFacts(ada.page);
+    expect(facts.width).toBe(Number(w));
+    expect(facts.height).toBe(Number(h));
+    // Its length follows how long they drew: a few seconds here, so close to the shortest
+    // video (6 s of drawing, half a second of blank paper, 2.5 s on the finished picture).
+    expect(facts.duration).toBeGreaterThan(8.9);
+    expect(facts.duration).toBeLessThan(10);
+    // Blank paper first; Ada's stroke and then Bo's appear; the end holds the whole drawing.
+    expect(facts.ink[0]).toBeLessThan(50);
+    expect(facts.ink[1]).toBeGreaterThan(500);
+    expect(facts.ink[2]).toBeGreaterThan(facts.ink[1] + 500);
+    if (process.env.SHOTS)
+      await ada.page.screenshot({ path: `${process.env.SHOTS}/timelapse-dialog.png` });
+    const [download] = await Promise.all([
+      ada.page.waitForEvent("download"),
+      lapse.getByTestId("timelapse-save").click(),
+    ]);
+    expect(download.suggestedFilename()).toBe("your-canvas-timelapse.mp4");
+    const path = await download.path();
+    if (process.env.SHOTS) await download.saveAs(`${process.env.SHOTS}/timelapse.mp4`);
+    const { statSync } = await import("node:fs");
+    expect(statSync(path).size).toBeGreaterThan(20_000);
+    await ada.page.keyboard.press("Escape");
+
+    // A browser without WebCodecs records the same frames instead (WebM, in real time).
+    const old = await ada.page.context().newPage();
+    await old.addInitScript(() => {
+      delete (window as { VideoEncoder?: unknown }).VideoEncoder;
+    });
+    await old.goto(`/room/${code}`);
+    await old.getByTestId("results-carousel").getByTestId("timelapse-open").click();
+    await expect(old.getByTestId("timelapse-video")).toBeVisible({ timeout: 60_000 });
+    await expect(old.getByTestId("timelapse")).toContainText(/\d+ s · \d+×\d+ · (WEBM|MP4)/);
+    await old.close();
   } finally {
     await ada.close();
     await bo.close();
   }
 });
+
+/**
+ * The timelapse video in the dialog: its size and length, and how much ink is in the
+ * picture area at the start, just after Ada's turn and at the end.
+ */
+async function videoFacts(page: Page) {
+  return page.getByTestId("timelapse-video").evaluate(async (el) => {
+    const v = el as HTMLVideoElement;
+    v.pause();
+    if (v.readyState < 1)
+      await new Promise((r) => v.addEventListener("loadedmetadata", r, { once: true }));
+    const c = document.createElement("canvas");
+    c.width = v.videoWidth;
+    c.height = v.videoHeight;
+    const ctx = c.getContext("2d", { willReadFrequently: true })!;
+    const inkAt = async (t: number) => {
+      await new Promise((r) => {
+        v.addEventListener("seeked", r, { once: true });
+        v.currentTime = t;
+      });
+      ctx.drawImage(v, 0, 0);
+      // The picture area: the middle of the frame (the caption is below it).
+      const d = ctx.getImageData(
+        c.width * 0.1,
+        c.height * 0.08,
+        c.width * 0.8,
+        c.height * 0.7,
+      ).data;
+      let n = 0;
+      for (let i = 0; i < d.length; i += 4) if (d[i] + d[i + 1] + d[i + 2] < 300) n++;
+      return n;
+    };
+    const ink = [await inkAt(0.2), await inkAt(3.2), await inkAt(v.duration - 0.2)];
+    return { width: v.videoWidth, height: v.videoHeight, duration: v.duration, ink };
+  });
+}
 
 test("joining: wrong codes are explained, and links open a join screen", async ({
   browser,
@@ -661,6 +745,11 @@ test("passcode: the host turns it on; the right digits let you in, otherwise you
     const control = ada.page.getByTestId("passcode-control");
     await control.getByTestId("passcode-switch").click();
     const digits = control.getByTestId("passcode-digits");
+    // On at once with 0000, selected for typing over; New code picks four random digits.
+    await expect(digits).toHaveValue("0000");
+    await expect(digits).toBeFocused();
+    await control.getByTestId("passcode-new").click();
+    await expect(digits).not.toHaveValue("0000");
     await expect(digits).toHaveValue(/^\d{4}$/);
     await digits.fill("4821");
     await expect(control).toContainText("Friends enter these 4 digits");

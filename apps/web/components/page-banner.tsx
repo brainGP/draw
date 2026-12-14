@@ -29,7 +29,6 @@ export function PageBanner({
   title,
   subtitle,
   action,
-  dark = false,
   subtitleTestId,
 }: {
   /** Background class, e.g. "bg-grass". */
@@ -41,8 +40,6 @@ export function PageBanner({
   title: ReactNode;
   subtitle?: ReactNode;
   action?: ReactNode;
-  /** Dark title text (for light backgrounds such as sunshine). */
-  dark?: boolean;
   subtitleTestId?: string;
 }) {
   return (
@@ -62,7 +59,8 @@ export function PageBanner({
           <RotatingBadge phrases={typeof badge === "string" ? [badge] : badge} />
         </p>
         <h1
-          className={cn(headingClasses("display", "rise mt-4"), dark ? "text-fg" : "text-white")}
+          // Dark on every banner colour: white on these fills is below 3:1 (WCAG AA).
+          className={headingClasses("display", "rise mt-4 text-fg")}
           style={delay(100)}
         >
           {title}
