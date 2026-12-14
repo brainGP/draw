@@ -225,8 +225,10 @@ export class Studio {
       eraserId: "eraser",
       size: 8,
       opacity: 1,
-      smoothing: loadSmoothing(),
-      eraseAll: loadEraseAll(),
+      // Settings kept in this browser are read in start(), after the page has hydrated: the
+      // first render must match the server's, which has no localStorage.
+      smoothing: DEFAULT_SMOOTHING,
+      eraseAll: false,
       color: 0x101014,
       secondaryColor: 0xffffff,
       recentColors: [],
@@ -242,13 +244,13 @@ export class Studio {
       spacePan: false,
       sync: opts.room ? "loading" : "off",
       syncProblem: null,
-      fill: loadFillSettings(),
+      fill: { ...DEFAULT_FILL_SETTINGS },
       filling: false,
       toolNotice: null,
       layerPicked: false,
       layerDeleted: null,
       selection: null,
-      selectScope: loadSelectScope(),
+      selectScope: "all",
       importing: false,
       painting: null,
     };
@@ -273,7 +275,15 @@ export class Studio {
     // fresh run, and anything still pending from an earlier run checks `live()` and stops.
     const gen = ++this.gen;
     const live = () => gen === this.gen;
-    this.state = { ...this.state, status: "loading", error: null };
+    this.set({
+      status: "loading",
+      error: null,
+      // Kept in this browser (see the constructor).
+      smoothing: loadSmoothing(),
+      eraseAll: loadEraseAll(),
+      fill: loadFillSettings(),
+      selectScope: loadSelectScope(),
+    });
     this.canvas = canvas;
     const { project, userId } = this.opts;
     try {

@@ -338,3 +338,41 @@ test("eraser erases the selected layer by default, or every layer at once (one u
       .getByRole("radio", { name: "All layers" }),
   ).toHaveAttribute("aria-checked", "true");
 });
+
+test("settings kept in this browser load without a hydration mismatch", async ({
+  page,
+  makeUser,
+  signIn,
+  seedProject,
+}) => {
+  const ada = await makeUser("Ada");
+  const id = await seedProject(ada, { name: "Kept", canvasWidth: 800, canvasHeight: 600 });
+  await signIn(page, ada);
+  await open(page, id);
+  // Smoothing off, eraser on all layers, select on this layer, gradient fills: all differ
+  // from what the server renders.
+  await page.evaluate(() => {
+    localStorage.setItem("dt-smoothing-v1", "0");
+    localStorage.setItem("dt-erase-all-v1", "1");
+    localStorage.setItem("dt-select-scope-v1", "layer");
+  });
+  const errors: string[] = [];
+  page.on("console", (m) => {
+    if (m.type() === "error") errors.push(m.text());
+  });
+  page.on("pageerror", (e) => errors.push(e.message));
+  await page.reload();
+  await expect(page.getByTestId("workspace")).toHaveAttribute("data-status", "ready", {
+    timeout: 45_000,
+  });
+  await expect(page.getByTestId("smoothing-button").filter({ visible: true })).toHaveText("Off");
+  await page.keyboard.press("e");
+  await expect(
+    page
+      .getByTestId("erase-reach")
+      .filter({ visible: true })
+      .getByRole("radio", { name: "All layers" }),
+  ).toHaveAttribute("aria-checked", "true");
+  // React reports a mismatch as "Hydration failed…" (development) or error #418 (production).
+  expect(errors.filter((e) => /hydrat|#418|#423|#425/i.test(e))).toEqual([]);
+});
