@@ -60,6 +60,14 @@ export class BrushTool {
    * (stroke/cleanup.ts). The cleaned stroke is what's committed and synced.
    */
   stabilize = 0;
+  /**
+   * Eraser on every layer: the other layers an eraser stroke also erases (besides
+   * `layerId`), asked for when the stroke starts. Each gets its own copy of the stroke's ops
+   * (same samples, seed and brush; new ids) in the same local transaction, so one undo puts
+   * everything back and collaborators see the same result. Visible, unlocked, drawable layers
+   * only; image layers are left alone. Null (default): the active layer only.
+   */
+  eraseAlso: (() => readonly string[]) | null = null;
   private readonly filter = new StrokeFilter();
   private post = new SampleBuffer(CH_TIME, 1024);
   private viewScale = 1;
@@ -125,6 +133,7 @@ export class BrushTool {
       color: this.color,
       color2: blend ? this.color2 : undefined,
       layerId: this.layerId!,
+      also: this.brush!.params.eraser && this.eraseAlso ? this.alsoLayers(this.eraseAlso()) : [],
     };
     const b = this.stroke.brush.params;
     const k = Math.min(1, Math.max(0, this.stabilize));
@@ -161,6 +170,8 @@ export class BrushTool {
     color: number;
     color2: number | undefined;
     layerId: string;
+    /** Other layers this (eraser) stroke also erases. */
+    also: string[];
   } | null = null;
 
   /** One raw input sample in canvas px. Absent channels are ignored (pass 0). */
@@ -234,7 +245,7 @@ export class BrushTool {
       this.opts.renderer.cancelLiveStroke();
       return null;
     }
-    const { brush, color, color2, layerId } = this.stroke!;
+    const { brush, color, color2, layerId, also } = this.stroke!;
     const bbox = this.dabs.bbox();
     const channels = {
       pressure: !!(this.channels & CH_PRESSURE),
@@ -265,11 +276,30 @@ export class BrushTool {
       prev = id;
     }
     const opIds = ops.map((o) => o.id as string);
+    // The same stroke on the other layers it erases: fresh ids, continuations relinked.
+    const copies = also.map((id) => {
+      let link: string | undefined;
+      return {
+        layerId: id,
+        ops: ops.map((op) => {
+          const copy = { ...op, id: newId() } as KnownOp & { cont?: string };
+          if (link) copy.cont = link;
+          else delete copy.cont;
+          link = copy.id as string;
+          return copy as KnownOp;
+        }),
+      };
+    });
     const r = this.opts.renderer;
     r.commitLiveStroke(opIds);
     try {
       this.opts.store.transact("local", (tx) => {
         for (const op of ops) tx.addOp(layerId, op, { brush });
+        for (const c of copies) {
+          // A layer deleted, locked or hidden since the stroke began is left alone.
+          if (!this.drawable(c.layerId)) continue;
+          for (const op of c.ops) tx.addOp(c.layerId, op, { brush });
+        }
       });
     } catch (err) {
       r.invalidate(layerId); // tiles already hold the merged stroke: rebuild from the doc
@@ -277,6 +307,15 @@ export class BrushTool {
     }
     this.committed++;
     return { opIds, samples: s.n, dabs: this.dabs.n };
+  }
+
+  private drawable(id: string): boolean {
+    const l = this.opts.store.layer(id);
+    return !!l && !l.deleted && !l.locked && l.visible && l.kind !== "image";
+  }
+
+  private alsoLayers(ids: readonly string[]): string[] {
+    return [...new Set(ids)].filter((id) => id !== this.layerId && this.drawable(id));
   }
 
   /** Discards the current stroke (pointercancel, Escape, tool switch). */

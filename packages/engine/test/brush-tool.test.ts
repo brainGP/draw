@@ -281,3 +281,50 @@ describe("P3: pointermove handler work (filter → samples → dabs)", () => {
     expect(bytes).toBe(0);
   });
 });
+
+describe("BrushTool: eraser on every layer", () => {
+  it("erases the other drawable layers in the same undo step; skips locked, hidden and image layers", async () => {
+    const { store, tool } = await setup({ ...TEST_BRUSH, eraser: true });
+    store.transact("local", (tx) => {
+      for (const [id, kind] of [
+        ["L2", undefined],
+        ["L3", undefined],
+        ["LK", undefined],
+        ["LH", undefined],
+        ["IM", "image"],
+      ] as const)
+        tx.addLayer({ id, name: id, createdBy: USER, ...(kind ? { kind } : {}) });
+      tx.updateLayer("LK", { locked: true });
+      tx.updateLayer("LH", { visible: false });
+    });
+    const undoBefore = store.canUndo();
+    tool.eraseAlso = () => ["L1", "L2", "L3", "LK", "LH", "IM", "gone"];
+    // Long enough to split into continued ops: each copy keeps its own chain.
+    const r = draw(tool, MAX_SAMPLES_PER_OP + 40);
+    expect(r?.opIds.length).toBeGreaterThan(1);
+    const l1 = store.ops("L1") as StrokeOp[];
+    for (const id of ["L2", "L3"]) {
+      const ops = store.ops(id) as StrokeOp[];
+      expect(ops).toHaveLength(l1.length);
+      ops.forEach((op, i) => {
+        expect(op.id).not.toBe(l1[i].id);
+        expect({ ...op, id: 0, cont: 0 }).toEqual({ ...l1[i], id: 0, cont: 0 });
+        expect(op.cont).toBe(i === 0 ? undefined : ops[i - 1].id);
+      });
+    }
+    for (const id of ["LK", "LH", "IM"]) expect(store.ops(id)).toHaveLength(0);
+    // One undo takes the stroke off every layer.
+    store.undo();
+    for (const id of ["L1", "L2", "L3"]) expect(store.ops(id)).toHaveLength(0);
+    expect(store.canUndo()).toBe(undoBefore);
+  });
+
+  it("brushes never copy themselves to other layers", async () => {
+    const { store, tool } = await setup();
+    store.transact("local", (tx) => tx.addLayer({ id: "L2", name: "L2", createdBy: USER }));
+    tool.eraseAlso = () => ["L2"];
+    draw(tool, 80);
+    expect(store.ops("L1")).toHaveLength(1);
+    expect(store.ops("L2")).toHaveLength(0);
+  });
+});

@@ -65,6 +65,12 @@ export type StudioState = {
    * drawing and a clean-up on lift (Engine BrushTool.stabilize). Kept in this browser.
    */
   smoothing: number;
+  /**
+   * The eraser's reach: false (default) erases the selected layer only, true every visible,
+   * unlocked layer (image layers excepted) in one stroke and one undo step
+   * (Engine BrushTool.eraseAlso). Kept in this browser.
+   */
+  eraseAll: boolean;
   color: number;
   /** The second colour; X swaps it with the primary. */
   secondaryColor: number;
@@ -220,6 +226,7 @@ export class Studio {
       size: 8,
       opacity: 1,
       smoothing: loadSmoothing(),
+      eraseAll: loadEraseAll(),
       color: 0x101014,
       secondaryColor: 0xffffff,
       recentColors: [],
@@ -403,6 +410,8 @@ export class Studio {
       const tool = new engine.BrushTool({ store, renderer, author: userId });
       this.tool = tool;
       tool.stabilize = this.state.smoothing;
+      tool.eraseAlso = () =>
+        this.state.eraseAll ? (this.store?.layers() ?? []).map((l) => l.id) : [];
       tool.color = this.state.color;
       tool.color2 = this.state.secondaryColor;
       // Live strokes: yours go to the room as you draw; theirs appear on the live overlay.
@@ -867,6 +876,12 @@ export class Studio {
     if (this.tool) this.tool.stabilize = smoothing;
     this.set({ smoothing });
     saveSmoothing(smoothing);
+  }
+
+  /** Eraser: the selected layer only (false) or every visible, unlocked layer (true). */
+  setEraseAll(on: boolean) {
+    this.set({ eraseAll: on });
+    saveFlag(ERASE_ALL_KEY, on);
   }
 
   setSecondaryColor(color: number) {
@@ -2858,6 +2873,24 @@ function loadSmoothing(): number {
 function saveSmoothing(v: number) {
   try {
     localStorage.setItem(SMOOTH_KEY, String(v));
+  } catch {
+    /* private mode */
+  }
+}
+
+const ERASE_ALL_KEY = "dt-erase-all-v1";
+
+function loadEraseAll(): boolean {
+  try {
+    return typeof localStorage !== "undefined" && localStorage.getItem(ERASE_ALL_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
+
+function saveFlag(key: string, on: boolean) {
+  try {
+    localStorage.setItem(key, on ? "1" : "0");
   } catch {
     /* private mode */
   }

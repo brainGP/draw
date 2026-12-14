@@ -1,5 +1,6 @@
 "use client";
 
+import { BANNER_BADGES } from "@/lib/site/badges";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
 import {
@@ -194,7 +195,7 @@ export function CanvasesView({
         <PageBanner
           color="bg-grass"
           motif="ribbon"
-          badge="Ready, set, draw!"
+          badge={BANNER_BADGES.home}
           title={firstName ? `Welcome back, ${firstName}` : "Welcome back"}
           subtitle={
             hydrated && quota.data ? `${quota.data.used} of ${quota.data.limit} canvases used` : " "
@@ -216,7 +217,7 @@ export function CanvasesView({
         <PageBanner
           color={view === "shared" ? "bg-sky" : "bg-bubblegum"}
           motif={view === "shared" ? "loop" : "zigzag"}
-          badge={view === "shared" ? "Made with friends" : "Second chances"}
+          badge={view === "shared" ? BANNER_BADGES.shared : BANNER_BADGES.trash}
           title={VIEW_META[view].title}
           subtitle={
             view === "shared"

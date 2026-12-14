@@ -5,6 +5,7 @@ import {
   ArrowLeftRight,
   Check,
   ChevronDown,
+  ChevronRight,
   ChevronUp,
   Copy,
   Eye,
@@ -66,6 +67,7 @@ export function Slider({
   onChange,
   disabled,
   compact,
+  quiet,
 }: {
   label: string;
   value: number;
@@ -76,12 +78,20 @@ export function Slider({
   onChange: (v: number) => void;
   disabled?: boolean;
   compact?: boolean;
+  /** Compact only: the name for screen readers only (a busy bar, e.g. the eraser's). */
+  quiet?: boolean;
 }) {
   if (compact)
     return (
-      <label className="flex min-w-0 flex-1 items-center gap-2">
-        {/* Narrow phones: the value says enough; the name stays for screen readers. */}
-        <span className="shrink-0 text-[12px] font-semibold text-dim max-[379px]:sr-only">
+      <label className="flex min-w-0 flex-1 items-center gap-2 @max-[700px]/bar:gap-1.5">
+        {/* A tight bar (see `@container/bar`): the value says enough; the name stays for
+            screen readers. */}
+        <span
+          className={cn(
+            "shrink-0 text-[12px] font-semibold text-dim @max-[700px]/bar:sr-only",
+            quiet && "sr-only",
+          )}
+        >
           {label}
         </span>
         <input
@@ -93,9 +103,10 @@ export function Slider({
           disabled={disabled}
           aria-valuetext={format(value)}
           onChange={(e) => onChange(Number(e.target.value))}
-          className="dt-range w-full min-w-14"
+          className="dt-range w-full min-w-16"
         />
-        <span className="w-12 shrink-0 text-right text-[12px] font-semibold tabular-nums">
+        {/* Wide enough for "500 px" and "100%", so values never push into their neighbours. */}
+        <span className="w-[2.75rem] shrink-0 text-right text-[12px] font-semibold whitespace-nowrap tabular-nums">
           {format(value)}
         </span>
       </label>
@@ -121,16 +132,24 @@ export function Slider({
   );
 }
 
+/**
+ * Sizes move in half pixels. Only small brushes show the half ("2.5 px"); from 10 px on it's
+ * whole pixels, so the label stays short ("101 px", never "100.5 px") and one line long.
+ */
+export const sizeLabel = (s: number) => `${s < 10 ? s : Math.round(s)} px`;
+
 const sizeToSlider = (s: number) => Math.round(Math.sqrt(s) * 100) / 100;
 
 export function SizeSlider({
   studio,
   state,
   compact,
+  quiet,
 }: {
   studio: Studio;
   state: StudioState;
   compact?: boolean;
+  quiet?: boolean;
 }) {
   return (
     <Slider
@@ -139,10 +158,11 @@ export function SizeSlider({
       min={1}
       max={Math.sqrt(500)}
       step={0.01}
-      format={() => `${state.size} px`}
+      format={() => sizeLabel(state.size)}
       onChange={(v) => studio.setSize(v * v)}
       disabled={state.readOnly}
       compact={compact}
+      quiet={quiet}
     />
   );
 }
@@ -151,10 +171,12 @@ export function OpacitySlider({
   studio,
   state,
   compact,
+  quiet,
 }: {
   studio: Studio;
   state: StudioState;
   compact?: boolean;
+  quiet?: boolean;
 }) {
   return (
     <Slider
@@ -167,6 +189,7 @@ export function OpacitySlider({
       onChange={(v) => studio.setOpacity(v)}
       disabled={state.readOnly}
       compact={compact}
+      quiet={quiet}
     />
   );
 }
@@ -198,18 +221,98 @@ export function SmoothingSlider({
 
 /* ------------------------------------------------------- brush presets */
 
+/**
+ * How each brush's sample stroke looks in the menus: width (px in a 22 × 14 box), opacity,
+ * a flat nib (calligraphy, flat brush, highlighter), a grainy dotted edge, or a dashed
+ * eraser line. Original, simple glyphs, not pictures of real products.
+ */
+const GLYPH: Record<
+  Engine.BrushPresetId,
+  { w: number; o?: number; grain?: boolean; flat?: boolean; erase?: boolean; taper?: boolean }
+> = {
+  pencil: { w: 1.5, grain: true },
+  "pencil-hard": { w: 1, o: 0.55, grain: true },
+  "pencil-soft": { w: 2.6, grain: true },
+  mechanical: { w: 1 },
+  "colored-pencil": { w: 2, o: 0.85, grain: true },
+  charcoal: { w: 4, o: 0.85, grain: true },
+  ink: { w: 2.5, taper: true },
+  fineliner: { w: 1.8 },
+  technical: { w: 1 },
+  "brush-pen": { w: 4, taper: true },
+  calligraphy: { w: 4, flat: true },
+  marker: { w: 5, flat: true },
+  "felt-tip": { w: 3.5 },
+  highlighter: { w: 6, o: 0.4, flat: true },
+  blend: { w: 5 },
+  "round-brush": { w: 4.5, o: 0.85, taper: true },
+  "flat-brush": { w: 6, flat: true },
+  gouache: { w: 5 },
+  watercolor: { w: 7, o: 0.35 },
+  crayon: { w: 3.5, o: 0.9, grain: true },
+  airbrush: { w: 6, o: 0.55 },
+  "hard-airbrush": { w: 5, o: 0.7 },
+  "soft-eraser": { w: 6, o: 0.55, erase: true },
+  eraser: { w: 4, erase: true },
+};
+
+const GLYPH_PATH = "M2 10 C 6 2, 10 2, 12 7 S 18 12, 20 4";
+
+/** GLYPH_PATH's two cubic segments (the S's first control point reflected), for tapering. */
+const GLYPH_CURVES: [number, number][][] = [
+  [
+    [2, 10],
+    [6, 2],
+    [10, 2],
+    [12, 7],
+  ],
+  [
+    [12, 7],
+    [14, 12],
+    [18, 12],
+    [20, 4],
+  ],
+];
+
+const taperCache = new Map<number, string>();
+
+/**
+ * A pressure stroke as a filled outline: the wave from GLYPH_PATH, widest in the middle and
+ * thinning smoothly to fine points at both ends (as an ink or brush pen line does), instead
+ * of a stroked line of one width.
+ */
+function taperOutline(width: number): string {
+  const hit = taperCache.get(width);
+  if (hit) return hit;
+  const pts: { x: number; y: number; nx: number; ny: number }[] = [];
+  const N = 24;
+  GLYPH_CURVES.forEach(([a, b, c, d], seg) => {
+    for (let i = seg ? 1 : 0; i <= N; i++) {
+      const t = i / N;
+      const u = 1 - t;
+      const x = u * u * u * a[0] + 3 * u * u * t * b[0] + 3 * u * t * t * c[0] + t * t * t * d[0];
+      const y = u * u * u * a[1] + 3 * u * u * t * b[1] + 3 * u * t * t * c[1] + t * t * t * d[1];
+      const dx = 3 * u * u * (b[0] - a[0]) + 6 * u * t * (c[0] - b[0]) + 3 * t * t * (d[0] - c[0]);
+      const dy = 3 * u * u * (b[1] - a[1]) + 6 * u * t * (c[1] - b[1]) + 3 * t * t * (d[1] - c[1]);
+      const len = Math.hypot(dx, dy) || 1;
+      pts.push({ x, y, nx: -dy / len, ny: dx / len });
+    }
+  });
+  const last = pts.length - 1;
+  const side = (sign: number) =>
+    pts.map((p, i) => {
+      const half = (width / 2) * (0.12 + 0.88 * Math.sin((Math.PI * i) / last) ** 0.75);
+      return `${(p.x + sign * p.nx * half).toFixed(2)} ${(p.y + sign * p.ny * half).toFixed(2)}`;
+    });
+  const d = `M${side(1).join(" L")} L${side(-1).reverse().join(" L")} Z`;
+  taperCache.set(width, d);
+  return d;
+}
+
 /** Small original glyph per preset: a stroke whose shape hints at the brush. */
 export function BrushGlyph({ id, light }: { id: Engine.BrushPresetId; light?: boolean }) {
-  const w: Record<Engine.BrushPresetId, number> = {
-    pencil: 1.5,
-    ink: 2.5,
-    marker: 5,
-    blend: 5,
-    airbrush: 6,
-    "soft-eraser": 6,
-    eraser: 4,
-  };
-  const erase = id === "eraser" || id === "soft-eraser";
+  const g = GLYPH[id] ?? { w: 2.5 };
+  const ink = light ? "var(--paper)" : "var(--midnight)";
   if (id === "blend")
     return (
       <svg width="26" height="14" viewBox="0 0 22 14" aria-hidden className="shrink-0">
@@ -220,30 +323,50 @@ export function BrushGlyph({ id, light }: { id: Engine.BrushPresetId; light?: bo
           </linearGradient>
         </defs>
         <path
-          d="M2 10 C 6 2, 10 2, 12 7 S 18 12, 20 4"
+          d={GLYPH_PATH}
           fill="none"
           stroke="url(#dt-blend-glyph)"
-          strokeWidth={w[id]}
+          strokeWidth={g.w}
           strokeLinecap="round"
         />
       </svg>
     );
   return (
     <svg width="26" height="14" viewBox="0 0 22 14" aria-hidden className="shrink-0">
-      <path
-        d="M2 10 C 6 2, 10 2, 12 7 S 18 12, 20 4"
-        fill="none"
-        stroke={light ? "var(--paper)" : "var(--midnight)"}
-        strokeWidth={w[id]}
-        strokeLinecap="round"
-        strokeDasharray={erase ? "2 3" : undefined}
-        opacity={id === "airbrush" || id === "soft-eraser" ? 0.55 : 1}
-      />
+      {g.taper ? (
+        // Thick in the middle, thinning smoothly to fine points at both ends.
+        <path d={taperOutline(g.w)} fill={ink} opacity={g.o ?? 1} />
+      ) : (
+        <path
+          d={GLYPH_PATH}
+          fill="none"
+          stroke={ink}
+          strokeWidth={g.w}
+          strokeLinecap={g.flat ? "butt" : "round"}
+          strokeLinejoin={g.flat ? "bevel" : "round"}
+          strokeDasharray={g.erase ? "2 3" : g.grain ? "0.6 0.9" : undefined}
+          opacity={g.o ?? 1}
+        />
+      )}
     </svg>
   );
 }
 
-/** The current brush as a dropdown: glyph + name; the list is grouped into paint and erase. */
+/** The brush menu's families, in the order artists reach for them (engine `BRUSH_FAMILIES`). */
+const FAMILIES: { id: Engine.BrushFamilyId; name: string; hint: string }[] = [
+  { id: "pencils", name: "Pencils", hint: "Sketching and shading" },
+  { id: "pens", name: "Pens & ink", hint: "Clean lines and lettering" },
+  { id: "markers", name: "Markers", hint: "Flat colour and highlights" },
+  { id: "paint", name: "Paint", hint: "Brushes, washes and blends" },
+  { id: "airbrush", name: "Airbrush", hint: "Soft shading and glow" },
+  { id: "erasers", name: "Erasers", hint: "Clean or soft removal" },
+];
+
+/**
+ * The current brush as a dropdown: glyph + name. It lists the brush families; pointing at
+ * one (or tapping it) opens its brushes beside it, each with a sample stroke and a line on
+ * what it's for.
+ */
 export function BrushMenu({
   studio,
   state,
@@ -255,7 +378,6 @@ export function BrushMenu({
 }) {
   const current = state.tool === "eraser" ? state.eraserId : state.brushId;
   const preset = presets.find((p) => p.id === current);
-  const group = (kind: "paint" | "erase") => presets.filter((p) => p.kind === kind);
   return (
     <DropdownMenu.Root>
       <DropdownMenu.Trigger
@@ -265,31 +387,74 @@ export function BrushMenu({
         className="flex h-10 min-w-0 shrink-0 items-center gap-2 rounded-full bg-daylight pr-3 pl-3.5 text-[13px] font-semibold hover:bg-elev disabled:opacity-50"
       >
         {preset && <BrushGlyph id={preset.id} />}
-        <span className="max-w-28 truncate">{preset?.name ?? "Brush"}</span>
+        <span className="max-w-28 truncate @max-[600px]/bar:max-w-20 @max-[360px]/bar:max-w-14">
+          {preset?.name ?? "Brush"}
+        </span>
         <ChevronDown size={14} aria-hidden className="shrink-0" />
       </DropdownMenu.Trigger>
       <DropdownMenu.Portal>
-        <DropdownMenu.Content sideOffset={8} align="start" className={menuClasses.content}>
-          {(["paint", "erase"] as const).map((kind, i) => (
-            <DropdownMenu.Group key={kind}>
-              {i > 0 && <DropdownMenu.Separator className={menuClasses.separator} />}
-              <DropdownMenu.Label className="px-3.5 pt-1.5 pb-1 text-[11px] font-semibold tracking-wide text-paper/60 uppercase">
-                {kind === "paint" ? "Brushes" : "Erasers"}
-              </DropdownMenu.Label>
-              {group(kind).map((p) => (
-                <DropdownMenu.Item
-                  key={p.id}
-                  className={menuClasses.item}
-                  onSelect={() => studio.setPreset(p.id)}
-                  title={p.hint}
+        <DropdownMenu.Content
+          sideOffset={8}
+          align="start"
+          collisionPadding={8}
+          className={cn(menuClasses.content, "w-60")}
+        >
+          <DropdownMenu.Label className={menuClasses.label}>Brushes</DropdownMenu.Label>
+          {FAMILIES.map((f) => {
+            const list = presets.filter((p) => p.family === f.id);
+            if (list.length === 0) return null;
+            const here = list.find((p) => p.id === current);
+            const shown =
+              here ??
+              list.find((p) => p.id === (f.id === "erasers" ? state.eraserId : state.brushId)) ??
+              list[0];
+            return (
+              <DropdownMenu.Sub key={f.id}>
+                <DropdownMenu.SubTrigger
+                  className={cn(menuClasses.item, "h-12 pr-2.5 data-[state=open]:bg-paper/15")}
+                  data-family={f.id}
                 >
-                  <BrushGlyph id={p.id} light />
-                  <span className="flex-1">{p.name}</span>
-                  {current === p.id && <Check size={14} aria-hidden />}
-                </DropdownMenu.Item>
-              ))}
-            </DropdownMenu.Group>
-          ))}
+                  <BrushGlyph id={shown.id} light />
+                  <span className="flex min-w-0 flex-1 flex-col leading-tight">
+                    <span>{f.name}</span>
+                    <span className="truncate text-[11px] font-medium text-paper/60">
+                      {here ? here.name : `${list.length} brushes`}
+                    </span>
+                  </span>
+                  {here && (
+                    <span className="size-1.5 shrink-0 rounded-full bg-sunshine" aria-hidden />
+                  )}
+                  <ChevronRight size={15} aria-hidden className="shrink-0 text-paper/60" />
+                </DropdownMenu.SubTrigger>
+                <DropdownMenu.Portal>
+                  <DropdownMenu.SubContent
+                    sideOffset={6}
+                    alignOffset={-6}
+                    collisionPadding={8}
+                    className={cn(menuClasses.content, "w-72 max-w-[calc(100vw-16px)]")}
+                  >
+                    <DropdownMenu.Label className={menuClasses.label}>
+                      {f.name} · {f.hint}
+                    </DropdownMenu.Label>
+                    {list.map((p) => (
+                      <DropdownMenu.Item
+                        key={p.id}
+                        className={cn(menuClasses.item, "h-auto min-h-12 rounded-[20px] py-2")}
+                        onSelect={() => studio.setPreset(p.id)}
+                      >
+                        <BrushGlyph id={p.id} light />
+                        <span className="flex min-w-0 flex-1 flex-col leading-tight">
+                          <span>{p.name}</span>
+                          <span className="text-[11.5px] font-medium text-paper/60">{p.hint}</span>
+                        </span>
+                        {current === p.id && <Check size={14} aria-hidden className="shrink-0" />}
+                      </DropdownMenu.Item>
+                    ))}
+                  </DropdownMenu.SubContent>
+                </DropdownMenu.Portal>
+              </DropdownMenu.Sub>
+            );
+          })}
         </DropdownMenu.Content>
       </DropdownMenu.Portal>
     </DropdownMenu.Root>

@@ -46,7 +46,8 @@ test("paint bucket fills inside lines, blends gradients and undoes in one step",
 
   // A thick black wall down the middle, from edge to edge.
   await page.getByTestId("brush-menu").filter({ visible: true }).click();
-  await page.getByRole("menuitem", { name: "Ink pen" }).click();
+  await page.getByRole("menuitem", { name: /^Pens & ink/ }).click();
+  await page.getByRole("menuitem", { name: /^Ink pen/ }).click();
   await page.getByRole("slider", { name: /Size/ }).fill(String(Math.sqrt(24)));
   const top = await at(page, 400, -30);
   const bottom = await at(page, 400, 630);
@@ -187,7 +188,8 @@ test("blend pen glides between the two colours along the stroke", async ({
     .click(); // swap
   await setHex(page, "#ff0000"); // colour red, second colour blue
   await page.getByTestId("brush-menu").filter({ visible: true }).click();
-  await page.getByRole("menuitem", { name: /Blend pen/ }).click();
+  await page.getByRole("menuitem", { name: /^Paint/ }).click();
+  await page.getByRole("menuitem", { name: /^Blend pen/ }).click();
   await expect(page.getByTestId("brush-menu").filter({ visible: true })).toContainText("Blend pen");
   // One long, slow stroke left to right: 480 canvas px is a full colour change.
   const from = await at(page, 100, 300);

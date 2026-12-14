@@ -1034,7 +1034,14 @@ export class Renderer {
       ]),
       patch: program(S.patchVert, S.patchFrag, ["uDst", "uTile", "uPatch"]),
       down: program(S.fullscreenVert, S.downsampleFrag, ["uSrc", "uLevel", "uSlice"]),
-      dab: program(S.dabVert, S.dabFrag, ["uOrigin", "uTile", "uColor", "uColor2", "uDither"]),
+      dab: program(S.dabVert, S.dabFrag, [
+        "uOrigin",
+        "uTile",
+        "uColor",
+        "uColor2",
+        "uDither",
+        "uGrain",
+      ]),
       merge: program(S.fullscreenVert, S.mergeFrag, ["uStroke", "uSlice", "uOpacity"]),
     };
     const emptyVao = gl.createVertexArray()!;
@@ -1839,6 +1846,7 @@ export class Renderer {
     gl.uniform3f(p.u.uColor, ...rgb(color));
     gl.uniform3f(p.u.uColor2, ...rgb(color2));
     gl.uniform1i(p.u.uDither, r.strokeFormat === "rgba8" ? 1 : 0);
+    gl.uniform2f(p.u.uGrain, brush.grain?.scale ?? 1, brush.grain?.depth ?? 0);
     gl.bindBuffer(gl.ARRAY_BUFFER, r.dabBuf);
     const out = this.dabScratch;
     let k = 0;

@@ -75,7 +75,8 @@ test.describe("workspace (desktop)", () => {
 
     // Ink pen, big and opaque, in a known colour.
     await page.getByTestId("brush-menu").filter({ visible: true }).click();
-    await page.getByRole("menuitem", { name: "Ink pen" }).click();
+    await page.getByRole("menuitem", { name: /^Pens & ink/ }).click();
+    await page.getByRole("menuitem", { name: /^Ink pen/ }).click();
     await setHex(page, "#ff7040");
     const size = page.getByRole("slider", { name: /Size/ });
     await size.fill(String(Math.sqrt(60)));

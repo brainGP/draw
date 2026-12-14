@@ -545,3 +545,40 @@ State: the engine owns its document and tool state and exposes `subscribe/getSna
   - Room canvases now keep their room's mode (`Project.roomMode`, no index). Canvases made before this take it from the room while the room still exists.
   - The group is found through the canvases shared with you (the existing collaborator index) and sent as `ProjectDTO.group`.
   - The canvas page lays it out with the room's `SurfaceCanvases`, which now also works without a live room connection.
+
+## Brush families, paper grain, a bar that always fits, eraser reach (2026-12-14)
+
+**Brushes by family.** Artists' apps (Procreate, Clip Studio, Krita, Fresco) group brushes the same way: sketching pencils, inking pens, markers, paint, airbrush, erasers. The brush menu now lists those six families; pointing at (or tapping) a family opens its brushes beside it, each with a one-line hint. 24 presets in all:
+
+| Family | Brushes |
+| --- | --- |
+| Pencils | Pencil, Hard pencil (2H), Soft pencil (6B), Mechanical pencil, Coloured pencil, Charcoal |
+| Pens & ink | Ink pen, Fineliner, Technical pen, Brush pen, Calligraphy |
+| Markers | Marker, Felt-tip, Highlighter |
+| Paint | Blend pen, Round brush, Flat brush, Gouache, Watercolour wash, Crayon |
+| Airbrush | Airbrush, Hard airbrush |
+| Erasers | Eraser, Soft eraser |
+
+Tips are round (an ellipse with roundness and rotation); texture tips are still to come.
+
+**Paper grain instead of per-dab jitter.** Big pencils used to show as a row of round blotches: each dab had random size, opacity and scatter, so at 100+ px every dab read as its own circle. Pencils, charcoal and crayon now take their texture from a procedural paper grain fixed on the canvas (`brush/grain.ts`, mirrored in `dab.frag`), the way real graphite catches the paper's tooth. The grain is the same under every dab, so it doesn't change with brush size, and thin dabs (≤ 4 px) get less of it, so fine lines stay unbroken. Old strokes keep the parameters they were drawn with. Checks:
+- `brush-quality.test.ts` draws every brush at 3, 12, 48 and 160 px, with a pen and with a mouse. It requires no brush-sized blotches, no bumpy edges and no holes.
+- `engine-draw.spec.ts` checks that the GPU grain matches the CPU reference, with 0 bad pixels in Chromium, Firefox and WebKit, in both half-float and RGBA8 stroke buffers.
+
+**The brush bar always fits.** The bar sizes itself by its own width (`@container/bar`). When it's short of room:
+- the Size and Opacity names go to screen readers only;
+- the brush name shortens (with an ellipsis);
+- the eraser's switch shrinks to icons.
+
+Sliders never get narrower than 64 px. Sizes from 10 px up show whole pixels ("101 px", not "100.5 px"), so values are one line. `brushes.spec.ts` checks this at 1280, 1024, 820, 390 and 360 px with the longest names and widest values: nothing overlaps, spills, wraps or squeezes.
+
+**Eraser: This layer / All layers.** The eraser bar (and the phone's brush sheet) has the same switch as the select tool.
+- *This layer* (the default) erases the selected layer.
+- *All layers* erases every visible, unlocked layer with one stroke. Image layers are left alone.
+
+The stroke is copied to each layer as its own ops in the same transaction, so one undo restores everything and collaborators see the same result. While dragging, the cut shows on the selected layer; the other layers update when you lift. The choice is kept in this browser.
+
+**Rotating banner badge.** The small badge over each dashboard banner cycles through short phrases (`lib/site/badges.ts`):
+- the outgoing phrase lifts away and the next springs in, the sparkle twirls, and the pill eases to the new width;
+- it pauses in background tabs and stays still with reduced motion;
+- screen readers get the first phrase only.

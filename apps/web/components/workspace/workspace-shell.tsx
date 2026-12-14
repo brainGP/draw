@@ -27,6 +27,7 @@ import {
   Lasso,
   PaintBucket,
   Layers,
+  Square,
   Download,
   Maximize,
   Pipette,
@@ -457,7 +458,7 @@ export function WorkspaceShell({
           {brushy && !state.readOnly && (
             <div
               data-testid="brush-strip"
-              className="flex items-center gap-2 rounded-full bg-paper p-1.5 pr-2"
+              className="@container/bar flex items-center gap-2 rounded-full bg-paper p-1.5 pr-2"
             >
               <BrushMenu studio={studio} state={state} presets={presets} />
               <SizeSlider studio={studio} state={state} compact />
@@ -518,6 +519,12 @@ export function WorkspaceShell({
                     <BrushMenu studio={studio} state={state} presets={presets} />
                     <SizeSlider studio={studio} state={state} />
                     <OpacitySlider studio={studio} state={state} />
+                    {state.tool === "eraser" && (
+                      <div className="flex items-center justify-between gap-3">
+                        <span className="px-1 text-[12px] font-semibold">Erases</span>
+                        <EraseReach studio={studio} state={state} wide />
+                      </div>
+                    )}
                     <SmoothingSlider studio={studio} state={state} />
                   </div>
                 </PanelSlab>
@@ -625,7 +632,7 @@ function ToolOptions({
   return (
     <div
       data-testid="tool-options"
-      className="pointer-events-auto flex h-14 w-full max-w-[600px] min-w-0 items-center gap-3 rounded-full bg-paper p-2 pr-2"
+      className="@container/bar pointer-events-auto flex h-14 w-full max-w-[720px] min-w-0 items-center gap-3 rounded-full bg-paper p-2 pr-2 @max-[600px]/bar:gap-2"
     >
       {(state.tool === "lasso" || state.tool === "fill") && (
         <ColorPair state={state} studio={studio} size="sm" />
@@ -637,14 +644,39 @@ function ToolOptions({
       ) : brushy ? (
         <>
           <BrushMenu studio={studio} state={state} presets={presets} />
-          <SizeSlider studio={studio} state={state} compact />
-          <OpacitySlider studio={studio} state={state} compact />
+          <SizeSlider studio={studio} state={state} compact quiet={state.tool === "eraser"} />
+          <OpacitySlider studio={studio} state={state} compact quiet={state.tool === "eraser"} />
+          {state.tool === "eraser" && <EraseReach studio={studio} state={state} />}
           <SmoothingButton studio={studio} state={state} />
         </>
       ) : (
         <p className="truncate px-3 text-[13px] font-semibold text-dim">{hint}</p>
       )}
     </div>
+  );
+}
+
+/**
+ * The eraser's reach: the selected layer only (the default) or every visible, unlocked layer
+ * at once (one undo step). The same switch as the select tool's.
+ */
+export function EraseReach({
+  studio,
+  state,
+  wide,
+}: {
+  studio: Studio;
+  state: StudioState;
+  wide?: boolean;
+}) {
+  return (
+    <ReachSwitch
+      label="Eraser erases"
+      testId="erase-reach"
+      value={state.eraseAll ? "all" : "layer"}
+      onChange={(v) => studio.setEraseAll(v === "all")}
+      tight={!wide}
+    />
   );
 }
 
@@ -826,41 +858,81 @@ function SelectOptions({
 
 /** What the select tool picks from: every layer (the default) or only the current one. */
 function ScopeSwitch({ studio, state }: { studio: Studio; state: StudioState }) {
+  return (
+    <ReachSwitch
+      label="Select from"
+      testId="select-scope"
+      value={state.selectScope}
+      onChange={(v) => studio.setSelectScope(v)}
+    />
+  );
+}
+
+/**
+ * "All layers | This layer": a two-way switch whose thumb slides between them. Narrow phones
+ * get the short words; `tight` (a busy brush bar) shrinks to icons when the bar is short of
+ * room (`@container/bar`). The full names stay as the radios' labels.
+ */
+function ReachSwitch({
+  label,
+  testId,
+  value,
+  onChange,
+  tight,
+}: {
+  label: string;
+  testId: string;
+  value: "all" | "layer";
+  onChange: (v: "all" | "layer") => void;
+  tight?: boolean;
+}) {
   const opts = [
-    { id: "all", label: "All layers", short: "All" },
-    { id: "layer", label: "This layer", short: "Layer" },
+    { id: "all", label: "All layers", short: "All", icon: Layers },
+    { id: "layer", label: "This layer", short: "Layer", icon: Square },
   ] as const;
   return (
     <div
       role="radiogroup"
-      aria-label="Select from"
-      data-testid="select-scope"
+      aria-label={label}
+      data-testid={testId}
       className="relative flex h-9 shrink-0 items-center rounded-full bg-daylight p-0.5"
     >
       {/* The thumb slides between the two. */}
       <span
         aria-hidden
         className="absolute inset-y-0.5 left-0.5 w-[calc(50%-2px)] rounded-full bg-midnight transition-transform duration-200 ease-[cubic-bezier(.2,.9,.3,1.1)]"
-        style={{ transform: state.selectScope === "layer" ? "translateX(100%)" : "none" }}
+        style={{ transform: value === "layer" ? "translateX(100%)" : "none" }}
       />
       {opts.map((o) => {
-        const on = state.selectScope === o.id;
+        const on = value === o.id;
+        const Icon = o.icon;
         return (
-          <button
-            key={o.id}
-            type="button"
-            role="radio"
-            aria-checked={on}
-            aria-label={o.label}
-            onClick={() => studio.setSelectScope(o.id)}
-            className={cn(
-              "relative z-[1] h-8 w-[72px] rounded-full text-[12px] font-bold transition-colors max-[429px]:w-14",
-              on ? "text-sunshine" : "text-midnight/70 hover:text-midnight",
-            )}
-          >
-            <span className="max-[429px]:hidden">{o.label}</span>
-            <span className="hidden max-[429px]:inline">{o.short}</span>
-          </button>
+          <Hint key={o.id} label={o.label} side="top">
+            <button
+              type="button"
+              role="radio"
+              aria-checked={on}
+              aria-label={o.label}
+              onClick={() => onChange(o.id)}
+              className={cn(
+                "relative z-[1] flex h-8 items-center justify-center rounded-full text-[12px] font-bold transition-colors",
+                tight ? "w-14 @max-[640px]/bar:w-10" : "w-[72px] max-[429px]:w-14",
+                on ? "text-sunshine" : "text-midnight/70 hover:text-midnight",
+              )}
+            >
+              {tight ? (
+                <>
+                  <span className="@max-[640px]/bar:hidden">{o.short}</span>
+                  <Icon size={15} aria-hidden className="hidden @max-[640px]/bar:block" />
+                </>
+              ) : (
+                <>
+                  <span className="max-[429px]:hidden">{o.label}</span>
+                  <span className="hidden max-[429px]:inline">{o.short}</span>
+                </>
+              )}
+            </button>
+          </Hint>
         );
       })}
     </div>

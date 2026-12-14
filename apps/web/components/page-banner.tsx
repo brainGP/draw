@@ -1,9 +1,9 @@
 import type { CSSProperties, ReactNode } from "react";
-import { Sparkles as SparkleIcon } from "lucide-react";
 import { Sparkles, type Sparkle } from "@/components/sparkles";
 import { StrokeMotif, type MotifVariant } from "@/components/stroke-motif";
 import { cn } from "@/lib/utils";
 import { headingClasses } from "@/components/ui/typography";
+import { RotatingBadge } from "@/components/rotating-badge";
 
 /** Twinkling stars across a banner's right side (clear of the text on the left). */
 const STARS: Sparkle[] = [
@@ -36,7 +36,8 @@ export function PageBanner({
   color: string;
   /** Each page has its own brush-stroke design. */
   motif: MotifVariant;
-  badge: string;
+  /** Short cheerful lines; more than one take turns, rolling in one after another. */
+  badge: string | readonly string[];
   title: ReactNode;
   subtitle?: ReactNode;
   action?: ReactNode;
@@ -57,9 +58,8 @@ export function PageBanner({
       </div>
       <Sparkles stars={STARS} />
       <div className="relative">
-        <p className="rise inline-flex items-center gap-1.5 rounded-full bg-paper px-3 py-1 text-[13px] font-semibold">
-          <SparkleIcon size={14} aria-hidden className="text-tangerine" />
-          {badge}
+        <p>
+          <RotatingBadge phrases={typeof badge === "string" ? [badge] : badge} />
         </p>
         <h1
           className={cn(headingClasses("display", "rise mt-4"), dark ? "text-fg" : "text-white")}

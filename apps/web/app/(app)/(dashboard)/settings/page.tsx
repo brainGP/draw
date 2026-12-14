@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import { BANNER_BADGES } from "@/lib/site/badges";
 import { Suspense } from "react";
 import { cardClasses } from "@/components/ui/card";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -27,7 +28,7 @@ export default function SettingsPage() {
         <PageBanner
           color="bg-tangerine"
           motif="swirl"
-          badge="That's you!"
+          badge={BANNER_BADGES.profile}
           title="Profile"
           subtitle="Your account."
         />

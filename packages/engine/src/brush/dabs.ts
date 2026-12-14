@@ -1,4 +1,5 @@
 import { bakePressureLut } from "../core/lut";
+import { PAPER_GRAIN } from "./grain";
 import { CH_PRESSURE, CH_TILT, CH_TIME, CH_TWIST, type DecodedSamples } from "../stroke/smp1";
 import type { BrushParams } from "./params";
 
@@ -111,7 +112,8 @@ export function dabTouchesTile(d: Float32Array, i: number, tx: number, ty: numbe
 /** Brushes whose every feature this generator renders. Others render as pending. */
 export function brushSupported(b: BrushParams): { ok: true } | { ok: false; reason: string } {
   if (b.tip.shape !== "round") return { ok: false, reason: "texture tips (later)" };
-  if (b.grain) return { ok: false, reason: "grain (later)" };
+  if (b.grain && b.grain.textureId !== PAPER_GRAIN)
+    return { ok: false, reason: "grain textures other than paper (later)" };
   return { ok: true };
 }
 

@@ -135,7 +135,14 @@ export {
   type TransformCtx,
 } from "./doc/transform";
 export { DEV_TEST_BRUSHES, devDabHashes } from "./dev/draw-fixtures";
-export { BRUSH_PRESETS, brushPreset, type BrushPreset, type BrushPresetId } from "./brush/presets";
+export {
+  BRUSH_FAMILIES,
+  BRUSH_PRESETS,
+  brushPreset,
+  type BrushFamilyId,
+  type BrushPreset,
+  type BrushPresetId,
+} from "./brush/presets";
 export {
   lassoFillOp,
   pathArea,

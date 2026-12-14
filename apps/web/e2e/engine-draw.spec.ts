@@ -123,6 +123,27 @@ test("RGBA8 + dither stroke-buffer fallback: live ≡ replay and within rounding
   expect(errors).toEqual([]);
 });
 
+test("paper grain (pencils): live ≡ replay and matches the CPU reference, big and thin", async ({
+  page,
+}) => {
+  for (const query of ["", "?stroke8=1"]) {
+    const errors = await open(page, query);
+    const grain = { textureId: "paper", scale: 1.4, depth: 0.7 };
+    await api(page, "setBrush", "test", { size: 160, hardness: 0.6, grain });
+    await api(page, "stroke", wave(60, 260, 760, 80, 60, true), { pointerType: "pen" });
+    await api(page, "setBrush", "test", { size: 3, grain: { ...grain, depth: 0.85 } });
+    await api(page, "stroke", wave(40, 520, 800, 90, 30, true), { pointerType: "pen" });
+    await api(page, "setBrush", "soft", { size: 40, grain: { ...grain, scale: 1.9 } });
+    await api(page, "stroke", wave(100, 120, 700, 60, 50), { pointerType: "mouse" });
+    const lr = await api<Diff>(page, "liveVsReplay");
+    expect(lr, `${query} ${JSON.stringify(lr)}`).toMatchObject({ bad: 0, maxDelta: 0 });
+    const ref = await api<Diff>(page, "compareWithReference");
+    console.log(`[${test.info().project.name}] grain${query} vs reference ${JSON.stringify(ref)}`);
+    expect(ref.bad / ref.pixels, JSON.stringify(ref)).toBeLessThanOrEqual(MAX_BAD);
+    expect(errors).toEqual([]);
+  }
+});
+
 test("dab generation is identical in every browser (same hashes as the Node golden run)", async ({
   page,
 }) => {

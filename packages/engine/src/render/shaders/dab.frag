@@ -8,9 +8,31 @@ uniform vec3 uColor;
 uniform vec3 uColor2; // blend brushes: the colour at mix 1 (= uColor otherwise)
 uniform vec2 uOrigin;
 uniform bool uDither;
+uniform vec2 uGrain; // paper grain: cell size (canvas px), depth (0 = none); brush/grain.ts
 flat in vec4 vDab0;
 flat in vec4 vDab1;
 out vec4 outColor;
+float ghash(ivec2 c) {
+  uint h = uint(c.x) * 0x8da6b343u ^ uint(c.y) * 0xd8163841u;
+  h ^= h >> 13u;
+  h *= 0x5bd1e995u;
+  h ^= h >> 15u;
+  return float(h & 0xffffu) / 65535.0;
+}
+float gnoise(vec2 q) {
+  vec2 i = floor(q);
+  vec2 f = q - i;
+  vec2 u = f * f * (3.0 - 2.0 * f);
+  ivec2 c = ivec2(i);
+  float top = mix(ghash(c), ghash(c + ivec2(1, 0)), u.x);
+  float bottom = mix(ghash(c + ivec2(0, 1)), ghash(c + ivec2(1, 1)), u.x);
+  return mix(top, bottom, u.y);
+}
+float paperGrain(vec2 p) {
+  vec2 q = p / uGrain.x;
+  float n = 0.6 * gnoise(q) + 0.4 * gnoise(q * 2.31 + vec2(37.0, 11.0));
+  return smoothstep(0.18, 0.82, n);
+}
 const float BAYER[16] = float[16](0., 8., 2., 10., 12., 4., 14., 6., 3., 11., 1., 9., 15., 7., 13., 5.);
 void main() {
   vec2 d = gl_FragCoord.xy + uOrigin - vDab0.xy;
@@ -21,6 +43,9 @@ void main() {
   float e0 = min(vDab1.z * r, r - 1.0);
   float a = vDab1.y * (1.0 - smoothstep(e0, r, length(l)));
   if (a <= 0.0) discard;
+  // Thin lines keep most of their body: a 1–4 px dab gets 35–100 % of the grain.
+  if (uGrain.y > 0.0)
+    a *= 1.0 - uGrain.y * clamp((r - 1.0) / 3.0, 0.35, 1.0) * (1.0 - paperGrain(gl_FragCoord.xy + uOrigin));
   if (uDither) {
     ivec2 q = ivec2(gl_FragCoord.xy + uOrigin) & 3;
     a = clamp(a + (BAYER[q.y * 4 + q.x] / 16.0 - 0.46875) / 255.0, 0.0, 1.0);

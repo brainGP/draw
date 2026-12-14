@@ -267,3 +267,74 @@ test("Delete removes the layer picked in Layers, with Undo; not while working on
   await expect(page.getByText("A canvas needs at least one layer.")).toBeVisible();
   expect(await names(page)).toEqual(["Layer 2"]);
 });
+
+test("eraser erases the selected layer by default, or every layer at once (one undo)", async ({
+  page,
+  makeUser,
+  signIn,
+  seedProject,
+}) => {
+  const ada = await makeUser("Ada");
+  const id = await seedProject(ada, { name: "Erase", canvasWidth: 800, canvasHeight: 600 });
+  await signIn(page, ada);
+  await open(page, id);
+  await page.getByRole("slider", { name: /Size/ }).fill(String(Math.sqrt(16)));
+  // A line on Layer 1 and one on Layer 2, both crossing x = 400.
+  await drag(page, [100, 200], [700, 200], 16);
+  await page.getByRole("button", { name: "Add layer" }).click();
+  await expect.poll(() => names(page)).toEqual(["Layer 2", "Layer 1"]);
+  await drag(page, [100, 300], [700, 300], 16);
+  for (const y of [200, 300])
+    await expect.poll(async () => near(await colour(page, 400, y), INK)).toBe(true);
+
+  // The eraser starts on "This layer": a vertical swipe through both lines only cuts Layer 2's.
+  await page.keyboard.press("e");
+  const reach = page.getByTestId("erase-reach").filter({ visible: true });
+  await expect(reach.getByRole("radio", { name: "This layer" })).toHaveAttribute(
+    "aria-checked",
+    "true",
+  );
+  await page.getByRole("slider", { name: /Size/ }).fill(String(Math.sqrt(60)));
+  await drag(page, [400, 120], [400, 380], 16);
+  await expect.poll(async () => near(await colour(page, 400, 300), WHITE)).toBe(true);
+  expect(near(await colour(page, 400, 200), INK)).toBe(true);
+
+  // All layers: the next swipe cuts both lines, one op per layer, in one undo step.
+  await reach.getByRole("radio", { name: "All layers" }).click();
+  await expect(reach.getByRole("radio", { name: "All layers" })).toHaveAttribute(
+    "aria-checked",
+    "true",
+  );
+  await drag(page, [550, 120], [550, 380], 16);
+  for (const y of [200, 300])
+    await expect.poll(async () => near(await colour(page, 550, y), WHITE)).toBe(true);
+  expect(await handle<{ ops: number }[]>(page, "layerOps")).toEqual([
+    { name: "Layer 2", ops: 3 },
+    { name: "Layer 1", ops: 2 },
+  ]);
+  await page.getByRole("button", { name: /^Undo/ }).first().click();
+  for (const y of [200, 300])
+    await expect.poll(async () => near(await colour(page, 550, y), INK)).toBe(true);
+  expect(near(await colour(page, 400, 300), WHITE)).toBe(true); // the first swipe stays
+
+  // A hidden layer is left alone.
+  await page.getByRole("button", { name: /^Redo/ }).first().click();
+  await page.getByRole("button", { name: "Hide Layer 1" }).click();
+  await drag(page, [250, 120], [250, 380], 16);
+  await page.getByRole("button", { name: "Show Layer 1" }).click();
+  await expect.poll(async () => near(await colour(page, 250, 200), INK)).toBe(true);
+  expect(near(await colour(page, 250, 300), WHITE)).toBe(true);
+
+  // The choice is kept in this browser.
+  await page.reload();
+  await expect(page.getByTestId("workspace")).toHaveAttribute("data-status", "ready", {
+    timeout: 45_000,
+  });
+  await page.keyboard.press("e");
+  await expect(
+    page
+      .getByTestId("erase-reach")
+      .filter({ visible: true })
+      .getByRole("radio", { name: "All layers" }),
+  ).toHaveAttribute("aria-checked", "true");
+});

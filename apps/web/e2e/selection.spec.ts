@@ -58,7 +58,8 @@ test("select: drag a box, move, scale and turn; Done is one undo step; Escape ca
 
   // A thick line across the left half.
   await page.getByTestId("brush-menu").filter({ visible: true }).click();
-  await page.getByRole("menuitem", { name: "Ink pen" }).click();
+  await page.getByRole("menuitem", { name: /^Pens & ink/ }).click();
+  await page.getByRole("menuitem", { name: /^Ink pen/ }).click();
   await page.getByRole("slider", { name: /Size/ }).fill(String(Math.sqrt(16)));
   await drag(page, [100, 300], [300, 300], 20);
   await expect.poll(() => handle<number>(page, "opCount")).toBe(1);

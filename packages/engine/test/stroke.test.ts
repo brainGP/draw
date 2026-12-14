@@ -342,9 +342,9 @@ describe("velocity dynamics (finger and mouse strokes taper like ink)", () => {
     }
   });
 
-  it("is on for the pencil, ink and marker presets, off for airbrush and erasers", () => {
+  it("is on for the pencil, inks, marker and round brush, off for airbrush and erasers", () => {
     const on = BRUSH_PRESETS.filter((p) => p.params.dynamics.velocity).map((p) => p.id);
-    expect(on).toEqual(["pencil", "ink", "marker"]);
+    expect(on).toEqual(["pencil", "ink", "marker", "brush-pen", "round-brush"]);
   });
 });
 
@@ -384,11 +384,28 @@ describe("shipped brush presets (M4 goldens)", () => {
       {
         "airbrush": "4c70cc6ba9e9a3d7",
         "blend": "62cec1c298e4d803",
+        "brush-pen": "6ef5fed95ff66635",
+        "calligraphy": "242a83e3e9d24880",
+        "charcoal": "3dc7e8096c8bbea6",
+        "colored-pencil": "236134d0c2aaf1cd",
+        "crayon": "227d8c113dafca08",
         "eraser": "091d66c41b100581",
+        "felt-tip": "7115efed5b1d5a87",
+        "fineliner": "d327f6a3c64f6a5e",
+        "flat-brush": "6dae22486c35d8bc",
+        "gouache": "a376154f71616eac",
+        "hard-airbrush": "1f31ad276830ae2e",
+        "highlighter": "7bb06590d6eee28a",
         "ink": "f87edab89050fc87",
         "marker": "fedcc5bb0b5496bb",
-        "pencil": "45baa85bc6a6c115",
+        "mechanical": "ed27a9138a000095",
+        "pencil": "ed0856f955a1116f",
+        "pencil-hard": "61788e1662c3957f",
+        "pencil-soft": "15d30db5a66a4287",
+        "round-brush": "f8986a48098fcdfa",
         "soft-eraser": "7fb5b3810fbb94c9",
+        "technical": "6ef38356a7392820",
+        "watercolor": "e473a670c96581d6",
       }
     `);
   });

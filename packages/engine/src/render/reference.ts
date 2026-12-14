@@ -1,4 +1,5 @@
 import type { BlendMode as DocBlendMode } from "../doc/types";
+import { grainDepth, grainFactor } from "../brush/grain";
 import { DAB_STRIDE, generateDabs } from "../brush/dabs";
 import type { DocMeta } from "../doc/types";
 import type { DecodedImage } from "../raster/png";
@@ -77,6 +78,7 @@ export function referenceStroke(
   const c2v = src.color2 ?? src.color;
   const c2 = [(c2v >> 16) & 255, (c2v >> 8) & 255, c2v & 255].map((v) => v / 255);
   const max = src.brush.accumulate === "max";
+  const grain = src.brush.grain && src.brush.grain.depth > 0 ? src.brush.grain : null;
   const d = dabs.data;
   for (let i = 0; i < dabs.n; i++) {
     const o = i * DAB_STRIDE;
@@ -106,6 +108,7 @@ export function referenceStroke(
         const ly = (-sin * dx + cos * dy) / round;
         let a = alpha * (1 - smoothstep(e0, r, Math.hypot(lx, ly)));
         if (a <= 0) continue; // the shader discards these fragments
+        if (grain) a *= grainFactor(px + 0.5, py + 0.5, grain.scale, grainDepth(grain.depth, r));
         if (rgba8) {
           const b = BAYER[(py & 3) * 4 + (px & 3)];
           a = Math.min(1, Math.max(0, a + (b / 16 - 0.46875) / 255));
