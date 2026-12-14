@@ -19,12 +19,13 @@ import {
   ROUND_SECONDS_MAX,
   ROUND_SECONDS_MIN,
   ROUND_SECONDS_STEPS,
-  ROUNDS_MAX,
+  RELAY_LAPS_MAX,
   formatTurn,
   type RoomMode,
 } from "@/lib/rooms/constants";
 import { cn } from "@/lib/utils";
 import { parseDuration } from "@/lib/rooms/duration";
+import { relayLaps, resolveRounds } from "@/lib/rooms/schedule";
 import { DRAW_MODES } from "@/lib/games/labels";
 import { WORD_CATEGORY_NAMES, WORD_CATEGORIES } from "@/lib/games/words";
 import {
@@ -136,7 +137,9 @@ export function WaitingRoom({
   const change = (patch: Draft) => setDraft((d) => ({ ...d, ...patch }));
   const pending = dirty || saving;
   const s = { ...room.settings, ...clean(draft) };
-  const rounds = s.rounds === 0 ? n : s.rounds;
+  // Relay: rounds are laps (every canvas goes round everyone once); turns = laps × people.
+  const laps = relayLaps(s.rounds);
+  const turns = resolveRounds(s.rounds, n);
 
   return (
     <main className="min-h-dvh bg-daylight px-3 py-4 sm:px-6 sm:py-6" data-testid="waiting-room">
@@ -422,16 +425,17 @@ export function WaitingRoom({
               <Setting
                 label="Rounds"
                 kind="count"
-                value={s.rounds}
-                min={0}
-                max={ROUNDS_MAX}
-                zeroLabel={`Everyone (${n})`}
+                value={laps}
+                min={1}
+                max={RELAY_LAPS_MAX}
                 editable={isHost}
                 onChange={(v) => change({ rounds: v })}
               />
-              <p className="text-[13px] text-dim sm:col-span-2">
-                {n} {n === 1 ? "canvas" : "canvases"} · about{" "}
-                {formatTurn(Math.round(rounds * s.roundSeconds))} in all. Each canvas stays with the
+              <p className="text-[13px] text-dim sm:col-span-2" data-testid="relay-plan">
+                In a round, you start on your own canvas, then it goes to{" "}
+                {n === 2 ? "your friend" : "each friend"} in turn: {turns}{" "}
+                {turns === 1 ? "turn" : "turns"}, about{" "}
+                {formatTurn(Math.round(turns * s.roundSeconds))} in all. Each canvas stays with the
                 person who started it.
               </p>
             </div>

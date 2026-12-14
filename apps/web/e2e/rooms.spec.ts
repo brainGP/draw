@@ -381,13 +381,16 @@ test("relay: canvases swap at the host's signal, then the gallery shows them all
     const code = await createRoom(ada.page, "relay");
     await joinWithCode(bo.page, code);
     await expect(ada.page.getByTestId("start-room")).toBeEnabled();
+    // One round (the default) is a full lap: your own canvas, then your friend's: 2 turns.
+    await expect(ada.page.getByRole("textbox", { name: "Rounds" })).toHaveValue("1");
+    await expect(ada.page.getByTestId("relay-plan")).toContainText("2 turns");
     await start(ada.page);
     for (const p of [ada, bo]) {
       await p.page.goto(`/room/${code}?e2e=1`);
       await ready(p.page);
       await expect(p.page.getByTestId("relay-clock")).toBeVisible();
-      // Just the countdown and the round: "4:59 · 1/2".
-      await expect(p.page.getByTestId("relay-clock")).toHaveText(/^\d+:\d\d\s?· 1\/2$/);
+      // Just the countdown and the turn: "4:59 · Turn 1/2".
+      await expect(p.page.getByTestId("relay-clock")).toHaveText(/^\d+:\d\d\s?· Turn 1\/2$/);
     }
     await expect(ada.page.getByTestId("workspace-title")).toContainText("· ada");
     await scribble(ada.page);
@@ -395,7 +398,7 @@ test("relay: canvases swap at the host's signal, then the gallery shows them all
 
     // The host moves everyone on: "Time's up", then each person is on the other's canvas.
     await ada.page.getByRole("button", { name: "Room controls" }).click();
-    await ada.page.getByRole("menuitem", { name: /Next round now/ }).click();
+    await ada.page.getByRole("menuitem", { name: /Next turn now/ }).click();
     const swap = bo.page.getByTestId("swap-overlay");
     await expect(swap).toBeVisible({ timeout: 10_000 });
     // The swap plays out: Bo's own canvas leaves, Ada's swings in.
@@ -419,7 +422,7 @@ test("relay: canvases swap at the host's signal, then the gallery shows them all
 
     // Last round: the host finishes it and both see the gallery.
     await ada.page.getByRole("button", { name: "Room controls" }).click();
-    await ada.page.getByRole("menuitem", { name: "Finish the last round" }).click();
+    await ada.page.getByRole("menuitem", { name: "Finish the last turn" }).click();
     for (const p of [ada, bo]) {
       await expect(p.page.getByTestId("room-gallery")).toBeVisible({ timeout: 15_000 });
       await expect(p.page.getByText("That's a wrap!")).toBeVisible();
@@ -445,9 +448,14 @@ test("relay: canvases swap at the host's signal, then the gallery shows them all
       .poll(async () => Buffer.compare(await slide.screenshot(), all) !== 0, { timeout: 5_000 })
       .toBe(true);
     await steps.getByRole("button", { name: /Bo added/i }).click();
+    // Play it back: the replay plays over the picture, every line as it was drawn, then the
+    // picture shows again.
     await steps.getByTestId("made-play").click();
     await expect(steps.getByTestId("made-play")).toHaveText("Stop");
-    await expect(steps.getByTestId("made-play")).toHaveText("Play it back", { timeout: 5_000 });
+    await expect(results.getByTestId("replay").getByTestId("timelapse-making")).toBeVisible();
+    await expect(results.getByTestId("replay-video")).toBeVisible({ timeout: 60_000 });
+    await expect(steps.getByTestId("made-play")).toHaveText("Play it back", { timeout: 30_000 });
+    await expect(results.getByTestId("replay")).toHaveCount(0);
     await results.getByRole("button", { name: "Next canvas" }).click();
     await expect(results.getByTestId("results-page")).toHaveText("2 / 2");
     await expect(results).toContainText("bo's canvas");
@@ -470,7 +478,7 @@ test("relay: canvases swap at the host's signal, then the gallery shows them all
       await results.screenshot({ path: `${process.env.SHOTS}/timelapse-carousel.png` });
     await results.getByTestId("timelapse-open").click();
     const lapse = ada.page.getByTestId("timelapse");
-    await expect(lapse.getByTestId("timelapse-making")).toBeVisible();
+    // Made once on this page (by Play it back): it's there at once.
     const video = lapse.getByTestId("timelapse-video");
     await expect(video).toBeVisible({ timeout: 60_000 });
     // Full HD in the canvas's shape (a square canvas makes a square video).
@@ -479,14 +487,22 @@ test("relay: canvases swap at the host's signal, then the gallery shows them all
     const facts = await videoFacts(ada.page);
     expect(facts.width).toBe(Number(w));
     expect(facts.height).toBe(Number(h));
-    // Its length follows how long they drew: a few seconds here, so close to the shortest
-    // video (6 s of drawing, half a second of blank paper, 2.5 s on the finished picture).
-    expect(facts.duration).toBeGreaterThan(8.9);
-    expect(facts.duration).toBeLessThan(10);
-    // Blank paper first; Ada's stroke and then Bo's appear; the end holds the whole drawing.
-    expect(facts.ink[0]).toBeLessThan(50);
-    expect(facts.ink[1]).toBeGreaterThan(500);
-    expect(facts.ink[2]).toBeGreaterThan(facts.ink[1] + 500);
+    // Its length follows how long they drew, never slower than it was drawn: two quick
+    // strokes here, so the shortest video (2 s of drawing, half a second of blank paper,
+    // 2.5 s on the finished picture), not stretched out with empty pauses.
+    expect(facts.duration).toBeGreaterThan(4.9);
+    expect(facts.duration).toBeLessThan(7);
+    // Blank paper first, then the lines grow along their paths as they were drawn (many small
+    // steps, never whole strokes popping in), and the end holds the whole drawing.
+    const ink = facts.ink;
+    const full = ink[ink.length - 1];
+    expect(ink[0]).toBeLessThan(50);
+    expect(full).toBeGreaterThan(1000);
+    for (let i = 1; i < ink.length; i++) expect(ink[i]).toBeGreaterThanOrEqual(ink[i - 1] - 40);
+    const steps2 = ink.filter((v, i) => i > 0 && v > ink[i - 1] + 20).length;
+    expect(steps2).toBeGreaterThanOrEqual(6);
+    // A frame with a stroke half drawn.
+    expect(ink.some((v) => v > full * 0.1 && v < full * 0.4)).toBe(true);
     if (process.env.SHOTS)
       await ada.page.screenshot({ path: `${process.env.SHOTS}/timelapse-dialog.png` });
     const [download] = await Promise.all([
@@ -518,7 +534,7 @@ test("relay: canvases swap at the host's signal, then the gallery shows them all
 
 /**
  * The timelapse video in the dialog: its size and length, and how much ink is in the
- * picture area at the start, just after Ada's turn and at the end.
+ * picture area on every frame.
  */
 async function videoFacts(page: Page) {
   return page.getByTestId("timelapse-video").evaluate(async (el) => {
@@ -547,7 +563,8 @@ async function videoFacts(page: Page) {
       for (let i = 0; i < d.length; i += 4) if (d[i] + d[i + 1] + d[i + 2] < 300) n++;
       return n;
     };
-    const ink = [await inkAt(0.2), await inkAt(3.2), await inkAt(v.duration - 0.2)];
+    const ink: number[] = [];
+    for (let t = 0.05; t < v.duration; t += 1 / 30) ink.push(await inkAt(t));
     return { width: v.videoWidth, height: v.videoHeight, duration: v.duration, ink };
   });
 }

@@ -9,7 +9,7 @@
  * MediaRecorder instead (in real time, so it takes as long as the video).
  *
  * Each frame: the canvas on the light results backdrop, who's drawing (their colour and
- * name; "Round 2 of 3" in a relay), a progress line, and at the end everyone who drew it.
+ * name; "Turn 2 of 3" in a relay), a progress line, and at the end everyone who drew it.
  */
 import type * as Engine from "@drawtogether/engine";
 import { CanvasSync } from "./canvas-sync";
@@ -109,12 +109,12 @@ async function pickEncoder(width: number, height: number): Promise<VideoEncoderC
 
 /**
  * Makes the timelapse of a canvas. `artists` names the people (others show as "Someone");
- * `rounds` turns the caption into "Round k of n" (a relay).
+ * `turns` turns the caption into "Turn k of n" (a relay: one turn per artist in a row).
  */
 export async function makeTimelapse(opts: {
   canvasId: string;
   artists: TimelapseArtist[];
-  rounds?: number;
+  turns?: number;
   onProgress?: (p: number) => void;
   signal?: AbortSignal;
 }): Promise<TimelapseResult> {
@@ -235,8 +235,8 @@ export async function makeTimelapse(opts: {
         c.fillText(a.name, x, line, L.art.w * 0.55);
         x += Math.min(c.measureText(a.name).width, L.art.w * 0.55) + 18 * u;
         const round =
-          opts.rounds && opts.rounds > 1
-            ? `Round ${Math.min(opts.rounds, cap.index + 1)} of ${opts.rounds}`
+          opts.turns && opts.turns > 1
+            ? `Turn ${Math.min(opts.turns, cap.index + 1)} of ${opts.turns}`
             : "drawing";
         c.fillStyle = DIM;
         c.font = `500 ${28 * u}px ${fonts.sans}`;
@@ -265,7 +265,8 @@ export async function makeTimelapse(opts: {
       signal,
       onProgress: opts.onProgress,
       async draw(f) {
-        if (replay.advanceTo(f) > 0 || f === 0) await renderArt();
+        // A stroke in progress is drawn live along its path (the renderer is the "live").
+        if (replay.advanceTo(f, renderer) || f === 0) await renderArt();
         compose(f);
       },
     });

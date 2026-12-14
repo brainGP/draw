@@ -401,3 +401,4 @@ interface DocStore {
 **Timelapse (2026-12-14):** `replay/timelapse.ts`.
 - `planTimelapse(store)` orders the ops by time (each layer keeps its own order), caps pauses and maps each op to a video frame. It is pure and unit-tested.
 - `TimelapseDoc` is a copy of the canvas with empty layers that gets the ops back frame by frame. A renderer on it draws each frame through the ordinary append path, and `exportTiles` reads the frame out.
+- A stroke in progress is drawn through the live-stroke API: `beginLiveStroke`, then `DabGenerator.advance` over the sample prefix whose recorded times have been reached, then `commitLiveStroke` and the real ops. So live ≡ replay holds, and the final frame matches the canvas.

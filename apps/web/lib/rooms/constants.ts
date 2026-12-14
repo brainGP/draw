@@ -59,8 +59,13 @@ export function roundSecondsOf(
 export const ROUND_MINUTES_MIN = 1;
 export const ROUND_MINUTES_MAX = 15;
 export const ROUND_MINUTES_DEFAULT = 5;
-/** Relay rounds; 0 means "one per player" (everyone draws on every canvas once). */
+/** Rounds setting, all games (relay reads it as laps, below; the others as counts). */
 export const ROUNDS_MAX = 24;
+/**
+ * Relay: a round is one lap, every canvas passing through everyone's hands once (own canvas
+ * first, then each friend's turn). The setting counts laps; 0 (older rooms) means 1.
+ */
+export const RELAY_LAPS_MAX = 5;
 /** A room's code stops working this long after it was created. */
 export const ROOM_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 /** Rooms one person can host at once (waiting, live or paused). */

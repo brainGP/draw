@@ -56,8 +56,13 @@ describe("relay schedule", () => {
       }
       expect(canvases.size).toBe(n);
     }
-    expect(resolveRounds(0, 5)).toBe(5);
-    expect(resolveRounds(3, 5)).toBe(3);
+    // A round is a lap: own canvas, then every friend's (1 round with 2 players = 2 turns).
+    expect(resolveRounds(1, 2)).toBe(2);
+    expect(resolveRounds(1, 5)).toBe(5);
+    expect(resolveRounds(3, 5)).toBe(15);
+    expect(resolveRounds(0, 5)).toBe(5); // older rooms: 0 meant "once round everyone"
+    expect(resolveRounds(99, 2)).toBe(10); // at most 5 laps
+    expect(resolveRounds(1, 0)).toBe(1);
   });
 
   it("advances past rounds that ran out and ends after the last", () => {

@@ -621,8 +621,23 @@ When a room or game ends, each finished drawing gets a **Timelapse** button:
 The button opens a dialog. It makes the video (with a progress bar), plays it on a loop, and offers **Save video** (and **Share** where the device can share files).
 
 **How it's made:**
-- The canvas is drawn again in this browser from its own ops, in the order they were made (engine `planTimelapse` / `TimelapseDoc`). Every frame is the real renderer's output at video size: full HD in the canvas's shape (1920×1080, 1080×1080 or 1080×1920), 30 fps. It's never a screen recording.
-- **Length:** not real time. Pauses longer than 6 s count as 6 s. The drawing part lasts `4 + 8·√minutes` seconds, kept between 6 and 30 s: a 1-minute sketch gets about 12 s, a 3-minute relay about 18 s, and 10 minutes or more gets 30 s. Half a second of blank paper comes first, then 2.5 s on the finished picture.
-- **Caption:** who is drawing, with their colour; a relay adds "Round 2 of 3". A progress line sits under the canvas, and the end card says "Drawn by ada and bo".
+- The canvas is drawn again in this browser from its own ops, in the order they were made (engine `planTimelapse` / `TimelapseDoc`). **Every stroke grows along its path at the pace it was drawn.** Strokes keep the time between their samples, so the replay feeds them through the renderer's live-stroke path, the same one used while drawing. When a stroke ends, its real ops are committed, so the last frame is the canvas exactly.
+- Fills, pictures and shapes appear at the moment they were made. An eraser set to "All layers" is drawn once and lands on every layer.
+- Every frame is the real renderer's output at video size: full HD in the canvas's shape (1920×1080, 1080×1080 or 1080×1920), 30 fps. It's never a screen recording.
+- **Length:**
+  - Pen-down time is kept. Pauses between strokes count at most 1.5 s, and that includes a relay's swap.
+  - The drawing part lasts `4 + 8·√minutes` seconds, kept between 2 and 30 s, and is never slower than real time. So a few seconds of scribbles play at their own speed, a 1-minute sketch takes about 12 s, a 3-minute relay about 18 s, and 10 minutes or more takes 30 s.
+  - Half a second of blank paper comes first, then 2.5 s on the finished picture.
+- **Caption:** who is drawing, with their colour; a relay adds "Turn 2 of 3". A progress line sits under the canvas, and the end card says "Drawn by ada and bo".
+- **Play it back:** in a relay's results, this plays the same video over the picture. A video is made once per page and shared with the Timelapse dialog.
 - **Encoding:** H.264 via WebCodecs, packed by our own MP4 writer (`lib/video/mp4.ts`, index first so phones and galleries open it at once). Making a video takes seconds. Browsers without a usable H.264 encoder record the same frames with MediaRecorder instead: WebM or MP4, made in real time.
 - What's on the canvas at the end is what's replayed: strokes that were undone or deleted aren't in the video.
+
+## Relay rounds are laps (2026-12-14)
+
+In a relay, **one round is a full lap**: you start on your own canvas, then it passes to each friend in turn, so every canvas goes round everyone once.
+- With 2 players and 1 round, that's 2 turns: your own canvas, then your friend's.
+- The setting goes from 1 to 5 rounds (default 1); turns = rounds × players.
+- In the room, the clock says "Turn 1/2", or "Round 1/2 · Turn 2/3" when there's more than one round. The host's menu says "Next turn now" and "Finish the last turn".
+- Internally the room's `round`/`totalRounds` still count turns, so the schedule (`canvasIndexFor`) is unchanged.
+- Rooms already started keep the turns they started with. A waiting room's older setting is read as rounds: 0 means 1, and anything above 5 becomes 5.

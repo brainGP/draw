@@ -48,7 +48,7 @@ import { Spinner } from "@/components/ui/spinner";
 import { headingClasses } from "@/components/ui/typography";
 import { cardClasses } from "@/components/ui/card";
 import { RoomLockButton } from "./passcode";
-import { TimelapseButton, timelapseArtists } from "./timelapse";
+import { TimelapseButton, TimelapsePlayer, timelapseArtists } from "./timelapse";
 
 export type Me = { id: string; name: string; image: string | null };
 
@@ -630,7 +630,7 @@ function SwapOverlay({
     p?.userId === me.id ? "your own canvas" : `${p?.name ?? "the next"}'s canvas`;
   const ratio = `${room.settings.canvasWidth} / ${room.settings.canvasHeight}`;
   const caption = [
-    { title: "Time's up! Pens down.", sub: `Round ${round} of ${room.totalRounds} is done` },
+    { title: "Time's up! Pens down.", sub: `Turn ${round} of ${room.totalRounds} is done` },
     { title: "Swapping canvases…", sub: `Passing ${whose(from)} on` },
     { title: "Your turn!", sub: `Now you're adding to ${whose(next)}` },
   ][phase];
@@ -839,9 +839,7 @@ export function RoomBar({ conn, snap, me }: { conn: RoomConnection; snap: RoomSn
                 {room.mode === "relay" && (
                   <DropdownMenu.Item className={menuClasses.item} onSelect={() => void act("next")}>
                     <SkipForward size={16} aria-hidden />
-                    {room.round + 1 >= room.totalRounds
-                      ? "Finish the last round"
-                      : "Next round now"}
+                    {room.round + 1 >= room.totalRounds ? "Finish the last turn" : "Next turn now"}
                   </DropdownMenu.Item>
                 )}
                 <DropdownMenu.Item
@@ -931,7 +929,24 @@ function JoinRequests({ conn, room }: { conn: RoomConnection; room: RoomDTO }) {
   );
 }
 
-/** Just the countdown and the round ("2:41 · 1/2"); whose canvas it is shows in the title. */
+/**
+ * Where a relay is: turns count every swap; a round is one lap of turns (every canvas
+ * round everyone once). "Turn 1/2", or "Round 1/2 · Turn 2/3" when there are several laps.
+ */
+export function relayPosition(room: Pick<RoomDTO, "round" | "totalRounds" | "participants">) {
+  const n = Math.max(1, room.participants.length);
+  const laps = Math.max(1, Math.round(room.totalRounds / n));
+  const perLap = laps > 1 ? n : room.totalRounds;
+  const lap = Math.floor(room.round / perLap) + 1;
+  const turn = (room.round % perLap) + 1;
+  const short =
+    laps > 1 ? `Round ${lap}/${laps} · Turn ${turn}/${perLap}` : `Turn ${turn}/${perLap}`;
+  const label =
+    laps > 1 ? `Round ${lap} of ${laps}, turn ${turn} of ${perLap}` : `Turn ${turn} of ${perLap}`;
+  return { short, label };
+}
+
+/** Just the countdown and the turn ("2:41 · Turn 1/2"); whose canvas it is shows in the title. */
 function RelayClock({ conn, room }: { conn: RoomConnection; room: RoomDTO }) {
   const now = useNow(conn);
   const paused = room.status === "paused";
@@ -956,6 +971,7 @@ function RelayClock({ conn, room }: { conn: RoomConnection; room: RoomDTO }) {
   }, [due, room.round, conn]);
   // Hurry up near the end: the last 30 s, or the last quarter of a short turn.
   const warn = !paused && left <= Math.min(30_000, room.settings.roundSeconds * 250);
+  const pos = relayPosition(room);
   return (
     <span
       className={cn(
@@ -964,13 +980,11 @@ function RelayClock({ conn, room }: { conn: RoomConnection; room: RoomDTO }) {
       )}
       data-testid="relay-clock"
       role="timer"
-      aria-label={`Round ${room.round + 1} of ${room.totalRounds}, ${fmtClock(left)} left`}
+      aria-label={`${pos.label}, ${fmtClock(left)} left`}
     >
       {paused ? <Pause size={13} aria-hidden /> : <Timer size={13} aria-hidden />}
       <span>{fmtClock(left)}</span>
-      <span className="font-semibold opacity-75">
-        · {room.round + 1}/{room.totalRounds}
-      </span>
+      <span className="font-semibold whitespace-nowrap opacity-75">· {pos.short}</span>
     </span>
   );
 }
@@ -1473,6 +1487,7 @@ function ResultsCarousel({
   // "How it was made" (relay): step k shows the strokes of the first k+1 artists; null = all.
   const artists = current && room.mode === "relay" ? artistsOf(room, current) : [];
   const [step, setStep] = useState<number | null>(null);
+  // "Play it back": the timelapse plays over the picture, every line as it was drawn.
   const [playing, setPlaying] = useState(false);
   const [stepsFor, setStepsFor] = useState(index);
   if (stepsFor !== index) {
@@ -1480,17 +1495,6 @@ function ResultsCarousel({
     setStep(null);
     setPlaying(false);
   }
-  useEffect(() => {
-    if (!playing) return;
-    const t = setTimeout(() => {
-      const nextStep = (step ?? -1) + 1;
-      if (nextStep >= artists.length - 1) {
-        setStep(null);
-        setPlaying(false);
-      } else setStep(nextStep);
-    }, 1400);
-    return () => clearTimeout(t);
-  }, [playing, step, artists.length]);
   const shownAuthors = step === null ? null : artists.slice(0, step + 1).map((a) => a.userId);
   return (
     <section
@@ -1559,6 +1563,14 @@ function ResultsCarousel({
             </li>
           ))}
         </ul>
+        {playing && current?.canvasId && (
+          <TimelapsePlayer
+            canvasId={current.canvasId}
+            artists={timelapseArtists(room)}
+            turns={room.mode === "relay" ? room.totalRounds : undefined}
+            onEnd={() => setPlaying(false)}
+          />
+        )}
         {n > 1 && (
           <>
             <button
@@ -1611,7 +1623,7 @@ function ResultsCarousel({
             canvasId={current.canvasId}
             title={current.userId === me.id ? "Your canvas" : `${current.name}'s canvas`}
             artists={timelapseArtists(room)}
-            rounds={room.mode === "relay" ? room.totalRounds : undefined}
+            turns={room.mode === "relay" ? room.totalRounds : undefined}
           />
         )}
         {n > 1 && (
@@ -1684,13 +1696,8 @@ function ResultsCarousel({
           <button
             type="button"
             onClick={() => {
-              if (playing) {
-                setPlaying(false);
-                setStep(null);
-              } else {
-                setStep(0);
-                setPlaying(true);
-              }
+              setStep(null);
+              setPlaying(!playing);
             }}
             data-testid="made-play"
             className="ml-auto flex h-11 items-center gap-1.5 rounded-full bg-sunshine px-4 text-[13px] font-bold active:scale-95"

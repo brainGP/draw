@@ -2,10 +2,11 @@
  * Relay game schedule (pure; shared by the server's write checks and the client's timer).
  *
  * Participants are in join order 0…N-1 and canvas j belongs to participant j. In round r
- * (0-based) participant i draws on canvas (i + r) mod N, so with N rounds everyone draws on
- * every canvas exactly once, starting with their own.
+ * (0-based) participant i draws on canvas (i + r) mod N, so with N turns everyone draws on
+ * every canvas exactly once, starting with their own. The room's `round` counts turns; the
+ * host's "Rounds" setting counts laps of N turns (see resolveRounds).
  */
-import { ROUND_GRACE_MS } from "./constants";
+import { RELAY_LAPS_MAX, ROUND_GRACE_MS } from "./constants";
 
 export type ScheduleRoom = {
   mode: string;
@@ -27,9 +28,17 @@ export function artistIndexFor(j: number, r: number, n: number): number {
   return (((j - r) % n) + n) % n;
 }
 
-/** Total rounds for a setting (0 = one per player) and player count. */
+/** Relay laps for a rounds setting: 1 to RELAY_LAPS_MAX (0, from older rooms, is 1). */
+export function relayLaps(setting: number): number {
+  return Math.min(RELAY_LAPS_MAX, Math.max(1, Math.floor(setting) || 1));
+}
+
+/**
+ * Turns in a relay: each round (lap) is one turn per player, so every canvas goes round
+ * everyone. `round`/`totalRounds` on the room count these turns.
+ */
 export function resolveRounds(setting: number, players: number): number {
-  return setting > 0 ? setting : Math.max(1, players);
+  return relayLaps(setting) * Math.max(1, players);
 }
 
 /**

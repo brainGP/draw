@@ -32,8 +32,8 @@ type Props = {
   /** "Ada's canvas": the dialog's subject and the file name. */
   title: string;
   artists: TimelapseArtist[];
-  /** A relay's rounds: the video says "Round 2 of 3". */
-  rounds?: number;
+  /** A relay's turns: the video says "Turn 2 of 3". */
+  turns?: number;
   /** "pill": a button in a row; "overlay": a small button on a picture's corner. */
   look?: "pill" | "overlay";
   className?: string;
@@ -72,9 +72,12 @@ export function TimelapseButton({ look = "pill", className, ...props }: Props) {
   );
 }
 
-function TimelapseBody({ canvasId, title, artists, rounds }: Props) {
-  const ready = made.get(canvasId) ?? null;
-  const [video, setVideo] = useState(ready);
+/**
+ * Makes (or finds, if this page made it already) the timelapse of a canvas: the video once
+ * it's ready, how far along it is, and what went wrong.
+ */
+function useTimelapse({ canvasId, artists, turns }: Pick<Props, "canvasId" | "artists" | "turns">) {
+  const [video, setVideo] = useState(() => made.get(canvasId) ?? null);
   const [progress, setProgress] = useState(0);
   const [error, setError] = useState<string | null>(null);
   const [attempt, setAttempt] = useState(0);
@@ -90,7 +93,7 @@ function TimelapseBody({ canvasId, title, artists, rounds }: Props) {
         const result = await makeTimelapse({
           canvasId,
           artists: JSON.parse(artistsKey) as TimelapseArtist[],
-          rounds,
+          turns,
           signal: ac.signal,
           onProgress: (p) => {
             // Re-render at most every whole percent.
@@ -107,7 +110,89 @@ function TimelapseBody({ canvasId, title, artists, rounds }: Props) {
       }
     })();
     return () => ac.abort();
-  }, [canvasId, artistsKey, rounds, attempt]);
+  }, [canvasId, artistsKey, turns, attempt]);
+
+  const retry = () => {
+    setError(null);
+    setProgress(0);
+    setAttempt((a) => a + 1);
+  };
+  return { video, progress, error, retry };
+}
+
+/**
+ * The results carousel's "Play it back": the timelapse playing over the picture, once from
+ * the first line to the last; `onEnd` when it's over (the picture shows again).
+ */
+export function TimelapsePlayer({
+  onEnd,
+  ...props
+}: Pick<Props, "canvasId" | "artists" | "turns"> & { onEnd: () => void }) {
+  const { video, progress, error, retry } = useTimelapse(props);
+  return (
+    <div
+      className="absolute inset-0 z-10 flex items-center justify-center bg-[#e9e9f1]"
+      data-testid="replay"
+    >
+      {video ? (
+        <video
+          key={video.url}
+          src={video.url}
+          autoPlay
+          muted
+          playsInline
+          onEnded={onEnd}
+          data-testid="replay-video"
+          className="pop-in size-full object-contain"
+        />
+      ) : error ? (
+        <div role="alert" className="flex flex-col items-center gap-3 p-6 text-center">
+          <p className="max-w-sm text-[14px] font-semibold">{error}</p>
+          <button
+            type="button"
+            onClick={retry}
+            className={buttonClasses({ variant: "paper", size: "sm" })}
+          >
+            <RotateCcw size={14} aria-hidden /> Try again
+          </button>
+        </div>
+      ) : (
+        <Making progress={progress} label="Getting the replay ready" />
+      )}
+    </div>
+  );
+}
+
+/** The reel turning, a percentage and a bar, while a video is made. */
+function Making({ progress, label }: { progress: number; label: string }) {
+  return (
+    <div
+      className="flex flex-col items-center justify-center gap-4 p-6"
+      data-testid="timelapse-making"
+    >
+      <ReelMark progress={progress} />
+      <p className="text-[14px] font-bold tabular-nums" aria-live="polite">
+        {label}… {Math.round(progress * 100)}%
+      </p>
+      <div
+        className="h-1.5 w-48 overflow-hidden rounded-full bg-midnight/10"
+        role="progressbar"
+        aria-label={label}
+        aria-valuenow={Math.round(progress * 100)}
+        aria-valuemin={0}
+        aria-valuemax={100}
+      >
+        <div
+          className="h-full rounded-full bg-midnight transition-[width] duration-200"
+          style={{ width: `${progress * 100}%` }}
+        />
+      </div>
+    </div>
+  );
+}
+
+function TimelapseBody({ canvasId, title, artists, turns }: Props) {
+  const { video, progress, error, retry } = useTimelapse({ canvasId, artists, turns });
 
   const ratio = `${video?.result.width ?? 16} / ${video?.result.height ?? 9}`;
   const share = async () => {
@@ -155,38 +240,15 @@ function TimelapseBody({ canvasId, title, artists, rounds }: Props) {
             <p className="max-w-sm text-[14px] font-semibold">{error}</p>
             <button
               type="button"
-              onClick={() => {
-                setError(null);
-                setProgress(0);
-                setAttempt((a) => a + 1);
-              }}
+              onClick={retry}
               className={buttonClasses({ variant: "paper", size: "sm" })}
             >
               <RotateCcw size={14} aria-hidden /> Try again
             </button>
           </div>
         ) : (
-          <div
-            className="absolute inset-0 flex flex-col items-center justify-center gap-4 p-6"
-            data-testid="timelapse-making"
-          >
-            <ReelMark progress={progress} />
-            <p className="text-[14px] font-bold tabular-nums" aria-live="polite">
-              Making the video… {Math.round(progress * 100)}%
-            </p>
-            <div
-              className="h-1.5 w-48 overflow-hidden rounded-full bg-midnight/10"
-              role="progressbar"
-              aria-label="Making the video"
-              aria-valuenow={Math.round(progress * 100)}
-              aria-valuemin={0}
-              aria-valuemax={100}
-            >
-              <div
-                className="h-full rounded-full bg-midnight transition-[width] duration-200"
-                style={{ width: `${progress * 100}%` }}
-              />
-            </div>
+          <div className="absolute inset-0 flex items-center justify-center">
+            <Making progress={progress} label="Making the video" />
           </div>
         )}
       </div>
