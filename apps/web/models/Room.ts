@@ -88,6 +88,10 @@ const GameSchema = new Schema(
     /** Telephone reveal: how far the host has shown (book, then step within it). */
     revealBook: { type: Number, default: 0 },
     revealStep: { type: Number, default: 0 },
+    /** Impostor: the people tied for most votes, while the vote is taken again. */
+    runoff: { type: [String], default: [] },
+    /** Impostor: how a tie was settled ("vote" again or "draw" one more round), or null. */
+    tieBreak: { type: String, default: null },
   },
   { _id: false },
 );

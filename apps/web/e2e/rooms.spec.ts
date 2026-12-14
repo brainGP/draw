@@ -770,7 +770,8 @@ test("passcode: the host turns it on; the right digits let you in, otherwise you
     await expect(digits).toHaveValue(/^\d{4}$/);
     await digits.fill("4821");
     await expect(control).toContainText("Friends enter these 4 digits");
-    // Saved: still there after a reload.
+    // Saved (nothing left on its way): still there after a reload.
+    await expect(control).toHaveAttribute("data-saving", "false");
     await expect(async () => {
       await ada.page.reload();
       await expect(ada.page.getByTestId("passcode-digits")).toHaveValue("4821", { timeout: 2000 });

@@ -32,6 +32,14 @@ export function gameView(state: GameState, ctx: GameCtx, viewer: string): GameDT
     turnUserId: null,
     order: [],
     strokesPerTurn: ctx.mode === "impostor" ? impostorStrokes(ctx) : 1,
+    runoff: ctx.mode === "impostor" ? [...state.runoff] : [],
+    tieBreak: ctx.mode === "impostor" ? state.tieBreak : null,
+    tieVotes:
+      ctx.mode === "impostor" && state.phase === "tie"
+        ? state.votes.flatMap((v) =>
+            v.target === "vote" || v.target === "draw" ? [{ by: v.by, choice: v.target }] : [],
+          )
+        : [],
     myVotes: state.votes
       .filter((v) => v.by === viewer)
       .map((v) => ({ target: v.target, stars: v.stars })),
@@ -77,6 +85,9 @@ export function gameView(state: GameState, ctx: GameCtx, viewer: string): GameDT
     view.word = isImpostor && !over ? null : state.word;
     view.turnUserId = turnUser(state);
     view.order = [...state.order];
+    // While voting: who has voted (never for whom, until the results).
+    if (state.phase === "vote" || state.phase === "tie")
+      view.done = [...new Set(state.votes.map((v) => v.by))];
     if (state.phase === "guess" || over) {
       // Who was accused is public once the vote is in (the guess phase is the reveal).
       const o = impostorOutcome(state, ctx);

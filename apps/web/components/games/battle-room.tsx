@@ -9,7 +9,6 @@ import {
   DrawingCard,
   GameBanner,
   GameScreen,
-  GameTag,
   HomeLink,
   PlayAgain,
   OutcomeBanner,
@@ -43,8 +42,7 @@ export function BattleRoom(props: GameProps) {
           className="rounded-slab bg-paper p-6 text-center sm:p-10"
           data-testid="battle-theme"
         >
-          <GameTag room={room} />
-          <p className="mt-6 text-[15px] font-semibold text-dim">Everyone draws the same theme</p>
+          <p className="text-[15px] font-semibold text-dim">Everyone draws the same theme</p>
           <h1 className={headingClasses("display", "game-zoom mt-2 text-balance")}>{g.word}</h1>
           <p className="mt-6 flex items-center justify-center gap-3 text-[14px] font-semibold">
             Pencils ready… <PhaseClock conn={conn} room={room} />
@@ -113,8 +111,7 @@ function BattleVote({ conn, snap, me, person }: GameProps) {
       <section className="rounded-slab bg-paper p-4 sm:p-6" data-testid="battle-vote">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
-            <GameTag room={room} />
-            <h1 className={headingClasses("title", "mt-3")}>Rate the drawings</h1>
+            <h1 className={headingClasses("title")}>Rate the drawings</h1>
             <p className="text-[14px] text-dim">
               Theme: <span className="font-bold text-fg">{g.word}</span>
             </p>
@@ -250,8 +247,7 @@ function BattleResults({ conn, snap, me, person }: GameProps) {
         data-testid="battle-results"
       >
         {ranking.length > 0 && <Fireworks delay={3100} />}
-        <GameTag room={room} />
-        <h1 className={headingClasses("title", "mt-3")}>
+        <h1 className={headingClasses("title")}>
           {ranking.length
             ? winners.length > 1
               ? "It's a tie at the top!"

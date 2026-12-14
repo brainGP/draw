@@ -116,6 +116,8 @@ export const RoomActionInput = z.discriminatedUnion("action", [
   z.object({ action: z.literal("submit"), text: z.string().max(140) }).strict(),
   z.object({ action: z.literal("done") }).strict(),
   z.object({ action: z.literal("reveal-next") }).strict(),
+  /** Impostor, on a tie, each player: vote again between the tied people, or draw one more round. */
+  z.object({ action: z.literal("tie-break"), choice: z.enum(["vote", "draw"]) }).strict(),
   /** Nothing changes; the round clock is brought up to date (clients call it at 0:00). */
   z.object({ action: z.literal("tick") }).strict(),
 ]);
@@ -146,6 +148,12 @@ export const GameDTO = z.object({
   order: z.array(z.string()),
   /** Impostor: strokes each person draws in their turn. */
   strokesPerTurn: z.number().default(1),
+  /** Impostor: the people tied, while the tie is settled or voted on again (else empty). */
+  runoff: z.array(z.string()).default([]),
+  /** Impostor: how a tie was settled ("vote" again, "draw" one more round), or null. */
+  tieBreak: z.enum(["vote", "draw"]).nullable().default(null),
+  /** Impostor, while a tie is settled: who picked what (open to everyone). */
+  tieVotes: z.array(z.object({ by: z.string(), choice: z.enum(["vote", "draw"]) })).default([]),
   /** Your own votes (battle: target canvas + stars; impostor: target user). */
   myVotes: z.array(z.object({ target: z.string(), stars: z.number() })),
   /** Telephone: what you do this step. */

@@ -28,6 +28,8 @@ export type StoredGame = {
   guess: string | null;
   revealBook: number;
   revealStep: number;
+  runoff: string[];
+  tieBreak: string | null;
 };
 
 type RoomLike = {
@@ -81,6 +83,8 @@ export function gameStateOf(room: RoomLike): GameState | null {
     guess: g.guess ?? null,
     revealBook: g.revealBook ?? 0,
     revealStep: g.revealStep ?? 0,
+    runoff: [...(g.runoff ?? [])],
+    tieBreak: g.tieBreak === "vote" || g.tieBreak === "draw" ? g.tieBreak : null,
   };
 }
 

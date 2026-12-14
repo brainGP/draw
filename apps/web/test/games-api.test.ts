@@ -363,6 +363,74 @@ describe("Impostor", () => {
   });
 });
 
+type TieGame = Game & { runoff: string[]; tieBreak: string | null };
+
+/** A 4-person impostor game, through the turns, to a 2–2 vote (Ada and Bo tied). */
+async function tiedGame() {
+  const { people, host, room } = await gameWith("impostor", ["Ada", "Bo", "Cy", "Di"]);
+  later(8_000);
+  let r = await view(host, room.id);
+  while (r.game!.phase === "turns") r = (await move(host, room.id, { action: "next" }))!;
+  expect(r.game!.phase).toBe("vote");
+  const [a, b, c, d] = people;
+  // Ada and Bo point at each other; Cy at Ada, Di at Bo: 2–2.
+  await move(a, room.id, { action: "vote", target: b.id });
+  const seen = await view(c, room.id);
+  expect(seen.game!.done).toEqual([a.id]); // who has voted, not for whom
+  await move(b, room.id, { action: "vote", target: a.id });
+  await move(c, room.id, { action: "vote", target: a.id });
+  r = (await move(d, room.id, { action: "vote", target: b.id }))!;
+  const g = r.game as TieGame;
+  expect(g.phase).toBe("tie");
+  expect(g.runoff.sort()).toEqual([a.id, b.id].sort());
+  expect(g.results).toBeNull();
+  return { people, host, room };
+}
+
+describe("Impostor: a tied vote", () => {
+  it("everyone chooses; most want a vote again, between the tied players only", async () => {
+    const { people, room } = await tiedGame();
+    const [a, b, c, d] = people;
+    await move(c, room.id, { action: "vote", target: a.id }, 409); // not voting now
+    await move(c, room.id, { action: "tie-break", choice: "draw" });
+    await move(c, room.id, { action: "tie-break", choice: "vote" }); // changed their mind
+    await move(a, room.id, { action: "tie-break", choice: "vote" });
+    const mid = (await move(b, room.id, { action: "tie-break", choice: "draw" }))!;
+    const seen = mid.game as TieGame & { tieVotes: { by: string; choice: string }[] };
+    expect(seen.phase).toBe("tie");
+    expect(seen.tieVotes).toHaveLength(3);
+    const r = (await move(d, room.id, { action: "tie-break", choice: "vote" }))!;
+    const g = r.game as TieGame;
+    expect(g.phase).toBe("vote");
+    expect(g.tieBreak).toBe("vote");
+    expect(g.runoff.sort()).toEqual([a.id, b.id].sort());
+    expect(g.done).toEqual([]);
+    await move(c, room.id, { action: "vote", target: d.id }, 400);
+    await move(c, room.id, { action: "vote", target: b.id });
+  });
+
+  it("or, if most want it, one more round of drawing, then a vote between everyone", async () => {
+    const { people, host, room } = await tiedGame();
+    const [a, b, c, d] = people;
+    await move(a, room.id, { action: "tie-break", choice: "draw" });
+    await move(b, room.id, { action: "tie-break", choice: "draw" });
+    await move(c, room.id, { action: "tie-break", choice: "vote" });
+    let r = (await move(d, room.id, { action: "tie-break", choice: "draw" }))!;
+    let g = r.game as TieGame;
+    expect(g.phase).toBe("turns");
+    expect(g.tieBreak).toBe("draw");
+    expect(g.totalSteps).toBe(8);
+    const first = people.find((u) => u.id === g.turnUserId)!;
+    const shared = r.participants[0].canvasId!;
+    expect(await draws(first, shared)).toBe(201);
+    while (r.game!.phase === "turns") r = (await move(host, room.id, { action: "next" }))!;
+    g = r.game as TieGame;
+    expect(g.phase).toBe("vote");
+    expect(g.runoff).toEqual([]);
+    await move(c, room.id, { action: "vote", target: d.id }); // anyone can be voted for
+  });
+});
+
 describe("Telephone", () => {
   it("passes sentences and drawings along, each seeing only the step before", async () => {
     const { people, host, room } = await gameWith("telephone", ["Ada", "Bo", "Cy"]);

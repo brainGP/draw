@@ -102,13 +102,13 @@ export function WaitingRoom({
     () => false,
   );
   const n = room.participants.length;
-  const needs = n < MIN_PLAYERS[room.mode];
 
-  // Time and rounds change on screen the moment you tap or type; they're saved together a
-  // moment later (one request for several taps). Start waits until they're saved.
+  // The mode, canvas size, time, rounds and word categories change on screen the moment you tap or type; they're
+  // saved together a moment later (one request for several taps, one at a time, so replies
+  // never arrive out of order). Start waits until they're saved.
   const [draft, setDraft] = useState<Draft>({});
   const [saving, setSaving] = useState(false);
-  const dirty = draft.roundSeconds !== undefined || draft.rounds !== undefined;
+  const dirty = Object.keys(clean(draft)).length > 0;
   const latest = useRef(draft);
   useEffect(() => {
     latest.current = draft;
@@ -119,24 +119,30 @@ export function WaitingRoom({
       const sent = latest.current;
       setSaving(true);
       try {
-        await conn.act({ action: "settings", ...sent });
+        await conn.act({ action: "settings", ...clean(sent) });
         // Keep only what changed again while this was on its way.
-        setDraft((d) => ({
-          ...(d.roundSeconds !== sent.roundSeconds ? { roundSeconds: d.roundSeconds } : {}),
-          ...(d.rounds !== sent.rounds ? { rounds: d.rounds } : {}),
-        }));
+        setDraft(
+          (d) =>
+            Object.fromEntries(
+              Object.entries(clean(d)).filter(([k, v]) => sent[k as keyof Draft] !== v),
+            ) as Draft,
+        );
       } catch (err) {
         toast.error(err instanceof ApiError ? err.message : "Couldn't save that. Try again.");
         setDraft({});
       } finally {
         setSaving(false);
       }
-    }, 350);
+    }, 250);
     return () => clearTimeout(t);
   }, [draft, dirty, saving, conn, toast]);
   const change = (patch: Draft) => setDraft((d) => ({ ...d, ...patch }));
   const pending = dirty || saving;
-  const s = { ...room.settings, ...clean(draft) };
+  const { mode: draftMode, ...draftSettings } = clean(draft);
+  const s = { ...room.settings, ...draftSettings };
+  // The mode on screen: the one just tapped, while it's being saved.
+  const mode: RoomMode = draftMode ?? room.mode;
+  const needs = n < MIN_PLAYERS[mode];
   // Relay: rounds are laps (every canvas goes round everyone once); turns = laps × people.
   const laps = relayLaps(s.rounds);
   const turns = resolveRounds(s.rounds, n);
@@ -167,12 +173,9 @@ export function WaitingRoom({
           {/* Invite */}
           <section
             aria-labelledby="invite-h"
-            className={cn(
-              "relative overflow-hidden rounded-slab p-6 sm:p-8",
-              MODE_COPY[room.mode].bg,
-            )}
+            className={cn("relative overflow-hidden rounded-slab p-6 sm:p-8", MODE_COPY[mode].bg)}
           >
-            <p className="text-[13px] font-semibold">{MODE_COPY[room.mode].title}</p>
+            <p className="text-[13px] font-semibold">{MODE_COPY[mode].title}</p>
             <h1 id="invite-h" className={headingClasses("page", "mt-1")}>
               {room.name}
             </h1>
@@ -269,7 +272,7 @@ export function WaitingRoom({
                     </span>
                     <span className="block text-[12px] text-dim">
                       {online.has(p.userId) ? "Here" : "Away"}
-                      {room.mode === "relay" ? ` · starts on canvas ${i + 1}` : ""}
+                      {mode === "relay" ? ` · starts on canvas ${i + 1}` : ""}
                     </span>
                   </span>
                   {isHost && p.userId !== me.id && (
@@ -329,29 +332,31 @@ export function WaitingRoom({
                     key={m}
                     type="button"
                     role="radio"
-                    aria-checked={room.mode === m}
-                    disabled={!isHost || busy !== null}
+                    aria-checked={mode === m}
+                    disabled={!isHost}
                     data-testid={`mode-${m}`}
                     onClick={() => {
-                      if (room.mode === m) return;
-                      // The new mode brings its own times; unsaved edits to the old ones go.
-                      setDraft({});
-                      void act({
-                        action: "settings",
+                      if (mode === m) return;
+                      // Shown at once and saved a moment later. The new mode brings its own
+                      // times (each game has its sensible clock; drawing modes keep theirs);
+                      // unsaved edits to the old ones go.
+                      setDraft((d) => ({
                         mode: m,
-                        // Each game has its own sensible clock; drawing modes keep theirs.
+                        categories: d.categories,
+                        canvasWidth: d.canvasWidth,
+                        canvasHeight: d.canvasHeight,
                         ...(isGameMode(m)
                           ? { roundSeconds: GAME_SECONDS_DEFAULT[m], rounds: 0 }
                           : m === "relay" && isGameMode(room.mode)
                             ? { roundSeconds: ROUND_SECONDS_DEFAULT, rounds: 0 }
                             : {}),
-                      });
+                      }));
                     }}
                     className={cn(
                       "flex flex-col items-center gap-1.5 rounded-[20px] border-2 bg-daylight p-1.5 pb-2 text-center text-[13px] font-bold transition-[opacity,border-color,background-color]",
-                      room.mode === m ? "border-midnight" : "border-transparent",
-                      isHost && room.mode !== m && "hover:bg-elev",
-                      !isHost && room.mode !== m && "opacity-45",
+                      mode === m ? "border-midnight" : "border-transparent",
+                      isHost && mode !== m && "hover:bg-elev",
+                      !isHost && mode !== m && "opacity-45",
                     )}
                   >
                     <span
@@ -368,23 +373,21 @@ export function WaitingRoom({
               </div>
             </div>
           ))}
-          <p className="mt-3 text-[14px]">{MODE_COPY[room.mode].blurb}</p>
+          <p className="mt-3 text-[14px]">{MODE_COPY[mode].blurb}</p>
 
           <div className="mt-4 rounded-[20px] bg-daylight p-3" data-testid="room-canvas-size">
             <p className="px-1 text-[14px] font-bold">Canvas</p>
             <div className="mt-2 flex flex-wrap gap-x-2 gap-y-3 pt-1">
               {ROOM_CANVAS_SIZES.map((c) => {
                 const on = s.canvasWidth === c.w && s.canvasHeight === c.h;
-                const best = RECOMMENDED_SIZE[room.mode].id === c.id;
+                const best = RECOMMENDED_SIZE[mode].id === c.id;
                 return (
                   <button
                     key={c.id}
                     type="button"
                     aria-pressed={on}
-                    disabled={!isHost || busy !== null}
-                    onClick={() =>
-                      !on && void act({ action: "settings", canvasWidth: c.w, canvasHeight: c.h })
-                    }
+                    disabled={!isHost}
+                    onClick={() => !on && change({ canvasWidth: c.w, canvasHeight: c.h })}
                     className={cn(
                       "relative h-9 rounded-full px-3.5 text-[13px] font-semibold",
                       on ? "bg-midnight text-paper" : "bg-paper enabled:hover:bg-elev",
@@ -411,7 +414,7 @@ export function WaitingRoom({
             )}
           </div>
 
-          {room.mode === "relay" && (
+          {mode === "relay" && (
             <div className="mt-4 grid gap-2 sm:grid-cols-2">
               <Setting
                 label="Time per turn"
@@ -441,7 +444,7 @@ export function WaitingRoom({
             </div>
           )}
 
-          {room.mode === "battle" && (
+          {mode === "battle" && (
             <div className="mt-4 grid gap-2 sm:grid-cols-2">
               <Setting
                 label="Drawing time"
@@ -460,7 +463,7 @@ export function WaitingRoom({
             </div>
           )}
 
-          {room.mode === "impostor" && (
+          {mode === "impostor" && (
             <div className="mt-4 grid gap-2 sm:grid-cols-2">
               <Setting
                 label="Time per turn"
@@ -487,7 +490,7 @@ export function WaitingRoom({
             </div>
           )}
 
-          {room.mode === "telephone" && (
+          {mode === "telephone" && (
             <div className="mt-4 grid gap-2 sm:grid-cols-2">
               <Setting
                 label="Drawing time"
@@ -515,18 +518,18 @@ export function WaitingRoom({
             </div>
           )}
 
-          {isGameMode(room.mode) && (
+          {isGameMode(mode) && (
             <WordCategories
-              chosen={room.settings.categories}
+              chosen={draft.categories ?? room.settings.categories}
               editable={isHost}
-              onChange={(categories) => void conn.act({ action: "settings", categories })}
+              onChange={(categories) => change({ categories })}
             />
           )}
 
           <div className="mt-6 flex flex-wrap items-center justify-end gap-3">
             {needs && (
               <p className="text-[14px] font-semibold text-dim">
-                {MODE_LABEL[room.mode]} needs at least {MIN_PLAYERS[room.mode]} people.
+                {MODE_LABEL[mode]} needs at least {MIN_PLAYERS[mode]} people.
               </p>
             )}
             {isHost ? (
@@ -537,7 +540,7 @@ export function WaitingRoom({
                 data-testid="start-room"
               >
                 {(busy === "start" || pending) && <Spinner size={18} />}
-                {pending ? "Saving…" : isGameMode(room.mode) ? "Start the game" : "Start drawing"}
+                {pending ? "Saving…" : isGameMode(mode) ? "Start the game" : "Start drawing"}
               </Button>
             ) : (
               <p className="flex items-center gap-2 rounded-full bg-daylight px-5 py-3 text-[14px] font-semibold">
@@ -553,14 +556,19 @@ export function WaitingRoom({
 
 const noSubscribe = () => () => {};
 
-type Draft = { roundSeconds?: number; rounds?: number };
+type Draft = {
+  mode?: RoomMode;
+  roundSeconds?: number;
+  rounds?: number;
+  categories?: string[];
+  canvasWidth?: number;
+  canvasHeight?: number;
+};
 
 /** A draft without its unset fields (so spreading it over the settings keeps theirs). */
+/** The draft without unset keys. */
 function clean(d: Draft): Draft {
-  return {
-    ...(d.roundSeconds !== undefined ? { roundSeconds: d.roundSeconds } : {}),
-    ...(d.rounds !== undefined ? { rounds: d.rounds } : {}),
-  };
+  return Object.fromEntries(Object.entries(d).filter(([, v]) => v !== undefined)) as Draft;
 }
 
 /** "2:30", as typed into a time box. */
@@ -574,7 +582,7 @@ function clock(seconds: number) {
  */
 /**
  * Which words the game picks from: every category (the default) or the ones the host taps.
- * Saved at once; everyone sees the choice.
+ * Shown at once and saved with the other settings; everyone sees the choice.
  */
 function WordCategories({
   chosen,
@@ -585,16 +593,9 @@ function WordCategories({
   editable: boolean;
   onChange: (next: string[]) => void;
 }) {
-  // Shown at once while the change is on its way.
-  const [local, setLocal] = useState<string[] | null>(null);
-  const on = local ?? [...chosen];
+  const on = chosen;
   const all = on.length === 0;
-  const set = (next: string[]) => {
-    const v = next.length === WORD_CATEGORY_NAMES.length ? [] : next;
-    setLocal(v);
-    onChange(v);
-    setTimeout(() => setLocal(null), 1500);
-  };
+  const set = (next: string[]) => onChange(next.length === WORD_CATEGORY_NAMES.length ? [] : next);
   const words = (all ? WORD_CATEGORY_NAMES : on).reduce(
     (n, c) => n + (WORD_CATEGORIES[c as keyof typeof WORD_CATEGORIES]?.length ?? 0),
     0,

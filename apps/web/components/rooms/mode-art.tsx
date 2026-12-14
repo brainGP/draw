@@ -174,6 +174,106 @@ function StarMark({ x, y, r, on }: { x: number; y: number; r: number; on: boolea
   return <polygon points={pts} fill={on ? C.amber : "#16161c"} opacity={on ? 1 : 0.14} />;
 }
 
+/**
+ * The two ways to settle an Impostor tie, in the same language as the mode stickers.
+ * "vote": a ballot with a tick dropping into a ballot box. "draw": the drawing so far with
+ * a fresh stroke being drawn by a cursor, and a round "again" arrow. Decorative.
+ */
+export function TieArt({ choice, className }: { choice: "vote" | "draw"; className?: string }) {
+  const common = cn("h-auto w-full", className);
+  if (choice === "vote")
+    return (
+      <svg viewBox="0 0 120 80" className={common} aria-hidden data-art="tie-vote">
+        {/* The ballot, half in the slot (drawn first: the box hides its bottom). */}
+        <Paper x={47} y={2} w={26} h={36} rotate={-6}>
+          <Writing x={52} y={7} widths={[12, 8]} />
+          <Stroke
+            pts={[
+              [52, 25],
+              [56, 30],
+              [66, 17],
+            ]}
+            w={4.6}
+            color={C.pink}
+          />
+        </Paper>
+        {/* Motion ticks: it's going in. */}
+        <g stroke={C.ink} strokeOpacity="0.4" strokeWidth="1.6" strokeLinecap="round">
+          <path d="M38 10 L41 15" />
+          <path d="M34 20 L39 22" />
+          <path d="M83 9 L80 14" />
+        </g>
+        {/* The box: the lid with its slot, then the front with a tick sticker. */}
+        <rect x="22" y="34" width="76" height="10" rx="3.5" fill="#e4e5f0" />
+        <rect x="43" y="37.4" width="34" height="3.4" rx="1.7" fill={C.ink} />
+        <Paper x={26} y={43} w={68} h={34}>
+          <rect x="26" y="43" width="68" height="4" fill="#16161c" opacity="0.06" />
+          <circle cx="60" cy="61" r="8.5" fill={C.blue} />
+          <path
+            d="M56 61.2 L58.9 64.1 L64.4 58.2"
+            fill="none"
+            stroke="#fff"
+            strokeWidth="2.4"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          />
+        </Paper>
+      </svg>
+    );
+  return (
+    <svg viewBox="0 0 120 80" className={common} aria-hidden data-art="tie-draw">
+      {/* The drawing so far, faded, and the new stroke being drawn over it. */}
+      <Paper x={10} y={10} w={76} h={60} rotate={-3}>
+        <Stroke
+          pts={[
+            [20, 50],
+            [30, 34],
+            [42, 46],
+            [52, 30],
+          ]}
+          w={4}
+          color={C.blue}
+          opacity={0.3}
+        />
+        <Stroke
+          pts={[
+            [24, 60],
+            [40, 56],
+            [58, 60],
+            [74, 54],
+          ]}
+          w={3.6}
+          color={C.amber}
+          opacity={0.35}
+        />
+        <Stroke
+          pts={[
+            [22, 26],
+            [36, 20],
+            [50, 40],
+            [62, 44],
+          ]}
+          w={5.2}
+          color={C.pink}
+        />
+      </Paper>
+      <Cursor x={62} y={43} color={C.green} />
+      {/* Again: a round arrow in a dark badge. */}
+      <g transform="translate(98 22)">
+        <circle r="15" fill={C.ink} />
+        <path
+          d="M7 -1.5 A7.2 7.2 0 1 1 3.2 -6.4"
+          fill="none"
+          stroke="#fff"
+          strokeWidth="2.6"
+          strokeLinecap="round"
+        />
+        <path d="M0.4 -10.4 L5.6 -6.6 L0.6 -2.6 Z" fill="#fff" />
+      </g>
+    </svg>
+  );
+}
+
 export function ModeArt({ mode, className }: { mode: RoomMode; className?: string }) {
   const common = cn("h-auto w-full", className);
   if (mode === "shared")

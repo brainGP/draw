@@ -44,7 +44,22 @@ export type GameState = {
   guess: string | null;
   revealBook: number;
   revealStep: number;
+  /**
+   * Impostor: the people tied for most votes, while the tie is being settled (the "tie"
+   * phase) and during a vote again between them; empty otherwise.
+   */
+  runoff: string[];
+  /**
+   * Impostor: how the tie was settled ("vote": a vote again between the tied people,
+   * "draw": one more turn each, then a new vote); null while there's been no tie. Everyone
+   * chooses (in `votes`, target "vote" or "draw", during the "tie" phase); the most picked
+   * wins, and an even split or nobody choosing means vote again. A tie is settled once: a
+   * second tie catches nobody.
+   */
+  tieBreak: TieBreak | null;
 };
+
+export type TieBreak = "vote" | "draw";
 
 export type GamePlayer = { userId: string; canvasId: string | null };
 export type GameCtx = {
@@ -65,6 +80,8 @@ export const BATTLE_WORD_MS = 5_000;
 export const IMPOSTOR_ROLE_MS = 7_000;
 export const IMPOSTOR_VOTE_MS = 60_000;
 export const IMPOSTOR_GUESS_MS = 30_000;
+/** Impostor: time for everyone to choose how to settle a tie. */
+export const IMPOSTOR_TIE_MS = 15_000;
 /** Strokes in each turn (the room's rounds setting; 0 means this). */
 export const IMPOSTOR_STROKES_DEFAULT = 2;
 /** Strokes a turn: as many as the host likes, up to the rooms' rounds limit. */
@@ -158,7 +175,9 @@ function phaseMs(state: GameState, ctx: GameCtx, phase: string, step: number): n
             ? IMPOSTOR_VOTE_MS
             : phase === "guess"
               ? IMPOSTOR_GUESS_MS
-              : null;
+              : phase === "tie"
+                ? IMPOSTOR_TIE_MS
+                : null;
     case "telephone": {
       if (phase === "reveal" || phase === "results") return null;
       const kind = stepKind(step);
@@ -205,6 +224,8 @@ export function startGame(ctx: GameCtx, now: number): GameState {
     guess: null,
     revealBook: 0,
     revealStep: 0,
+    runoff: [],
+    tieBreak: null,
   };
   switch (ctx.mode) {
     case "battle":
@@ -252,6 +273,7 @@ export function everyoneDone(state: GameState, ctx: GameCtx): boolean {
       }
       if (state.phase === "vote") return players.every((u) => state.votes.some((v) => v.by === u));
       if (state.phase === "guess") return state.guess !== null;
+      if (state.phase === "tie") return players.every((u) => state.votes.some((v) => v.by === u));
       return false;
     case "telephone":
       if (state.phase === "reveal" || state.phase === "results") return false;
@@ -314,8 +336,42 @@ export function nextPhase(
       }
       if (state.phase === "vote") {
         const outcome = impostorOutcome(state, ctx);
+        // The first tie: everyone chooses how to settle it (the "tie" phase).
+        if (outcome.tied.length >= 2 && state.tieBreak === null)
+          return {
+            state: enter({ ...state, votes: [], runoff: outcome.tied }, ctx, "tie", state.step, at),
+            effects: {},
+          };
         if (outcome.caught)
           return { state: enter(state, ctx, "guess", state.step, at), effects: {} };
+        return { state: enter(state, ctx, "results", state.step, at), effects: { end: true } };
+      }
+      if (state.phase === "tie") {
+        const choice = tieChoice(state, ctx);
+        if (choice === "draw") {
+          // One more turn each, in the same order, then a new vote between everyone.
+          const turns = Math.max(1, state.order.length);
+          return {
+            state: enter(
+              {
+                ...state,
+                votes: [],
+                runoff: [],
+                tieBreak: "draw",
+                totalSteps: state.totalSteps + turns,
+              },
+              ctx,
+              "turns",
+              state.totalSteps,
+              at,
+            ),
+            effects: {},
+          };
+        }
+        return {
+          state: enter({ ...state, votes: [], tieBreak: "vote" }, ctx, "vote", state.step, at),
+          effects: {},
+        };
         return { state: enter(state, ctx, "results", state.step, at), effects: { end: true } };
       }
       return { state: enter(state, ctx, "results", state.step, at), effects: { end: true } };
@@ -405,16 +461,33 @@ export function battleRanking(state: GameState, ctx: GameCtx): BattleRank[] {
   return rows;
 }
 
+/** Impostor, a tie: what everyone picked to settle it, and what wins (even: vote again). */
+export function tieChoices(state: GameState, ctx: GameCtx): { vote: number; draw: number } {
+  const players = new Set(ids(ctx));
+  const out = { vote: 0, draw: 0 };
+  for (const v of state.votes) {
+    if (players.has(v.by) && (v.target === "vote" || v.target === "draw")) out[v.target]++;
+  }
+  return out;
+}
+export function tieChoice(state: GameState, ctx: GameCtx): TieBreak {
+  const c = tieChoices(state, ctx);
+  return c.draw > c.vote ? "draw" : "vote";
+}
+
 export type ImpostorOutcome = {
   accused: string | null;
+  /** Everyone tied for the most votes (two or more), or empty. */
+  tied: string[];
   caught: boolean;
   guessedRight: boolean;
   winner: "artists" | "impostor";
 };
 
 /**
- * Impostor: the most-accused person is out; a tie or no votes means nobody is, and the
- * impostor wins. A caught impostor still wins by naming the word.
+ * Impostor: the most-accused person is out; a tie or no votes means nobody is (the first
+ * tie is settled by a vote again or one more round, see nextPhase), and the impostor wins. A caught impostor still
+ * wins by naming the word.
  */
 export function impostorOutcome(state: GameState, ctx: GameCtx): ImpostorOutcome {
   const tally = new Map<string, number>();
@@ -433,12 +506,14 @@ export function impostorOutcome(state: GameState, ctx: GameCtx): ImpostorOutcome
       tie = false;
     } else if (count === best) tie = true;
   }
+  const tied = tie ? [...tally].filter(([, c]) => c === best).map(([who]) => who) : [];
   if (tie) accused = null;
   const caught = accused !== null && accused === state.impostorId;
   const guessedRight =
     caught && state.guess !== null && state.word !== null && guessMatches(state.guess, state.word);
   return {
     accused,
+    tied,
     caught,
     guessedRight,
     winner: caught && !guessedRight ? "artists" : "impostor",

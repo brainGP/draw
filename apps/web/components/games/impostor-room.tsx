@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { Drama, Paintbrush, Search } from "lucide-react";
+import { Check, Drama, Paintbrush, Search } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/field";
 import { headingClasses } from "@/components/ui/typography";
@@ -12,7 +12,6 @@ import {
   DrawingCard,
   GameBanner,
   GameScreen,
-  GameTag,
   HomeLink,
   PlayAgain,
   OutcomeBanner,
@@ -24,7 +23,8 @@ import {
   useGameAct,
   type GameProps,
 } from "./game-room";
-import { impostorTone, voteTally, type Tone } from "@/lib/games/outcome";
+import { impostorTone } from "@/lib/games/outcome";
+import { TieArt } from "@/components/rooms/mode-art";
 
 export function ImpostorRoom(props: GameProps) {
   const { conn, snap, me } = props;
@@ -91,6 +91,7 @@ export function ImpostorRoom(props: GameProps) {
   }
   if (g.phase === "turns") return <ImpostorTurns {...props} />;
   if (g.phase === "vote") return <ImpostorVote {...props} />;
+  if (g.phase === "tie") return <ImpostorTie {...props} />;
   return <ImpostorGuess {...props} />;
 }
 
@@ -131,7 +132,8 @@ function ImpostorTurns({ conn, snap, me, person }: GameProps) {
             text={g.role === "impostor" ? g.category : g.word}
           >
             <span className="text-[13px] font-semibold text-dim tabular-nums">
-              Turn {Math.min(g.step + 1, g.totalSteps)} of {g.totalSteps}
+              {g.tieBreak === "draw" ? "One more round · " : ""}Turn{" "}
+              {Math.min(g.step + 1, g.totalSteps)} of {g.totalSteps}
             </span>
           </GameBanner>
           <TurnStrip room={room} me={me.id} left={myTurn ? per - mine : per} per={per} />
@@ -232,59 +234,312 @@ function TurnStrip({
 function ImpostorVote({ conn, snap, me, person }: GameProps) {
   const { room } = snap;
   const g = room.game!;
-  const { act, busy } = useGameAct(conn);
+  const { act } = useGameAct(conn);
   const canvasId = room.participants[0]?.canvasId;
-  const picked = g.myVotes[0]?.target ?? null;
+  const runoff = g.runoff;
+  // Your pick shows the moment you tap; the server's copy takes over once it's saved (or
+  // the tap is undone if it couldn't be). A new vote (a tie) starts with no pick.
+  const round = runoff.join(",");
+  const [tapped, setTapped] = useState<{ round: string; target: string } | null>(null);
+  const saved = g.myVotes[0]?.target ?? null;
+  const picked = tapped?.round === round ? tapped.target : saved;
+  const vote = async (target: string) => {
+    setTapped({ round, target });
+    const ok = await act({ action: "vote", target });
+    setTapped((t) => (t?.target === target ? null : t));
+    if (!ok) setTapped(null);
+  };
+  const voted = new Set(g.done);
+  const names = (ids: string[]) =>
+    ids.map((id) => (id === me.id ? "you" : (participant(room, id)?.name ?? "someone")));
   return (
-    <GameScreen conn={conn} snap={snap} me={me} phaseKey="vote" wide>
+    <GameScreen
+      conn={conn}
+      snap={snap}
+      me={me}
+      phaseKey={runoff.length ? "vote-again" : "vote"}
+      wide
+    >
       <section
         className="grid gap-4 rounded-slab bg-paper p-4 sm:p-6 md:grid-cols-[1.3fr_1fr]"
         data-testid="impostor-vote"
+        data-runoff={runoff.length ? "true" : "false"}
       >
         {canvasId && (
           <DrawingCard canvasId={canvasId} conn={conn} me={me} person={person} room={room} />
         )}
         <div>
-          <div className="flex items-center justify-between gap-2">
-            <GameTag room={room} />
+          <div className="flex items-start justify-between gap-3">
+            <div className="min-w-0">
+              <h1 className={headingClasses("title")}>
+                {runoff.length ? "It's a tie! Vote again" : "Who's the impostor?"}
+              </h1>
+              <p className="mt-0.5 text-[14px] text-dim">
+                {runoff.length
+                  ? runoff.length === room.participants.length
+                    ? "Everyone got a vote. Talk it over and pick again."
+                    : `Between ${new Intl.ListFormat("en").format(names(runoff))}.`
+                  : g.role === "impostor"
+                    ? "Point at someone else. Nobody knows it's you… yet."
+                    : "Tap who you think didn't know the word."}
+              </p>
+            </div>
             <PhaseClock conn={conn} room={room} />
           </div>
-          <h1 className={headingClasses("title", "mt-3")}>Who&apos;s the impostor?</h1>
-          <p className="text-[14px] text-dim">
-            {g.role === "impostor"
-              ? "Point at someone else. Nobody knows it's you… yet."
-              : "Pick who you think didn't know the word."}
-          </p>
+          {/* Everyone, like a meeting table: tap someone to vote; a sticker shows who has voted. */}
           <ul className="mt-4 space-y-1.5">
-            {room.participants
-              .filter((p) => p.userId !== me.id)
-              .map((p) => (
+            {room.participants.map((p) => {
+              const self = p.userId === me.id;
+              const open = !self && (runoff.length === 0 || runoff.includes(p.userId));
+              const mine = picked === p.userId;
+              return (
                 <li key={p.userId}>
                   <button
                     type="button"
-                    disabled={busy !== null}
-                    aria-pressed={picked === p.userId}
-                    onClick={() => void act({ action: "vote", target: p.userId })}
+                    disabled={!open}
+                    aria-pressed={mine}
+                    onClick={() => !mine && void vote(p.userId)}
                     data-testid={`accuse-${p.name}`}
                     className={cn(
-                      "flex w-full items-center gap-3 rounded-full border-2 px-2 py-1.5 text-left text-[15px] font-semibold transition-colors",
-                      picked === p.userId
+                      "flex w-full items-center gap-3 rounded-full border-2 py-1.5 pr-3 pl-1.5 text-left text-[15px] font-semibold transition-[background-color,border-color,opacity] duration-150",
+                      mine
                         ? "border-midnight bg-tangerine/30"
-                        : "border-transparent bg-daylight hover:bg-elev",
+                        : "border-transparent bg-daylight enabled:hover:bg-elev",
+                      !open && "opacity-50",
                     )}
                   >
-                    <PersonDot p={p} size={30} />
-                    <span className="min-w-0 flex-1 truncate">{p.name}</span>
-                    {picked === p.userId && <Search size={16} aria-hidden className="mr-2" />}
+                    <PersonDot p={p} size={34} />
+                    <span className="min-w-0 flex-1 truncate">
+                      {p.name}
+                      {self && <span className="font-normal text-dim"> (you)</span>}
+                    </span>
+                    {mine && (
+                      <span className="flex items-center gap-1 text-[12px] font-bold">
+                        <Search size={14} aria-hidden /> Your vote
+                      </span>
+                    )}
+                    {voted.has(p.userId) && (
+                      <span
+                        className="pop-in rounded-full bg-midnight px-2 py-0.5 text-[11px] font-bold text-paper"
+                        data-testid="voted-badge"
+                      >
+                        Voted
+                      </span>
+                    )}
                   </button>
                 </li>
-              ))}
+              );
+            })}
           </ul>
-          {picked && (
-            <p className="settle-in mt-3 text-[13px] font-semibold text-dim">
-              Vote in for {participant(room, picked)?.name}. You can change it until time is up.
-            </p>
-          )}
+          <p className="mt-3 text-[13px] font-semibold text-dim tabular-nums">
+            {voted.size} of {room.participants.length} voted
+            {picked ? " · you can change your vote until time is up" : ""}
+          </p>
+        </div>
+      </section>
+    </GameScreen>
+  );
+}
+
+/**
+ * A tied vote: the tied people side by side, and everyone picks how to settle it: vote
+ * again between them, or draw one more round first. Picks are open (faces under each
+ * choice) and can change until everyone has picked or the clock runs out; the most picked
+ * wins, and an even split means vote again.
+ */
+function ImpostorTie({ conn, snap, me }: GameProps) {
+  const { room } = snap;
+  const g = room.game!;
+  const { act } = useGameAct(conn);
+  const playing = room.participants.some((p) => p.userId === me.id);
+  // Your pick shows the moment you tap; the server's copy takes over once it's saved.
+  const [tapped, setTapped] = useState<"vote" | "draw" | null>(null);
+  const saved = g.tieVotes.find((v) => v.by === me.id)?.choice ?? null;
+  const mine = tapped ?? saved;
+  const choose = async (choice: "vote" | "draw") => {
+    setTapped(choice);
+    await act({ action: "tie-break", choice });
+    setTapped((t) => (t === choice ? null : t));
+  };
+  // Everyone else's picks, with yours where you just tapped.
+  const picks = [
+    ...g.tieVotes.filter((v) => v.by !== me.id),
+    ...(mine ? [{ by: me.id, choice: mine }] : []),
+  ];
+  const voted = new Set(picks.map((v) => v.by));
+  const waiting = room.participants.filter((p) => !voted.has(p.userId));
+  const count = { vote: 0, draw: 0 };
+  for (const v of picks) count[v.choice]++;
+  const total = count.vote + count.draw;
+  const options = [
+    {
+      choice: "vote" as const,
+      title: "Vote now",
+      detail: "Again, only between the tied players",
+      tint: "bg-sky",
+      soft: "bg-sky/20",
+    },
+    {
+      choice: "draw" as const,
+      title: "Draw another round",
+      detail: "One more turn each, then everyone votes",
+      tint: "bg-bubblegum",
+      soft: "bg-bubblegum/20",
+    },
+  ];
+  return (
+    <GameScreen conn={conn} snap={snap} me={me} phaseKey="tie">
+      <section className="rounded-slab bg-paper p-4 text-center sm:p-8" data-testid="impostor-tie">
+        <div className="flex items-center justify-center gap-3">
+          <h1 className={headingClasses("page", "game-zoom")}>It&apos;s a tie!</h1>
+          <PhaseClock conn={conn} room={room} />
+        </div>
+        <div className="mt-3 flex flex-wrap items-start justify-center gap-3">
+          {g.runoff.map((id, i) => {
+            const p = participant(room, id);
+            return (
+              <div
+                key={id}
+                className="game-zoom flex w-20 flex-col items-center gap-1"
+                style={{ "--d": `${150 + i * 90}ms` } as React.CSSProperties}
+              >
+                <PersonDot p={p} size={48} />
+                <span className="max-w-full truncate text-[13px] font-bold">
+                  {id === me.id ? "You" : (p?.name ?? "Someone")}
+                </span>
+              </div>
+            );
+          })}
+        </div>
+
+        {/* The ballot: two cards to vote on, each with its count and its voters. */}
+        <h2 className="mt-6 text-[17px] font-extrabold">
+          {playing ? "Cast your vote: what now?" : "Everyone's voting: what now?"}
+        </h2>
+        <div
+          className="mx-auto mt-3 grid max-w-xl grid-cols-2 gap-2 sm:gap-3"
+          role="group"
+          aria-label="What now?"
+        >
+          {options.map(({ choice, title, detail, tint, soft }) => {
+            const on = mine === choice;
+            const who = picks.filter((v) => v.choice === choice);
+            const n = count[choice];
+            return (
+              <button
+                key={choice}
+                type="button"
+                disabled={!playing}
+                aria-pressed={on}
+                onClick={() => !on && void choose(choice)}
+                data-testid={`tie-${choice}`}
+                className={cn(
+                  "relative flex flex-col overflow-hidden rounded-[24px] border-[3px] text-left transition-[transform,border-color,opacity] duration-150 enabled:active:scale-[0.97]",
+                  on ? "border-midnight" : "border-transparent enabled:hover:-translate-y-0.5",
+                  soft,
+                )}
+              >
+                <span
+                  className={cn(
+                    "flex items-center justify-between gap-2 px-3 pt-3 pb-2.5 sm:px-4",
+                    tint,
+                  )}
+                >
+                  <span className="block w-[88px] shrink-0 sm:w-[112px]">
+                    <TieArt choice={choice} />
+                  </span>
+                  <span className="flex flex-col items-end leading-none">
+                    <span
+                      key={n}
+                      className={cn(
+                        "text-[34px] font-extrabold tabular-nums",
+                        n > 0 && "ballot-bump",
+                      )}
+                      data-testid={`tie-${choice}-count`}
+                      data-count={n}
+                    >
+                      {n}
+                    </span>
+                    <span className="text-[11px] font-bold">{n === 1 ? "vote" : "votes"}</span>
+                  </span>
+                </span>
+                <span className="flex flex-1 flex-col gap-2 px-3 pt-2.5 pb-3 sm:px-4">
+                  <span>
+                    <span className="block text-[15px] leading-tight font-extrabold sm:text-[16px]">
+                      {title}
+                    </span>
+                    <span className="mt-0.5 block text-[12.5px] leading-snug text-dim">
+                      {detail}
+                    </span>
+                  </span>
+                  <span
+                    className="flex min-h-7 flex-wrap items-center gap-0.5"
+                    aria-label={`${n} voted for this`}
+                  >
+                    {who.map((v) => (
+                      <span key={v.by} className="pop-in" title={participant(room, v.by)?.name}>
+                        <PersonDot p={participant(room, v.by)} size={28} />
+                      </span>
+                    ))}
+                  </span>
+                  {playing && (
+                    <span
+                      className={cn(
+                        "mt-auto flex h-10 items-center justify-center rounded-full text-[14px] font-extrabold",
+                        on ? "bg-transparent" : "bg-midnight text-paper",
+                      )}
+                    >
+                      {on ? (
+                        <span className="ballot-stamp inline-flex items-center gap-1.5 rounded-xl border-[3px] border-midnight px-3 py-0.5 text-[13px] tracking-wide uppercase">
+                          <Check size={16} strokeWidth={3} aria-hidden /> Your vote
+                        </span>
+                      ) : mine ? (
+                        "Change to this"
+                      ) : (
+                        "Vote"
+                      )}
+                    </span>
+                  )}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+
+        {/* How it stands: the split, and who's still to vote. */}
+        <div className="mx-auto mt-4 max-w-xl">
+          <div className="flex h-3 overflow-hidden rounded-full bg-daylight" aria-hidden>
+            {total > 0 && (
+              <>
+                <span
+                  className="h-full bg-sky transition-[width] duration-300"
+                  style={{ width: `${(count.vote / total) * 100}%` }}
+                />
+                <span
+                  className="h-full bg-bubblegum transition-[width] duration-300"
+                  style={{ width: `${(count.draw / total) * 100}%` }}
+                />
+              </>
+            )}
+          </div>
+          <div className="mt-2 flex flex-wrap items-center justify-center gap-x-2 gap-y-1 text-[13px] font-semibold text-dim">
+            <span className="tabular-nums">
+              {total} of {room.participants.length} voted
+            </span>
+            {waiting.length > 0 && (
+              <span className="flex items-center gap-1">
+                · waiting for
+                <span className="flex">
+                  {waiting.map((p) => (
+                    <span key={p.userId} title={p.name} className="-ml-1 opacity-60 first:ml-0">
+                      <PersonDot p={p} size={22} />
+                    </span>
+                  ))}
+                </span>
+              </span>
+            )}
+          </div>
+          <p className="mt-1 text-[12px] text-dim">Most votes wins. Even, or no votes: vote now.</p>
         </div>
       </section>
     </GameScreen>
@@ -343,39 +598,38 @@ function ImpostorGuess({ conn, snap, me }: GameProps) {
   );
 }
 
+/** "magic carpet" → "Magic carpet". */
+const capital = (w: string | null | undefined) => (w ? w[0].toUpperCase() + w.slice(1) : "");
+
 function ImpostorResults({ conn, snap, me, person }: GameProps) {
   const { room } = snap;
   const g = room.game!;
   const r = g.results;
   const impostor = participant(room, r?.impostorId);
-  const artistsWin = r?.winner === "artists";
   const tone = impostorTone(r?.winner ?? null, g.role);
   const canvasId = room.participants[0]?.canvasId;
-  const name = (id: string | null | undefined) => participant(room, id)?.name ?? "Someone";
-  const tally = voteTally(r?.accusations ?? []);
-  const most = tally.rows[0]?.voters.length ?? 1;
-  const voted = new Set((r?.accusations ?? []).map((a) => a.by));
+  const name = (id: string | null | undefined) =>
+    id === me.id ? "You" : (participant(room, id)?.name ?? "Someone");
+  const accusations = r?.accusations ?? [];
+  const votesFor = (id: string) => accusations.filter((a) => a.target === id).map((a) => a.by);
+  const voted = new Set(accusations.map((a) => a.by));
   const silent = room.participants.filter((p) => !voted.has(p.userId));
-  const artists = room.participants.filter((p) => p.userId !== r?.impostorId);
-  const winners = artistsWin ? artists : impostor ? [impostor] : [];
-  const losers = artistsWin ? (impostor ? [impostor] : []) : artists;
-  // How the vote went, in the same colours: caught the impostor (green), voted out someone
-  // who knew the word (red), or a tie (yellow).
-  const rowTone = (target: string, top: boolean): Tone | null =>
-    !top ? null : tally.tied ? "tie" : target === r?.impostorId ? "win" : "lose";
+  const again = g.tieBreak !== null;
   const why = !r
     ? null
     : r.caught
       ? r.guessedRight
-        ? `${name(r.impostorId)} was caught, then named the word: “${r.guess}”. Sneaky!`
+        ? `${name(r.impostorId)} got voted out, then guessed the word. Sneaky!`
         : r.guess
-          ? `${name(r.impostorId)} was caught and guessed “${r.guess}”: wrong.`
-          : `${name(r.impostorId)} was caught and didn't guess in time.`
+          ? `${name(r.impostorId)} got voted out and guessed “${r.guess}”: wrong.`
+          : `${name(r.impostorId)} got voted out and didn't guess in time.`
       : r.accused
-        ? `Most votes went to ${name(r.accused)}, who knew the word.`
-        : tally.rows.length
-          ? "The vote was a tie, so nobody was caught."
-          : "Nobody voted, so nobody was caught.";
+        ? `${name(r.accused)} got voted out, but knew the word.`
+        : accusations.length
+          ? g.tieBreak
+            ? "Tied again, so nobody was voted out."
+            : "A tie, so nobody was voted out."
+          : "Nobody voted, so nobody was voted out.";
 
   return (
     <GameScreen conn={conn} snap={snap} me={me} phaseKey="results" wide>
@@ -384,173 +638,100 @@ function ImpostorResults({ conn, snap, me, person }: GameProps) {
         data-testid="impostor-results"
         data-winner={r?.winner ?? ""}
       >
+        {/* The reveal: who it was, and the word. */}
         <div className="flex flex-col items-center text-center">
-          <GameTag room={room} />
-          <h1 className={headingClasses("page", "game-zoom mt-3")}>
-            {!r?.winner ? "Game over" : artistsWin ? "The artists win!" : "The impostor wins!"}
+          <div className="game-zoom">
+            <PersonDot p={impostor} size={84} />
+          </div>
+          <h1 className={headingClasses("page", "game-zoom mt-3")} data-testid="impostor-reveal">
+            {r?.impostorId === me.id
+              ? "You were the impostor"
+              : `${impostor?.name ?? "Nobody"} was the impostor`}
           </h1>
+          <p
+            className="game-zoom mt-3 rounded-full bg-sunshine px-5 py-1.5 text-[22px] font-extrabold"
+            style={{ "--d": "250ms" } as React.CSSProperties}
+            data-testid="impostor-word-reveal"
+          >
+            {capital(r?.word ?? g.word)}
+          </p>
           {tone && (
             <OutcomeBanner
-              className="mt-4 w-full max-w-lg"
-              delay={250}
+              className="mt-5 w-full max-w-lg"
+              delay={450}
               tone={tone}
               title={tone === "win" ? "You win!" : "You lose this time"}
               detail={why}
             />
           )}
-          {!tone && why && <p className="mt-3 text-[14px] text-dim">{why}</p>}
+          {!tone && why && <p className="mt-4 text-[14px] text-dim">{why}</p>}
         </div>
 
         <div className="mt-6 grid gap-4 md:grid-cols-2">
-          <div className="space-y-4">
-            {/* The reveal: who it was, and the word. */}
-            <div
-              className="game-flip flex items-center gap-3 rounded-[24px] bg-midnight p-3 pr-5 text-paper"
-              style={{ "--d": "500ms" } as React.CSSProperties}
-            >
-              <PersonDot p={impostor} size={48} />
-              <span className="min-w-0 flex-1">
-                <span className="block truncate text-[17px] font-extrabold">
-                  {impostor?.name ?? "Nobody"}
-                  {r?.impostorId === me.id && " (you)"}
-                </span>
-                <span className="text-[13px] text-paper/70">was the impostor</span>
-              </span>
-              <span className="text-right">
-                <span className="block text-[11px] font-bold tracking-wide text-paper/60 uppercase">
-                  The word
-                </span>
-                <span className="text-[18px] font-extrabold">{r?.word ?? g.word}</span>
-              </span>
-            </div>
-
-            {/* Teams: who won and who lost. */}
-            {r?.winner && (
-              <div className="grid gap-2 sm:grid-cols-2">
-                {(
-                  [
-                    ["win", "Won", winners],
-                    ["lose", "Lost", losers],
-                  ] as const
-                ).map(([t, label, people]) => (
-                  <div
-                    key={t}
-                    className={cn("rounded-[20px] p-3", TONE_STYLE[t].panel)}
-                    data-testid={`team-${t}`}
-                  >
-                    <p className="mb-2 flex items-center gap-2 text-[13px] font-extrabold">
-                      <ToneChip tone={t}>{label}</ToneChip>
-                      <span className="text-dim">
-                        {people.length === 1 && people[0]?.userId === r.impostorId
-                          ? "The impostor"
-                          : `${people.length} ${people.length === 1 ? "artist" : "artists"}`}
+          {/* The votes, like the end of a meeting: everyone, and who voted for them. */}
+          {r && (
+            <div>
+              <h2 className="mb-2 text-[15px] font-extrabold">
+                {again ? "The second vote" : "The votes"}
+              </h2>
+              <ul className="space-y-1.5" data-testid="vote-tally">
+                {room.participants.map((p, i) => {
+                  const by = votesFor(p.userId);
+                  const out = r.accused === p.userId;
+                  const isImpostor = p.userId === r.impostorId;
+                  return (
+                    <li
+                      key={p.userId}
+                      className={cn(
+                        "game-flip flex items-center gap-2 rounded-[20px] p-1.5 pr-3",
+                        out
+                          ? isImpostor
+                            ? TONE_STYLE.win.panel
+                            : TONE_STYLE.lose.panel
+                          : "bg-daylight",
+                      )}
+                      style={{ "--d": `${600 + i * 70}ms` } as React.CSSProperties}
+                      data-testid={`tally-${p.userId}`}
+                    >
+                      <PersonDot p={p} size={32} />
+                      <span className="min-w-0 truncate text-[14px] font-bold">
+                        {p.name}
+                        {p.userId === me.id && <span className="font-normal text-dim"> (you)</span>}
                       </span>
-                    </p>
-                    <ul className="flex flex-wrap gap-1">
-                      {people.map((p) => (
-                        <li
-                          key={p.userId}
-                          title={p.name}
-                          className="flex items-center gap-1 rounded-full bg-paper/80 py-0.5 pr-2 pl-0.5 text-[12px] font-semibold"
-                        >
-                          <PersonDot p={p} size={20} />
-                          <span className="max-w-[7rem] truncate">
-                            {p.name}
-                            {p.userId === me.id && " (you)"}
+                      {isImpostor && <ToneChip tone="lose">Impostor</ToneChip>}
+                      {out && <span className="text-[12px] font-bold text-dim">voted out</span>}
+                      <span
+                        className="ml-auto flex shrink-0 flex-wrap justify-end gap-0.5"
+                        aria-label={
+                          by.length
+                            ? `Voted for by ${by.map((v) => participant(room, v)?.name).join(", ")}`
+                            : "No votes"
+                        }
+                      >
+                        {by.map((v) => (
+                          <span key={v} title={participant(room, v)?.name}>
+                            <PersonDot p={participant(room, v)} size={24} />
                           </span>
-                        </li>
-                      ))}
-                    </ul>
-                  </div>
-                ))}
-              </div>
-            )}
-
-            {/* The vote, as a tally that stays short with 16 people. */}
-            {r && (
-              <div>
-                <h2 className="mb-2 flex items-center gap-2 text-[15px] font-extrabold">
-                  The vote
-                  {tally.tied && <ToneChip tone="tie">Tie</ToneChip>}
-                </h2>
-                {tally.rows.length === 0 ? (
-                  <p className="rounded-[20px] bg-daylight p-3 text-[14px] text-dim">
-                    Nobody voted.
-                  </p>
-                ) : (
-                  <ol className="space-y-1.5" data-testid="vote-tally">
-                    {tally.rows.map((row, i) => {
-                      const t = rowTone(row.target, row.top);
-                      const isImpostor = row.target === r.impostorId;
-                      return (
-                        <li
-                          key={row.target}
-                          className={cn(
-                            "game-flip rounded-[18px] p-2 pr-3",
-                            t ? TONE_STYLE[t].panel : "bg-daylight",
-                          )}
-                          style={{ "--d": `${700 + i * 70}ms` } as React.CSSProperties}
-                          data-testid={`tally-${row.target}`}
-                          data-tone={t ?? ""}
-                        >
-                          <div className="flex items-center gap-2">
-                            <PersonDot p={participant(room, row.target)} size={28} />
-                            <span className="min-w-0 truncate text-[14px] font-bold">
-                              {name(row.target)}
-                              {row.target === me.id && " (you)"}
-                            </span>
-                            {isImpostor && <ToneChip tone="lose">Impostor</ToneChip>}
-                            <span className="ml-auto shrink-0 text-[13px] font-bold tabular-nums">
-                              {row.voters.length} vote{row.voters.length === 1 ? "" : "s"}
-                            </span>
-                          </div>
-                          <div className="mt-1.5 flex items-center gap-2 pl-9">
-                            <span
-                              className="relative h-2 flex-1 overflow-hidden rounded-full bg-paper"
-                              aria-hidden
-                            >
-                              <span
-                                className={cn(
-                                  "absolute inset-y-0 left-0 rounded-full",
-                                  t ? TONE_STYLE[t].solid : "bg-midnight/30",
-                                )}
-                                style={{ width: `${(row.voters.length / most) * 100}%` }}
-                              />
-                            </span>
-                            <span
-                              className="flex shrink-0 -space-x-1.5"
-                              aria-label={`Voted by ${row.voters.map(name).join(", ")}`}
-                            >
-                              {row.voters.slice(0, 6).map((v) => (
-                                <span key={v} title={name(v)}>
-                                  <PersonDot p={participant(room, v)} size={20} />
-                                </span>
-                              ))}
-                              {row.voters.length > 6 && (
-                                <span className="flex size-5 items-center justify-center rounded-full border-2 border-paper bg-elev text-[9px] font-bold">
-                                  +{row.voters.length - 6}
-                                </span>
-                              )}
-                            </span>
-                          </div>
-                        </li>
-                      );
-                    })}
-                  </ol>
-                )}
-                {silent.length > 0 && tally.rows.length > 0 && (
-                  <p className="mt-2 flex flex-wrap items-center gap-1 text-[12.5px] text-dim">
-                    Didn&apos;t vote:
-                    {silent.map((p) => (
-                      <span key={p.userId} title={p.name}>
-                        <PersonDot p={p} size={18} />
+                        ))}
                       </span>
-                    ))}
-                  </p>
+                    </li>
+                  );
+                })}
+                {silent.length > 0 && (
+                  <li className="flex items-center gap-2 rounded-[20px] p-1.5 pr-3 text-[13px] font-bold text-dim">
+                    Didn&apos;t vote
+                    <span className="ml-auto flex flex-wrap justify-end gap-0.5">
+                      {silent.map((p) => (
+                        <span key={p.userId} title={p.name}>
+                          <PersonDot p={p} size={24} />
+                        </span>
+                      ))}
+                    </span>
+                  </li>
                 )}
-              </div>
-            )}
-          </div>
+              </ul>
+            </div>
+          )}
           {canvasId && (
             <div>
               <DrawingCard

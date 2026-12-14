@@ -8,6 +8,7 @@ import {
   canSeeCanvas,
   everyoneDone,
   impostorOutcome,
+  tieChoice,
   impostorStrokes,
   mayDrawInGame,
   nextPhase,
@@ -195,7 +196,7 @@ describe("Impostor", () => {
     expect(s.phase).toBe("vote");
   });
 
-  it("a caught impostor may guess; a tie lets them win", () => {
+  it("a caught impostor may guess; a tie is voted on again, and a second tie lets them win", () => {
     const vote = runTo(startGame(ctx, T0), ctx, "vote");
     const imp = vote.impostorId!;
     const others = ctx.players.map((p) => p.userId).filter((u) => u !== imp);
@@ -224,7 +225,100 @@ describe("Impostor", () => {
       ],
     };
     expect(impostorOutcome(tie, ctx)).toMatchObject({ accused: null, winner: "impostor" });
-    expect(nextPhase(tie, ctx, T0).state.phase).toBe("results");
+    expect(impostorOutcome(tie, ctx).tied.sort()).toEqual([others[0], others[1]].sort());
+    // The tie: everyone has a moment to choose how to settle it; the tied are shown.
+    const settling = nextPhase(tie, ctx, T0).state;
+    expect(settling.phase).toBe("tie");
+    expect(settling.phaseEndsAt).toBe(T0 + 15_000);
+    expect(settling.runoff.sort()).toEqual([others[0], others[1]].sort());
+    expect(gameView(settling, ctx, imp).results).toBeNull(); // votes stay private
+    expect(phaseDue(settling, ctx, T0 + 1)).toBe(false);
+    const picks = (vote: number, draw: number): GameState => ({
+      ...settling,
+      votes: ctx.players.slice(0, vote + draw).map((p, i) => ({
+        by: p.userId,
+        target: i < vote ? "vote" : "draw",
+        stars: 0,
+      })),
+    });
+    expect(phaseDue(picks(1, 2), ctx, T0 + 1)).toBe(false); // one still choosing
+    expect(phaseDue(picks(2, 2), ctx, T0 + 1)).toBe(true);
+    expect(gameView(picks(1, 2), ctx, imp).tieVotes).toHaveLength(3); // open to all
+    // Most picks win; an even split means vote again.
+    expect(tieChoice(picks(1, 3), ctx)).toBe("draw");
+    expect(tieChoice(picks(2, 2), ctx)).toBe("vote");
+    expect(tieChoice(picks(0, 0), ctx)).toBe("vote");
+    // Nobody chose in time: a new vote between the two, a fresh clock, no votes yet.
+    const again = nextPhase(settling, ctx, settling.phaseEndsAt!).state;
+    expect(again.tieBreak).toBe("vote");
+    expect(again.phase).toBe("vote");
+    expect(again.votes).toEqual([]);
+    expect(again.runoff.sort()).toEqual([others[0], others[1]].sort());
+    expect(again.phaseEndsAt).toBe(settling.phaseEndsAt! + 60_000);
+    expect(gameView(again, ctx, imp).runoff).toEqual(again.runoff);
+    // Tied again: nobody is caught, and the game ends.
+    const twice = {
+      ...again,
+      votes: [
+        { by: others[0], target: others[1], stars: 0 },
+        { by: others[1], target: others[0], stars: 0 },
+      ],
+    };
+    expect(nextPhase(twice, ctx, T0).state.phase).toBe("results");
+    // The second vote can catch the impostor.
+    const decided = {
+      ...again,
+      runoff: [imp, others[0]],
+      votes: others.map((u) => ({ by: u, target: imp, stars: 0 })),
+    };
+    expect(nextPhase(decided, ctx, T0).state.phase).toBe("guess");
+  });
+
+  it("a tie settled by drawing one more round: a turn each, then a vote between everyone", () => {
+    const vote = runTo(startGame(ctx, T0), ctx, "vote");
+    const [a, b, c, d] = ctx.players.map((p) => p.userId);
+    const tie: GameState = {
+      ...vote,
+      votes: [
+        { by: a, target: b, stars: 0 },
+        { by: b, target: a, stars: 0 },
+        { by: c, target: d, stars: 0 },
+        { by: d, target: c, stars: 0 },
+      ],
+    };
+    const settling = nextPhase(tie, ctx, T0).state;
+    expect(settling.runoff).toHaveLength(4);
+    const draw = {
+      ...settling,
+      votes: [a, b, c].map((u) => ({ by: u, target: "draw", stars: 0 })),
+    };
+    let s = nextPhase(draw, ctx, T0 + 1).state;
+    expect(s.phase).toBe("turns");
+    expect(s.votes).toEqual([]);
+    expect(s.runoff).toEqual([]);
+    expect(s.totalSteps).toBe(8);
+    const seen: string[] = [];
+    while (s.phase === "turns") {
+      const who = turnUser(s)!;
+      seen.push(who);
+      expect(mayDrawInGame(s, ctx, who, "shared", s.phaseStartedAt + 1)).toBe(true);
+      s = nextPhase(s, ctx, s.phaseStartedAt + 1).state;
+    }
+    expect(seen).toEqual(vote.order); // the same order again
+    expect(s.phase).toBe("vote");
+    expect(s.tieBreak).toBe("draw");
+    // Another tie: settled once only, so the game ends.
+    expect(nextPhase({ ...s, votes: tie.votes }, ctx, T0).state.phase).toBe("results");
+  });
+
+  it("while voting, everyone sees who has voted, never for whom", () => {
+    const vote = runTo(startGame(ctx, T0), ctx, "vote");
+    const [a, b] = ctx.players.map((p) => p.userId);
+    const s = { ...vote, votes: [{ by: a, target: b, stars: 0 }] };
+    const v = gameView(s, ctx, b);
+    expect(v.done).toEqual([a]);
+    expect(v.myVotes).toEqual([]);
+    expect(v.results).toBeNull();
   });
 });
 

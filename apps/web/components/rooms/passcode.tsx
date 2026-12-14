@@ -61,7 +61,7 @@ export function PasscodeControl({ conn, room }: { conn: RoomConnection; room: Ro
       input.current?.select();
     });
   return (
-    <div data-testid="passcode-control">
+    <div data-testid="passcode-control" data-saving={want !== undefined ? "true" : "false"}>
       <label className="flex cursor-pointer items-center gap-3">
         <span
           className={cn(

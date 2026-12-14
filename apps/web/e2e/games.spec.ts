@@ -32,7 +32,11 @@ async function threePeople(
 }
 
 /** The host makes a game room and the others join with its code; the host starts. */
-async function startGame(people: Person[], mode: "battle" | "impostor" | "telephone") {
+async function startGame(
+  people: Person[],
+  mode: "battle" | "impostor" | "telephone",
+  categories: string[] = [],
+) {
   const [host, ...rest] = people;
   await host.page.goto("/canvas");
   await host.page.getByTestId(`start-${mode}`).click();
@@ -45,6 +49,31 @@ async function startGame(people: Person[], mode: "battle" | "impostor" | "teleph
     await expect(p.page.getByTestId("waiting-room")).toBeVisible();
   }
   await expect(host.page.getByTestId("participants").getByRole("listitem")).toHaveCount(3);
+  if (categories.length) {
+    // Several quick taps: each shows at once (no waiting on the server), all are kept, and
+    // everyone in the room sees the same choice once it's saved.
+    const group = host.page.getByRole("group", { name: "Word categories" });
+    for (const c of categories) {
+      await group.getByRole("button", { name: c, exact: true }).click();
+      await expect(group.getByRole("button", { name: c, exact: true })).toHaveAttribute(
+        "aria-pressed",
+        "true",
+        { timeout: 150 },
+      );
+    }
+    for (const p of rest) {
+      const theirs = p.page.getByRole("group", { name: "Word categories" });
+      for (const c of categories)
+        await expect(theirs.getByRole("button", { name: c, exact: true })).toHaveAttribute(
+          "aria-pressed",
+          "true",
+        );
+      await expect(theirs.getByRole("button", { name: "Everything" })).toHaveAttribute(
+        "aria-pressed",
+        "false",
+      );
+    }
+  }
   await host.page.getByTestId("start-room").click();
   for (const p of people) {
     await expect(p.page.getByTestId("waiting-room")).toBeHidden({ timeout: 20_000 });
@@ -145,7 +174,7 @@ test("Impostor: one secret impostor, two strokes a turn, vote, last guess", asyn
 }) => {
   const people = await threePeople(browser, makeUser, signIn);
   try {
-    await startGame(people, "impostor");
+    await startGame(people, "impostor", ["Animals", "Food", "Space"]);
     const roles = await Promise.all(
       people.map(async (p) => {
         const card = p.page.getByTestId("impostor-role");
@@ -201,9 +230,102 @@ test("Impostor: one secret impostor, two strokes a turn, vote, last guess", asyn
     }
     await expect(impostor.page.getByText("You lose this time")).toBeVisible();
     await expect(artist.page.getByText("You win!")).toBeVisible();
+    // Plain reveal: who it was (with their picture), and the word on its own.
+    await expect(artist.page.getByTestId("impostor-reveal")).toHaveText(
+      `${impostor.name} was the impostor`,
+    );
+    await expect(impostor.page.getByTestId("impostor-reveal")).toHaveText("You were the impostor");
+    const shown = (await artist.page.getByTestId("impostor-word-reveal").textContent())!;
+    expect(shown.toLowerCase()).toBe(word!.toLowerCase());
+    expect(shown[0]).toBe(shown[0].toUpperCase());
+    // Who voted for whom: the impostor's row carries the two artists' pictures.
+    const impostorId = await impostor.page.evaluate(async () => {
+      const r = await fetch("/api/me");
+      return ((await r.json()) as { user: { id: string } }).user.id;
+    });
+    await expect(
+      artist.page.getByTestId(`tally-${impostorId}`).getByLabel(/^Voted for by /),
+    ).toBeVisible();
+    await expect(artist.page.getByTestId("vote-tally").locator("li")).toHaveCount(3);
+    // No game-name tag on the screens around the game any more.
+    await expect(
+      artist.page.getByTestId("impostor-results").getByText("Impostor", { exact: true }),
+    ).toHaveCount(1); // the chip on the impostor's row
     // The drawing made together, as a timelapse.
     await artist.page.getByRole("button", { name: "Timelapse of Your drawing together" }).click();
     await expect(artist.page.getByTestId("timelapse-video")).toBeVisible({ timeout: 60_000 });
+  } finally {
+    for (const p of people) await p.close();
+  }
+});
+
+test("Impostor: a tie, everyone picks another round, then the vote decides", async ({
+  browser,
+  makeUser,
+  signIn,
+}) => {
+  const people = await threePeople(browser, makeUser, signIn);
+  /** Everyone's turn: whoever's turn it is draws two strokes. */
+  const turns = async () => {
+    for (let turn = 0; turn < 3; turn++) {
+      let drawer: Person | undefined;
+      await expect(async () => {
+        for (const p of people) {
+          if (await p.page.getByTestId("your-turn").isVisible()) drawer = p;
+        }
+        expect(drawer).toBeTruthy();
+      }).toPass({ timeout: 15_000 });
+      await scribble(drawer!.page, (turn % 3) * 0.08 - 0.08);
+      await scribble(drawer!.page, (turn % 3) * 0.08 - 0.04);
+      await expect(drawer!.page.getByTestId("your-turn")).toBeHidden({ timeout: 15_000 });
+    }
+  };
+  try {
+    await startGame(people, "impostor");
+    const roles = await Promise.all(
+      people.map((p) => p.page.getByTestId("impostor-role").getAttribute("data-role")),
+    );
+    const impostor = people[roles.indexOf("impostor")];
+    const artist = people.find((p) => p !== impostor)!;
+    await skip(people[0].page);
+    for (const p of people) await ready(p.page);
+    await turns();
+
+    // Everyone votes for the next person: 1–1–1.
+    for (const p of people) await expect(p.page.getByTestId("impostor-vote")).toBeVisible();
+    for (let k = 0; k < 3; k++)
+      await people[k].page.getByTestId(`accuse-${people[(k + 1) % 3].name}`).click();
+    for (const p of people) await expect(p.page.getByTestId("impostor-tie")).toBeVisible();
+
+    // Everyone picks; a pick shows at once, and everyone sees each other's.
+    await people[0].page.getByTestId("tie-vote").click();
+    await expect(people[0].page.getByTestId("tie-vote")).toHaveAttribute("aria-pressed", "true", {
+      timeout: 150,
+    });
+    await expect(people[1].page.getByTestId("tie-vote-count")).toHaveAttribute("data-count", "1");
+    await people[0].page.getByTestId("tie-draw").click(); // changed their mind
+    await people[1].page.getByTestId("tie-draw").click();
+    await people[2].page.getByTestId("tie-vote").click();
+
+    // Most picked another round: one more turn each, then a vote between everyone.
+    for (const p of people) await ready(p.page);
+    await expect(people[0].page.getByTestId("game-banner")).toContainText("One more round");
+    await turns();
+    for (const p of people) {
+      await expect(p.page.getByTestId("impostor-vote")).toHaveAttribute("data-runoff", "false");
+    }
+    for (const p of people) {
+      const target = p === impostor ? artist : impostor;
+      await p.page.getByTestId(`accuse-${target.name}`).click();
+    }
+    await expect(impostor.page.getByTestId("impostor-guess")).toBeVisible();
+    await impostor.page.getByLabel("Your guess").fill("definitely not it");
+    await impostor.page.getByRole("button", { name: "Guess" }).click();
+    await expect(artist.page.getByTestId("impostor-results")).toHaveAttribute(
+      "data-winner",
+      "artists",
+    );
+    await expect(artist.page.getByTestId("vote-tally")).toBeVisible();
   } finally {
     for (const p of people) await p.close();
   }

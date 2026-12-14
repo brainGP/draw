@@ -14,7 +14,6 @@ import {
   DrawingCard,
   GameBanner,
   GameScreen,
-  GameTag,
   HomeLink,
   PlayAgain,
   OutcomeBanner,
@@ -167,8 +166,7 @@ function TelephoneText({ conn, snap, me, person }: GameProps) {
         data-testid="telephone-text"
         data-kind={task.kind}
       >
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <GameTag room={room} />
+        <div className="flex flex-wrap items-center justify-end gap-2">
           <span className="flex items-center gap-2">
             <StepCount g={g} />
             <PhaseClock conn={conn} room={room} />
@@ -324,8 +322,7 @@ function TelephoneReveal(props: GameProps) {
   return (
     <GameScreen conn={conn} snap={snap} me={me} phaseKey={`reveal:${g.revealBook}`}>
       <section className="rounded-slab bg-paper p-5 sm:p-8" data-testid="telephone-reveal">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <GameTag room={room} />
+        <div className="flex flex-wrap items-center justify-end gap-2">
           <span className="text-[13px] font-semibold text-dim tabular-nums">
             Chain {g.revealBook + 1} of {room.participants.length}
           </span>
@@ -396,8 +393,7 @@ function TelephoneBooks(props: GameProps) {
   return (
     <GameScreen conn={conn} snap={snap} me={me} phaseKey="results">
       <section className="rounded-slab bg-paper p-5 sm:p-8" data-testid="telephone-results">
-        <GameTag room={room} />
-        <h1 className={headingClasses("title", "mt-4")}>Every chain</h1>
+        <h1 className={headingClasses("title")}>Every chain</h1>
         {/* How the chains went, at a glance. */}
         <div className="mt-3 flex flex-wrap gap-2 text-[13px] font-bold">
           {(["match", "close", "lost"] as const).map((v) => (

@@ -17,6 +17,8 @@ export function phaseLabel(room: Pick<RoomDTO, "mode" | "game">): string {
       return `stroke ${g.step + 1} of ${g.totalSteps}`;
     case "vote":
       return "voting";
+    case "tie":
+      return "a tie";
     case "guess":
       return room.mode === "telephone" ? `step ${g.step + 1} of ${g.totalSteps}` : "last guess";
     case "write":

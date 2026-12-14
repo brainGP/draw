@@ -477,7 +477,10 @@ async function gameAction(
   room: LeanRoom,
   userId: string,
   isHost: boolean,
-  input: Extract<RoomActionInput, { action: "vote" | "guess" | "submit" | "done" | "reveal-next" }>,
+  input: Extract<
+    RoomActionInput,
+    { action: "vote" | "guess" | "submit" | "done" | "reveal-next" | "tie-break" }
+  >,
   now: Date,
 ): Promise<LeanRoom> {
   const ctx = gameCtxOf(room);
@@ -510,6 +513,8 @@ async function gameAction(
         if (!ctx.players.some((p) => p.userId === input.target))
           throw ApiError.badRequest("That person isn't in this game");
         if (input.target === userId) throw ApiError.badRequest("You can't vote for yourself");
+        if (state.runoff.length > 0 && !state.runoff.includes(input.target))
+          throw ApiError.badRequest("It's a tie: vote for one of the tied players");
         next = {
           ...state,
           votes: [
@@ -564,6 +569,21 @@ async function gameAction(
       if (!drawing) throw tooLate();
       if (state.done.includes(userId)) return room;
       next = { ...state, done: [...state.done, userId] };
+      break;
+    }
+
+    case "tie-break": {
+      // Everyone picks how to settle a tie; you can change your mind until it's decided.
+      if (ctx.mode !== "impostor" || state.phase !== "tie") throw tooLate();
+      if (!ctx.players.some((p) => p.userId === userId))
+        throw ApiError.forbidden("You're not playing");
+      next = {
+        ...state,
+        votes: [
+          ...state.votes.filter((v) => v.by !== userId),
+          { by: userId, target: input.choice, stars: 0 },
+        ],
+      };
       break;
     }
 
@@ -922,6 +942,7 @@ export async function roomAction(
     case "submit":
     case "done":
     case "reveal-next":
+    case "tie-break":
       return dto(await gameAction(room, user.id, isHost, input, now));
 
     case "tick":
