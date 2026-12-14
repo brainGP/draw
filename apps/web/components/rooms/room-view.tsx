@@ -47,6 +47,7 @@ import { MessageCard, MessageScreen } from "@/components/ui/message-card";
 import { Spinner } from "@/components/ui/spinner";
 import { headingClasses } from "@/components/ui/typography";
 import { cardClasses } from "@/components/ui/card";
+import { RoomLockButton } from "./passcode";
 
 export type Me = { id: string; name: string; image: string | null };
 
@@ -709,7 +710,9 @@ export function RoomBar({ conn, snap, me }: { conn: RoomConnection; snap: RoomSn
   const more = room.participants.length - shown.length;
   return (
     <>
-      {isHost && room.status !== "ended" && room.requests.length > 0 && (
+      {/* Pop-ups for people asking; those who asked while the room had a passcode wait
+          quietly in the lock's list instead. */}
+      {isHost && room.status !== "ended" && room.requests.some((q) => !q.quiet) && (
         <JoinRequests conn={conn} room={room} />
       )}
       <div
@@ -727,6 +730,11 @@ export function RoomBar({ conn, snap, me }: { conn: RoomConnection; snap: RoomSn
           {copied ? <Check size={13} aria-hidden /> : <Copy size={13} aria-hidden />}
         </button>
 
+        {isHost &&
+          room.status !== "ended" &&
+          (room.mode === "shared" || room.mode === "side-by-side") && (
+            <RoomLockButton conn={conn} room={room} />
+          )}
         {room.mode === "relay" && <RelayClock conn={conn} room={room} />}
         {room.status === "ended" && (
           <span className="shrink-0 rounded-full bg-elev px-3 py-1.5 text-[12px] font-semibold">
@@ -874,48 +882,50 @@ function JoinRequests({ conn, room }: { conn: RoomConnection; room: RoomDTO }) {
       data-testid="join-requests"
       className="pointer-events-auto fixed top-[124px] left-1/2 z-40 flex w-[min(92vw,380px)] -translate-x-1/2 flex-col gap-2"
     >
-      {room.requests.map((q) => (
-        <div
-          key={q.userId}
-          role="alert"
-          className="pop-in flex items-center gap-3 rounded-panel bg-midnight p-2.5 pl-3 text-paper shadow-[0_12px_32px_-12px_rgba(16,16,20,0.5)]"
-        >
-          <span className="flex size-10 shrink-0 items-center justify-center overflow-hidden rounded-full bg-sunshine text-[15px] font-bold text-midnight">
-            {q.image ? (
-              // eslint-disable-next-line @next/next/no-img-element
-              <img
-                src={q.image}
-                alt=""
-                referrerPolicy="no-referrer"
-                className="size-full object-cover"
-              />
-            ) : (
-              q.name.slice(0, 1).toUpperCase()
-            )}
-          </span>
-          <p className="min-w-0 flex-1 text-[14px] leading-tight">
-            <strong className="block truncate">{q.name}</strong>
-            <span className="text-[12.5px] text-paper/70">wants to join</span>
-          </p>
-          <button
-            type="button"
-            disabled={busy === q.userId}
-            onClick={() => void decide(q.userId, q.name, "decline")}
-            className="h-11 shrink-0 rounded-full px-4 text-[13px] font-bold text-paper/80 hover:bg-paper/10 disabled:opacity-50"
+      {room.requests
+        .filter((q) => !q.quiet)
+        .map((q) => (
+          <div
+            key={q.userId}
+            role="alert"
+            className="pop-in flex items-center gap-3 rounded-panel bg-midnight p-2.5 pl-3 text-paper shadow-[0_12px_32px_-12px_rgba(16,16,20,0.5)]"
           >
-            Decline
-          </button>
-          <button
-            type="button"
-            disabled={busy === q.userId}
-            onClick={() => void decide(q.userId, q.name, "admit")}
-            className="flex h-11 shrink-0 items-center gap-1 rounded-full bg-sunshine px-4 text-[13px] font-bold text-midnight active:scale-95 disabled:opacity-50"
-          >
-            {busy === q.userId && <Spinner size={14} />}
-            Admit
-          </button>
-        </div>
-      ))}
+            <span className="flex size-10 shrink-0 items-center justify-center overflow-hidden rounded-full bg-sunshine text-[15px] font-bold text-midnight">
+              {q.image ? (
+                // eslint-disable-next-line @next/next/no-img-element
+                <img
+                  src={q.image}
+                  alt=""
+                  referrerPolicy="no-referrer"
+                  className="size-full object-cover"
+                />
+              ) : (
+                q.name.slice(0, 1).toUpperCase()
+              )}
+            </span>
+            <p className="min-w-0 flex-1 text-[14px] leading-tight">
+              <strong className="block truncate">{q.name}</strong>
+              <span className="text-[12.5px] text-paper/70">wants to join</span>
+            </p>
+            <button
+              type="button"
+              disabled={busy === q.userId}
+              onClick={() => void decide(q.userId, q.name, "decline")}
+              className="h-11 shrink-0 rounded-full px-4 text-[13px] font-bold text-paper/80 hover:bg-paper/10 disabled:opacity-50"
+            >
+              Decline
+            </button>
+            <button
+              type="button"
+              disabled={busy === q.userId}
+              onClick={() => void decide(q.userId, q.name, "admit")}
+              className="flex h-11 shrink-0 items-center gap-1 rounded-full bg-sunshine px-4 text-[13px] font-bold text-midnight active:scale-95 disabled:opacity-50"
+            >
+              {busy === q.userId && <Spinner size={14} />}
+              Admit
+            </button>
+          </div>
+        ))}
     </section>
   );
 }

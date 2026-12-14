@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
-import { ArrowLeft, Check, Copy, Crown, Minus, Plus, Share2, X } from "lucide-react";
+import { ArrowLeft, Check, Copy, Crown, Lock, Minus, Plus, Share2, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { useToast } from "@/components/ui/toast";
 import { ApiError } from "@/lib/api/errors";
@@ -35,6 +35,7 @@ import {
 } from "@/lib/games/game";
 import { RECOMMENDED_SIZE, ROOM_CANVAS_SIZES } from "@/lib/rooms/canvas-sizes";
 import { ModeArt, MODE_COPY } from "./mode-art";
+import { AskingList, PasscodeControl } from "./passcode";
 import type { Me } from "./room-view";
 import { iconButtonClasses } from "@/components/ui/icon-button";
 import { Spinner } from "@/components/ui/spinner";
@@ -201,6 +202,17 @@ export function WaitingRoom({
               Friends sign in with Google, then enter the code on their Canvases page or open the
               link.
             </p>
+            {isHost ? (
+              <div className="mt-5 rounded-[24px] bg-paper/70 p-3">
+                <PasscodeControl conn={conn} room={room} />
+              </div>
+            ) : (
+              room.locked && (
+                <p className="mt-4 flex items-center gap-2 text-[13px] font-semibold">
+                  <Lock size={14} aria-hidden /> This room has a passcode.
+                </p>
+              )
+            )}
           </section>
 
           {/* People */}
@@ -273,7 +285,12 @@ export function WaitingRoom({
                 </li>
               ))}
             </ul>
-            {n === 1 && (
+            {isHost && room.requests.length > 0 && (
+              <div className="mt-4 rounded-[24px] bg-daylight p-3">
+                <AskingList conn={conn} room={room} />
+              </div>
+            )}
+            {n === 1 && room.requests.length === 0 && (
               <p className="mt-4 rounded-[20px] border-2 border-dashed border-midnight/15 p-4 text-center text-[14px] text-dim">
                 Waiting for friends… share the code to invite them.
               </p>

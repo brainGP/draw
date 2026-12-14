@@ -152,6 +152,11 @@ See [DB §3.7–3.8](DATABASE_DESIGN.md#37-limits). In summary:
   - Rate limits: updates 900/min, sync 120/min, live slices 220 per 10 s, room actions 60/min, room creation 10/min.
   - One person can host at most 5 open rooms, and a room holds at most 16 people.
 - **Joining after the start (2026-12-13):** once a Together or Side-by-side room has started, a new person can only ask to join (`POST /api/rooms/join` answers 202 and stores a pending request, at most 20). Only the host can admit or decline. A waiting person has no access: the room's GET answers 404, and pushes to any canvas are refused until they are admitted. Pending requests (name and avatar only) are visible to the room's participants. Relay rooms still refuse late joiners.
+- **Room passcode (2026-12-14):** the host can give a room a 4-digit passcode (`PATCH /api/rooms/:id {action: "passcode"}`, host only; null turns it off). With it on, the room code alone doesn't let anyone in. `POST /api/rooms/join` without a passcode answers `{passcode: true}` and changes nothing; with `ask: true` it stores a *quiet* request, which the host sees listed without a pop-up and can admit or decline. With the right passcode, the person joins directly (before or after the start), exactly as if admitted.
+  - Passcodes are compared in constant time.
+  - Each person gets 5 wrong tries per room (`passcodeTries`). After that, even the right passcode is refused and they can only ask. Turning the passcode off clears the tries. The join route's rate limit still applies.
+  - The passcode is stored in the room document so the host can read it back. Only the host's room DTO carries it; everyone else, inside or outside, sees only `locked`.
+  - It is a light gate for friends, not authentication: 4 digits are guessable in principle, which is why tries are capped per account.
 - **Host-only actions:** settings, start, next round, pause/resume, end, and removing someone. Room changes use a revision compare-and-set, so concurrent clicks can't double-advance a round.
 - **Indexes:** room collections are never created or indexed automatically (`autoIndex: false, autoCreate: false`); production indexes go through `npm run db:indexes` after review.
 

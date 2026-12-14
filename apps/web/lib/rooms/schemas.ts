@@ -61,7 +61,18 @@ export const CreateRoomInput = z
   .strict();
 export type CreateRoomInput = z.input<typeof CreateRoomInput>;
 
-export const JoinRoomInput = z.object({ code: z.string().max(200) }).strict();
+/** A room's optional passcode: 4 digits. */
+export const roomPasscode = z.string().regex(/^\d{4}$/, "Passcodes are 4 digits");
+
+export const JoinRoomInput = z
+  .object({
+    code: z.string().max(200),
+    /** Rooms with a passcode: the 4 digits, to go straight in. */
+    passcode: roomPasscode.optional(),
+    /** Rooms with a passcode: no passcode, ask the host instead. */
+    ask: z.boolean().optional(),
+  })
+  .strict();
 
 export const RoomActionInput = z.discriminatedUnion("action", [
   z
@@ -87,7 +98,9 @@ export const RoomActionInput = z.discriminatedUnion("action", [
   z.object({ action: z.literal("again") }).strict(),
   z.object({ action: z.literal("leave") }).strict(),
   z.object({ action: z.literal("remove"), userId: objectIdString }).strict(),
-  /** Host: let someone who asked after the start in, or turn them away. */
+  /** Host: turn the passcode on (4 digits) or off (null). */
+  z.object({ action: z.literal("passcode"), passcode: roomPasscode.nullable() }).strict(),
+  /** Host: let someone who asked in, or turn them away. */
   z.object({ action: z.literal("admit"), userId: objectIdString }).strict(),
   z.object({ action: z.literal("decline"), userId: objectIdString }).strict(),
   /** Party games (lib/games). */
@@ -210,10 +223,24 @@ export const RoomDTO = z.object({
     categories: z.array(z.string()).default([]),
   }),
   participants: z.array(RoomParticipantDTO),
-  /** People waiting for the host to let them in (after the start). */
+  /**
+   * People waiting for the host to let them in. `quiet`: asked while the room had a
+   * passcode (listed for the host, no pop-up).
+   */
   requests: z
-    .array(z.object({ userId: z.string(), name: z.string(), image: z.string().nullable() }))
+    .array(
+      z.object({
+        userId: z.string(),
+        name: z.string(),
+        image: z.string().nullable(),
+        quiet: z.boolean().default(false),
+      }),
+    )
     .default([]),
+  /** Whether joining needs the passcode (or the host's yes). */
+  locked: z.boolean().default(false),
+  /** The passcode itself: the host's view only (null for everyone else). */
+  passcode: z.string().nullable().default(null),
   round: z.number(),
   totalRounds: z.number(),
   roundEndsAt: z.string().nullable(),
@@ -240,6 +267,8 @@ export const RoomPreviewDTO = z.object({
   joinable: z.boolean(),
   /** Started already: joining means asking the host. */
   needsApproval: z.boolean().default(false),
+  /** The room has a passcode: enter it, or ask the host. */
+  locked: z.boolean().default(false),
   /** Your request, if you asked. */
   request: z.enum(["pending", "declined"]).nullable().default(null),
 });
@@ -250,6 +279,8 @@ export const RoomResponse = z.object({ room: RoomDTO });
 export const JoinResponse = z.union([
   z.object({ room: RoomDTO }),
   z.object({ pending: z.literal(true), code: z.string() }),
+  /** The room has a passcode and none was given: ask for it (or to ask the host). */
+  z.object({ passcode: z.literal(true), code: z.string() }),
 ]);
 export type JoinResponse = z.infer<typeof JoinResponse>;
 export const RoomListResponse = z.object({ rooms: z.array(RoomDTO) });

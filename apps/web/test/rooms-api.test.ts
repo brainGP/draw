@@ -540,3 +540,102 @@ describe("joining after the start", () => {
     expect((await push(cy, bosCanvas, drawShape(theirs, cy.id).update)).status).toBe(403);
   });
 });
+
+describe("passcode", () => {
+  type Dto = RoomJson & {
+    locked: boolean;
+    passcode: string | null;
+    requests: { userId: string; quiet: boolean }[];
+  };
+  async function joinWith(u: U, code: string, extra: Record<string, unknown>) {
+    as(u);
+    return join.POST(
+      req("/api/rooms/join", { method: "POST", json: { code, ...extra } }),
+      noParams,
+    );
+  }
+  const roomOf = async (res: Response) => ((await res.json()) as { room: Dto }).room;
+
+  it("only the host sets it and sees it; the right passcode lets people straight in", async () => {
+    const ada = await user("Ada");
+    const bo = await user("Bo");
+    const room = await createRoom(ada, { mode: "shared", canvasWidth: 640, canvasHeight: 480 });
+    // A guest can't set it; malformed ones are refused.
+    await joinRoom(bo, room.code);
+    expect((await act(bo, room.id, { action: "passcode", passcode: "1234" })).status).toBe(403);
+    expect((await act(ada, room.id, { action: "passcode", passcode: "12a4" })).status).toBe(400);
+    const on = await roomOf(await act(ada, room.id, { action: "passcode", passcode: "4821" }));
+    expect(on).toMatchObject({ locked: true, passcode: "4821" });
+    // Bo (inside) sees that it's locked, never the digits.
+    as(bo);
+    const bos = await roomOf(await item.GET(req(`/api/rooms/${room.id}`), ctx(room.id)));
+    expect(bos).toMatchObject({ locked: true, passcode: null });
+
+    // The code alone isn't enough: asked for the passcode, nothing changes.
+    const cy = await user("Cy");
+    const bare = await joinRoom(cy, room.code);
+    expect(bare.status).toBe(200);
+    expect(await bare.json()).toEqual({ passcode: true, code: room.code });
+    expect((await Room.findById(room.id).lean())!.participants).toHaveLength(2);
+    // The right passcode: in.
+    const res = await joinWith(cy, room.code, { passcode: "4821" });
+    expect(res.status).toBe(200);
+    const inside = await roomOf(res);
+    expect(inside.participants.map((p) => p.userId)).toContain(cy.id);
+    expect(inside.passcode).toBeNull();
+
+    // After the start too, straight onto the shared canvas.
+    const live = await started(ada, room.id);
+    const dee = await user("Dee");
+    const late = await roomOf(await joinWith(dee, room.code, { passcode: "4821" }));
+    const shared = live.participants[0].canvasId;
+    expect(late.participants.find((p) => p.userId === dee.id)?.canvasId).toBe(shared);
+    const canvas = await openCanvas(dee, shared!);
+    expect((await push(dee, shared!, drawShape(canvas, dee.id).update)).status).toBe(201);
+  });
+
+  it("five wrong passcodes and you can only ask; the host admits without a pop-up", async () => {
+    const ada = await user("Ada");
+    const room = await createRoom(ada, {
+      mode: "side-by-side",
+      canvasWidth: 640,
+      canvasHeight: 480,
+    });
+    await act(ada, room.id, { action: "passcode", passcode: "4821" });
+    const cy = await user("Cy");
+    for (let left = 4; left >= 0; left--) {
+      const res = await joinWith(cy, room.code, { passcode: "0000" });
+      expect(res.status).toBe(403);
+      const body = (await res.json()) as { error: { message: string } };
+      expect(JSON.stringify(body)).toContain(
+        left > 0 ? `${left} ${left === 1 ? "try" : "tries"} left` : "Ask the host",
+      );
+    }
+    // Even the right one is refused now.
+    expect((await joinWith(cy, room.code, { passcode: "4821" })).status).toBe(403);
+
+    // Asking: a quiet request (listed, no pop-up), in the waiting room too.
+    const asked = await joinWith(cy, room.code, { ask: true });
+    expect(asked.status).toBe(202);
+    let dto = await roomOf(await act(ada, room.id, { action: "tick" }));
+    expect(dto.requests).toEqual([expect.objectContaining({ userId: cy.id, quiet: true })]);
+    // The host admits them into the waiting room.
+    dto = await roomOf(await act(ada, room.id, { action: "admit", userId: cy.id }));
+    expect(dto.requests).toEqual([]);
+    expect(dto.participants.map((p) => p.userId)).toEqual([ada.id, cy.id]);
+
+    // Turned off: the code alone works again, and everyone's tries start over.
+    const off = await roomOf(await act(ada, room.id, { action: "passcode", passcode: null }));
+    expect(off).toMatchObject({ locked: false, passcode: null });
+    const dee = await user("Dee");
+    expect((await joinRoom(dee, room.code)).status).toBe(200);
+    expect((await Room.findById(room.id).lean())!.passcodeTries).toEqual([]);
+
+    // After the start without a passcode: asking is the usual request, with a pop-up.
+    await started(ada, room.id);
+    const eve = await user("Eve");
+    expect((await joinRoom(eve, room.code)).status).toBe(202);
+    dto = await roomOf(await act(ada, room.id, { action: "tick" }));
+    expect(dto.requests).toEqual([expect.objectContaining({ userId: eve.id, quiet: false })]);
+  });
+});

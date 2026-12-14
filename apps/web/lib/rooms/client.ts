@@ -21,8 +21,12 @@ export const roomsApi = {
   create: (body: CreateRoomInput) =>
     apiFetch("/api/rooms", { method: "POST", body, schema: RoomResponse }).then((r) => r.room),
   /** In (room), or asked to join a room that has started (pending: wait for the host). */
-  join: (code: string) =>
-    apiFetch("/api/rooms/join", { method: "POST", body: { code }, schema: JoinResponse }),
+  join: (code: string, opts: { passcode?: string; ask?: boolean } = {}) =>
+    apiFetch("/api/rooms/join", {
+      method: "POST",
+      body: { code, ...opts },
+      schema: JoinResponse,
+    }),
   mine: () => apiFetch("/api/rooms", { schema: RoomListResponse }).then((r) => r.rooms),
   /** Host controls and leave (PATCH /api/rooms/:id). */
   act: (id: string, body: RoomActionInput) =>

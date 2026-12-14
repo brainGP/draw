@@ -33,6 +33,8 @@ const JoinRequestSchema = new Schema(
     image: { type: String, default: null },
     at: { type: Date, default: () => new Date() },
     status: { type: String, enum: ["pending", "declined"], default: "pending" },
+    /** Asked while the room had a passcode: listed for the host, without a pop-up. */
+    quiet: { type: Boolean, default: false },
   },
   { _id: false },
 );
@@ -128,8 +130,30 @@ const RoomSchema = new Schema(
         message: `At most ${ROOM_MAX_PARTICIPANTS} people`,
       },
     },
-    /** Join requests after the start (shared and side-by-side rooms). */
+    /**
+     * Join requests: after the start (shared and side-by-side rooms), or from people without
+     * the passcode (any time).
+     */
     requests: { type: [JoinRequestSchema], default: [] },
+    /**
+     * The host's optional 4-digit passcode. With it on, the room code alone doesn't let
+     * anyone in: they enter the passcode, or ask and the host admits them. Only the host
+     * is ever sent it.
+     */
+    passcode: { type: String, match: /^\d{4}$/, default: null },
+    /** Wrong passcodes per person: after a few, they can only ask the host. */
+    passcodeTries: {
+      type: [
+        new Schema(
+          {
+            userId: { type: Schema.Types.ObjectId, ref: "User", required: true },
+            fails: { type: Number, default: 0 },
+          },
+          { _id: false },
+        ),
+      ],
+      default: [],
+    },
     round: { type: Number, default: 0 },
     totalRounds: { type: Number, default: 0 },
     roundEndsAt: { type: Date, default: null },

@@ -594,3 +594,18 @@ Tools that come in types (Brush, Eraser, Select, Paint bucket) carry a small cor
   - **Paint bucket:** Solid / Gradient / Radial.
 
 Click-to-open rather than hover, because hover flyouts on a rail close when the pointer cuts the corner and don't exist on touch. The tooltip still shows on hover, and says "click for types" on the tool in use. Tools without types (lasso, eyedropper, move view) never open a menu. `brushes.spec.ts` covers this at desktop and phone sizes.
+
+## Room passcode (2026-12-14)
+
+The host can lock a room with a 4-digit passcode.
+- **Where:** the Passcode switch in the waiting room's invite card, or the lock in the room bar once drawing has started. The lock shows the digits and a count of people asking.
+- **Turning it on:** picks four random digits. The host can type their own or get a new one.
+
+With the passcode **on**:
+- A friend with the code sees "Enter the room's passcode". Four digits join at once (no button needed), in the waiting room or straight onto the canvas after the start.
+- A wrong passcode says how many tries are left (5 in all). After that, the friend can only ask the host.
+- "No passcode? Ask <host> to let you in" sends a request. The host sees it in "Asking to join" (the waiting room's people card, or the lock's popover) and can Admit or Decline. There is **no pop-up**, so a locked room stays calm while you draw.
+
+With the passcode **off**, rooms work as before: the code opens the waiting room, and after the start people ask and the host gets the pop-up.
+
+Party games and relays still can't take anyone new once started, passcode or not.

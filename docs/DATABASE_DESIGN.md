@@ -298,3 +298,8 @@ Indexes: `fs.files` on `metadata.projectId` and on `metadata.kind`. These suppor
 - **⏳ Not implemented yet:** the nightly job that hard-deletes trashed projects after 30 days. Until it exists (Phase 9), trashed projects stay until the owner deletes them forever. The UI doesn't promise automatic expiry.
 - GridFS garbage collection: patches and checkpoints no longer referenced by the current doc or by any snapshot are deleted after 7 days.
 - Client-side recovery: `y-indexeddb` keeps a local copy per project, and unsynced updates replay after a crash.
+
+- **Room passcode (2026-12-14):** `rooms` gained three fields, with no new indexes and no migration (missing means off):
+  - `passcode` (4 digits or null);
+  - `passcodeTries` (`[{userId, fails}]`);
+  - `requests.quiet` (asked while the passcode was on).

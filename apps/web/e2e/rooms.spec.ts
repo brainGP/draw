@@ -645,3 +645,80 @@ test("your rooms: right-click or ⋯ to rename, close or leave", async ({
     await bob.close();
   }
 });
+
+test("passcode: the host turns it on; the right digits let you in, otherwise you ask quietly", async ({
+  browser,
+  makeUser,
+  signIn,
+}) => {
+  const ada = await person(browser, await makeUser("Ada"), signIn);
+  const bo = await person(browser, await makeUser("Bo"), signIn);
+  const cy = await person(browser, await makeUser("Cy"), signIn);
+  const dee = await person(browser, await makeUser("Dee"), signIn);
+  try {
+    const code = await createRoom(ada.page, "shared");
+    // The host turns the passcode on: four digits appear, and they can set their own.
+    const control = ada.page.getByTestId("passcode-control");
+    await control.getByTestId("passcode-switch").click();
+    const digits = control.getByTestId("passcode-digits");
+    await expect(digits).toHaveValue(/^\d{4}$/);
+    await digits.fill("4821");
+    await expect(control).toContainText("Friends enter these 4 digits");
+    // Saved: still there after a reload.
+    await expect(async () => {
+      await ada.page.reload();
+      await expect(ada.page.getByTestId("passcode-digits")).toHaveValue("4821", { timeout: 2000 });
+    }).toPass({ timeout: 15_000 });
+
+    // Bo, with the code: the passcode screen. A wrong passcode is explained; the right one joins.
+    await joinWithCode(bo.page, code);
+    const pass = bo.page.getByLabel("Enter the room's passcode");
+    await expect(pass).toBeVisible();
+    if (process.env.SHOTS) await bo.page.screenshot({ path: `${process.env.SHOTS}/pass-join.png` });
+    await pass.fill("1111");
+    await expect(bo.page.locator("#join-error")).toContainText("4 tries left");
+    await pass.fill("4821");
+    await expect(bo.page.getByTestId("waiting-room")).toBeVisible();
+    await expect(bo.page.getByText("This room has a passcode.")).toBeVisible();
+    await expect(ada.page.getByTestId("participants").getByRole("listitem")).toHaveCount(2);
+
+    // Cy has no passcode and asks: the host sees Cy listed (no pop-up) and admits.
+    await cy.page.goto(`/room/${code}`);
+    await cy.page.getByRole("button", { name: /^Ask .* to let you in$/ }).click();
+    await expect(cy.page.getByTestId("join-waiting")).toBeVisible();
+    const asking = ada.page.getByTestId("asking-list");
+    await expect(asking).toContainText("cy");
+    if (process.env.SHOTS)
+      await ada.page.screenshot({ path: `${process.env.SHOTS}/pass-waiting.png`, fullPage: true });
+    await expect(ada.page.getByTestId("join-requests")).toHaveCount(0);
+    await asking.getByRole("button", { name: /^Admit/ }).click();
+    await expect(cy.page.getByTestId("waiting-room")).toBeVisible({ timeout: 15_000 });
+    await expect(ada.page.getByTestId("participants").getByRole("listitem")).toHaveCount(3);
+
+    // After the start: the lock in the room bar shows the passcode and who's quietly asking.
+    await start(ada.page);
+    await ada.page.goto(`/room/${code}?e2e=1`);
+    await ready(ada.page);
+    const lock = ada.page.getByTestId("room-lock");
+    await expect(lock).toContainText("4821");
+    await dee.page.goto(`/room/${code}`);
+    await dee.page.getByRole("button", { name: /^Ask .* to let you in$/ }).click();
+    await expect(lock).toHaveAccessibleName("Passcode on, 1 asking to join");
+    await expect(ada.page.getByTestId("join-requests")).toHaveCount(0); // no pop-up
+    await lock.click();
+    if (process.env.SHOTS) await ada.page.screenshot({ path: `${process.env.SHOTS}/pass-bar.png` });
+    await ada.page
+      .getByTestId("asking-list")
+      .getByRole("button", { name: /^Admit/ })
+      .click();
+    await expect(dee.page.getByTestId("workspace")).toHaveAttribute("data-status", "ready", {
+      timeout: 30_000,
+    });
+
+    // Turned off from the room bar: the lock opens.
+    await ada.page.getByTestId("passcode-switch").click();
+    await expect(lock).toHaveAccessibleName("Passcode off");
+  } finally {
+    await Promise.all([ada, bo, cy, dee].map((p) => p.close()));
+  }
+});

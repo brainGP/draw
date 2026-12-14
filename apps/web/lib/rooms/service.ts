@@ -1,4 +1,5 @@
 import "server-only";
+import { timingSafeEqual } from "node:crypto";
 import { trusted, Types, type ClientSession } from "mongoose";
 import { ApiError } from "@/lib/api/errors";
 import type { CurrentUser } from "@/lib/auth/session";
@@ -61,11 +62,17 @@ type JoinRequest = {
   image: string | null;
   at: Date;
   status: "pending" | "declined";
+  quiet?: boolean;
 };
-export type LeanRoom = Omit<RoomDoc, "participants" | "requests" | "game"> & {
+export type LeanRoom = Omit<
+  RoomDoc,
+  "participants" | "requests" | "game" | "passcode" | "passcodeTries"
+> & {
   _id: Types.ObjectId;
   participants: Participant[];
   requests?: JoinRequest[];
+  passcode?: string | null;
+  passcodeTries?: { userId: Types.ObjectId; fails: number }[];
   game?: StoredGame | null;
   createdAt: Date;
   updatedAt: Date;
@@ -153,7 +160,10 @@ export function toRoomDTO(r: LeanRoom, now = new Date(), viewer?: string): RoomD
         userId: q.userId.toString(),
         name: q.name || "Someone",
         image: q.image ?? null,
+        quiet: !!q.quiet,
       })),
+    locked: !!r.passcode,
+    passcode: viewer && viewer === r.hostId.toString() ? (r.passcode ?? null) : null,
     round: r.round ?? 0,
     totalRounds: r.totalRounds ?? 0,
     roundEndsAt: r.roundEndsAt ? r.roundEndsAt.toISOString() : null,
@@ -626,6 +636,7 @@ export async function findRoomByCode(
       people: room.participants.length,
       joinable: joinableReason(room) === null,
       needsApproval: needsApproval(room),
+      locked: !!room.passcode,
       request: room.requests?.find((q) => q.userId.toString() === userId)?.status ?? null,
     },
   };
@@ -723,11 +734,85 @@ function needsApproval(room: LeanRoom) {
 }
 
 const MAX_REQUESTS = 20;
+const ROOM_CHANGED = "The room changed. Try again.";
 
+/**
+ * Adds (or renews) this person's request to join. `quiet`: asked while the room has a
+ * passcode, so the host sees it listed without a pop-up. False when the room changed first.
+ */
+async function askHost(
+  room: LeanRoom,
+  user: CurrentUser,
+  me: Types.ObjectId,
+  quiet: boolean,
+): Promise<boolean> {
+  const mine = room.requests?.find((q) => q.userId.equals(me));
+  if (mine?.status === "pending" && !!mine.quiet === quiet) return true;
+  const others = (room.requests ?? []).filter((q) => !q.userId.equals(me));
+  if (others.filter((q) => q.status === "pending").length >= MAX_REQUESTS)
+    throw ApiError.conflict("Too many people are waiting to join. Try again soon.");
+  const asked = await Room.findOneAndUpdate(
+    { _id: room._id, rev: room.rev },
+    {
+      $set: {
+        requests: [
+          ...others,
+          {
+            userId: me,
+            name: displayName(user),
+            image: user.image,
+            at: new Date(),
+            status: "pending",
+            quiet,
+          },
+        ],
+      },
+      $inc: { rev: 1 },
+    },
+    { returnDocument: "after" },
+  ).lean<LeanRoom>();
+  return !!asked;
+}
+
+/** Wrong passcodes someone may enter before they can only ask the host. */
+export const PASSCODE_TRIES = 5;
+
+/** Compares two 4-digit passcodes in constant time. */
+function samePasscode(given: string, actual: string): boolean {
+  const a = Buffer.from(given.padEnd(4).slice(0, 4));
+  const b = Buffer.from(actual.padEnd(4).slice(0, 4));
+  return given.length === actual.length && timingSafeEqual(a, b);
+}
+
+async function recordWrongPasscode(roomId: Types.ObjectId, me: Types.ObjectId) {
+  const r = await Room.updateOne(
+    { _id: roomId, "passcodeTries.userId": me },
+    { $inc: { "passcodeTries.$.fails": 1 } },
+  );
+  if (r.matchedCount) return;
+  await Room.updateOne(
+    { _id: roomId, "passcodeTries.userId": trusted({ $ne: me }) },
+    { $push: { passcodeTries: { userId: me, fails: 1 } } },
+  );
+}
+
+type JoinResult =
+  { room: RoomDTO } | { pending: true; code: string } | { passcode: true; code: string };
+
+/**
+ * Joins by code.
+ * - A room with a passcode: the right passcode lets you straight in (before or after the
+ *   start); without one you're asked for it (`passcode: true`), or with `ask` you ask the
+ *   host, who sees you in the room's list without a pop-up. A few wrong passcodes and you
+ *   can only ask.
+ * - Without a passcode: the waiting room is open to anyone with the code; after the start
+ *   you ask and the host gets a pop-up.
+ */
 export async function joinRoom(
   user: CurrentUser,
   rawCode: string,
-): Promise<{ room: RoomDTO } | { pending: true; code: string }> {
+  opts: { passcode?: string; ask?: boolean } = {},
+): Promise<JoinResult> {
   const code = normalizeRoomCode(rawCode);
   if (!code) throw ApiError.badRequest("Room codes are 8 letters and numbers, like K7MQ-2XDP");
   await connectDB();
@@ -742,33 +827,40 @@ export async function joinRoom(
     const why = joinableReason(room);
     if (why) throw ApiError.conflict(why);
 
+    if (room.passcode) {
+      if (opts.passcode === undefined) {
+        if (!opts.ask) return { passcode: true, code: room.code };
+        if (!(await askHost(room, user, me, true))) continue;
+        return { pending: true, code: room.code };
+      }
+      const fails = room.passcodeTries?.find((t) => t.userId.equals(me))?.fails ?? 0;
+      if (fails >= PASSCODE_TRIES)
+        throw ApiError.forbidden("Too many wrong passcodes. Ask the host to let you in.");
+      if (!samePasscode(opts.passcode, room.passcode)) {
+        await recordWrongPasscode(room._id, me);
+        const left = PASSCODE_TRIES - fails - 1;
+        throw ApiError.forbidden(
+          left > 0
+            ? `That passcode isn't right. ${left} ${left === 1 ? "try" : "tries"} left.`
+            : "That passcode isn't right. Ask the host to let you in.",
+        );
+      }
+      // The right passcode: in, as if the host had said yes.
+      try {
+        const updated = await admit(room, user.id, new Date(), {
+          name: displayName(user),
+          image: user.image ?? null,
+        });
+        return { room: toRoomDTO(updated, undefined, user.id) };
+      } catch (err) {
+        if (err instanceof ApiError && err.message === ROOM_CHANGED) continue;
+        throw err;
+      }
+    }
+
     if (needsApproval(room)) {
       // Started: ask the host. Asking again after a "no" asks again.
-      const mine = room.requests?.find((q) => q.userId.equals(me));
-      if (mine?.status === "pending") return { pending: true, code: room.code };
-      const others = (room.requests ?? []).filter((q) => !q.userId.equals(me));
-      if (others.filter((q) => q.status === "pending").length >= MAX_REQUESTS)
-        throw ApiError.conflict("Too many people are waiting to join. Try again soon.");
-      const asked = await Room.findOneAndUpdate(
-        { _id: room._id, rev: room.rev },
-        {
-          $set: {
-            requests: [
-              ...others,
-              {
-                userId: me,
-                name: displayName(user),
-                image: user.image,
-                at: new Date(),
-                status: "pending",
-              },
-            ],
-          },
-          $inc: { rev: 1 },
-        },
-        { returnDocument: "after" },
-      ).lean<LeanRoom>();
-      if (!asked) continue;
+      if (!(await askHost(room, user, me, false))) continue;
       return { pending: true, code: room.code };
     }
 
@@ -870,6 +962,20 @@ export async function roomAction(
       if (input.userId === user.id) throw ApiError.badRequest("Use Leave to leave your own room");
       return dto(
         await cas({ $pull: { participants: { userId: new Types.ObjectId(input.userId) } } }),
+      );
+    }
+
+    case "passcode": {
+      hostOnly();
+      if (room.status === "ended") throw ApiError.conflict("This room has ended");
+      // Off: everyone starts fresh with their tries.
+      return dto(
+        await cas({
+          $set: {
+            passcode: input.passcode,
+            ...(input.passcode === null ? { passcodeTries: [] } : {}),
+          },
+        }),
       );
     }
 
@@ -994,23 +1100,28 @@ export async function roomAction(
  * Lets in someone who asked after the start: the shared canvas (as an editor), or in a
  * side-by-side room a canvas of their own that everyone else can watch (and theirs too).
  */
-async function admit(room: LeanRoom, userId: string, now: Date): Promise<LeanRoom> {
+async function admit(
+  room: LeanRoom,
+  userId: string,
+  now: Date,
+  /** Let in without a request (the right passcode): who they are. */
+  direct?: { name: string; image: string | null },
+): Promise<LeanRoom> {
   const who = new Types.ObjectId(userId);
   const requests = (room.requests ?? []).filter((q) => !q.userId.equals(who));
-  const req = room.requests?.find((q) => q.userId.equals(who) && q.status === "pending");
+  const req = direct ?? room.requests?.find((q) => q.userId.equals(who) && q.status === "pending");
   const cas = async (update: Record<string, unknown>, session?: ClientSession) => {
     const res = await Room.findOneAndUpdate(
       { _id: room._id, rev: room.rev },
       { ...update, $inc: { rev: 1 } },
       { returnDocument: "after", session },
     ).lean<LeanRoom>();
-    if (!res) throw ApiError.conflict("The room changed. Try again.");
+    if (!res) throw ApiError.conflict(ROOM_CHANGED);
     return res;
   };
   if (isParticipant(room, userId)) return cas({ $set: { requests } });
   if (!req) throw ApiError.notFound("They're not waiting any more");
-  if (!needsApproval(room) || room.mode === "relay")
-    throw ApiError.conflict("This room can't take anyone new now");
+  if (joinableReason(room)) throw ApiError.conflict("This room can't take anyone new now");
   if (room.participants.length >= ROOM_MAX_PARTICIPANTS)
     throw ApiError.conflict(`This room is full (${ROOM_MAX_PARTICIPANTS} people).`);
   const used = new Set(room.participants.map((p) => p.color));
@@ -1024,6 +1135,10 @@ async function admit(room: LeanRoom, userId: string, now: Date): Promise<LeanRoo
     color,
     joinedAt: now,
   };
+
+  // Not started: into the waiting room, like anyone joining with the code.
+  if (room.status === "lobby")
+    return cas({ $push: { participants: { ...person, canvasId: null } }, $set: { requests } });
 
   if (room.mode === "shared") {
     const shared = room.participants[0]?.canvasId ?? null;
