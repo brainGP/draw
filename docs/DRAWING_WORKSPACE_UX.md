@@ -582,3 +582,15 @@ The stroke is copied to each layer as its own ops in the same transaction, so on
 - the outgoing phrase lifts away and the next springs in, the sparkle twirls, and the pill eases to the new width;
 - it pauses in background tabs and stays still with reduced motion;
 - screen readers get the first phrase only.
+
+## Tool types from the rail (2026-12-14)
+
+Tools that come in types (Brush, Eraser, Select, Paint bucket) carry a small corner mark in the tool rail and the phone dock.
+- **First click:** picks the tool and opens nothing, so switching tools stays one quick click.
+- **Click on the tool in use** (or Enter on it): opens its types beside it. The rail's menu opens to the right; the phone dock's opens above.
+  - **Brush:** the brush families, each opening its brushes beside it (on hover, tap or →). This is the same menu as the brush bar's.
+  - **Eraser:** the erasers, plus "Erases: This layer / All layers".
+  - **Select:** "Select from: This layer / All layers".
+  - **Paint bucket:** Solid / Gradient / Radial.
+
+Click-to-open rather than hover, because hover flyouts on a rail close when the pointer cuts the corner and don't exist on touch. The tooltip still shows on hover, and says "click for types" on the tool in use. Tools without types (lasso, eyedropper, move view) never open a menu. `brushes.spec.ts` covers this at desktop and phone sizes.

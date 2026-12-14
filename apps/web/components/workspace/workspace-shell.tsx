@@ -39,7 +39,14 @@ import {
   ZoomOut,
 } from "lucide-react";
 import { createDrawingStartedNotifier, syncDrawingStarted } from "@/lib/drawing/drawing-started";
-import { IMAGE_LAYER_BLOCK, Studio, type StudioState, type ToolId } from "@/lib/drawing/studio";
+import {
+  IMAGE_LAYER_BLOCK,
+  Studio,
+  type FillSettings,
+  type StudioState,
+  type ToolId,
+} from "@/lib/drawing/studio";
+import { hex } from "@/lib/drawing/color";
 import { CanvasHome } from "./canvas-home";
 import { PaintCover } from "./paint-cover";
 import {
@@ -57,10 +64,18 @@ import { ProjectResponse, type ProjectDTO } from "@/lib/projects/schemas";
 import type { RoomConnection } from "@/lib/rooms/connection";
 import { cn } from "@/lib/utils";
 import { ExportDialog } from "./export-dialog";
-import { FillOptionsBar, FillSettingsFields, FillStylePicker } from "./fill-options";
+import {
+  FILL_STYLES,
+  FillOptionsBar,
+  FillSettingsFields,
+  FillStylePicker,
+  StyleSwatch,
+} from "./fill-options";
 import { BrushCursor } from "./brush-cursor";
 import {
+  BrushFamilyItems,
   BrushMenu,
+  BrushPresetItems,
   ColorPair,
   ColorPanel,
   LayersPanel,
@@ -387,7 +402,7 @@ export function WorkspaceShell({
           className="absolute top-1/2 left-3 z-10 hidden -translate-y-1/2 flex-col items-center gap-1 rounded-full bg-paper p-1.5 md:flex [@media(max-height:560px)]:top-[76px] [@media(max-height:560px)]:translate-y-0 [@media(max-height:560px)]:gap-0"
         >
           {TOOLS.map((t) => (
-            <ToolButton key={t.id} studio={studio} state={state} tool={t} />
+            <ToolButton key={t.id} studio={studio} state={state} tool={t} presets={presets} />
           ))}
           <div
             className="my-1 h-px w-6 bg-midnight/10 [@media(max-height:440px)]:my-0.5!"
@@ -498,6 +513,7 @@ export function WorkspaceShell({
           <PhoneDock
             studio={studio}
             state={state}
+            presets={presets}
             onColor={() => setSheet("color")}
             onLayers={() => setSheet("layers")}
           />
@@ -1403,41 +1419,196 @@ function BarButton({
 
 /* ------------------------------------------------------------------ tools */
 
+/** Tools that come in types: tapping the tool in use opens them beside it. */
+const TYPED_TOOLS = new Set<ToolId>(["brush", "eraser", "select", "fill"]);
+
+/**
+ * A tool in the rail (or the phone dock). Tools with types (brush, eraser, select, fill)
+ * show a small corner mark: the first click picks the tool, a click on the tool in use opens
+ * its types beside it, the same menu as the brush bar's (brush families open their brushes on
+ * hover, tap or →). Click-to-open, not hover: hover menus on a rail close when the pointer
+ * cuts the corner and don't exist on touch.
+ */
 function ToolButton({
   studio,
   state,
   tool,
+  presets,
   compact,
 }: {
   studio: Studio;
   state: StudioState;
   tool: (typeof TOOLS)[number];
+  presets: readonly Engine.BrushPreset[];
   compact?: boolean;
 }) {
+  const [open, setOpen] = useState(false);
   const active = state.tool === tool.id;
   const Icon = tool.icon;
   const disabled = state.readOnly && tool.id !== "hand";
   const combo = useShortcut(tool.id);
+  const typed =
+    TYPED_TOOLS.has(tool.id) &&
+    !state.readOnly &&
+    (presets.length > 0 || (tool.id !== "brush" && tool.id !== "eraser"));
+  const button = (
+    <button
+      type="button"
+      aria-label={combo ? `${tool.label} (${comboText(combo)})` : tool.label}
+      aria-pressed={active}
+      disabled={disabled}
+      data-tool={tool.id}
+      // Typed tools: a press on a tool not in use picks it and keeps the menu shut.
+      onPointerDown={(e) => {
+        if (typed && !active && e.button === 0) e.preventDefault();
+      }}
+      onKeyDown={(e) => {
+        if (typed && !active && (e.key === "Enter" || e.key === " " || e.key === "ArrowDown")) {
+          e.preventDefault();
+          studio.setTool(tool.id);
+        }
+      }}
+      onClick={() => {
+        if (!active || !typed) studio.setTool(tool.id);
+      }}
+      className={cn(
+        "relative flex shrink-0 items-center justify-center rounded-full transition-colors disabled:opacity-30",
+        compact
+          ? "size-11 max-[359px]:size-10"
+          : // Touch screens (tablets) with room for it: 48 px, easy for a finger.
+            "size-11 [@media(max-height:440px)]:size-8! [@media(max-height:560px)]:size-9 [@media(pointer:coarse)_and_(min-height:700px)]:size-12",
+        active ? "bg-midnight text-sunshine" : "hover:bg-daylight",
+        open && "ring-2 ring-sunshine ring-offset-2 ring-offset-paper",
+      )}
+    >
+      <Icon size={20} className="[@media(pointer:coarse)_and_(min-height:700px)]:size-[22px]" />
+      {typed && (
+        // The corner mark: this tool has types.
+        <svg
+          aria-hidden
+          viewBox="0 0 6 6"
+          className={cn(
+            "absolute right-[5px] bottom-[5px] size-[5px]",
+            active ? "fill-sunshine/80" : "fill-midnight/35",
+          )}
+        >
+          <path d="M6 0 V6 H0 Z" />
+        </svg>
+      )}
+    </button>
+  );
+  const hint = typed && active ? `${tool.label}: click for types` : tool.label;
+  if (!typed)
+    return (
+      <Hint label={tool.label} shortcut={tool.id} side={compact ? "top" : "right"}>
+        {button}
+      </Hint>
+    );
   return (
-    <Hint label={tool.label} shortcut={tool.id} side={compact ? "top" : "right"}>
-      <button
-        type="button"
-        aria-label={combo ? `${tool.label} (${comboText(combo)})` : tool.label}
-        aria-pressed={active}
-        disabled={disabled}
-        onClick={() => studio.setTool(tool.id)}
-        className={cn(
-          "flex shrink-0 items-center justify-center rounded-full transition-colors disabled:opacity-30",
-          compact
-            ? "size-11 max-[359px]:size-10"
-            : // Touch screens (tablets) with room for it: 48 px, easy for a finger.
-              "size-11 [@media(max-height:440px)]:size-8! [@media(max-height:560px)]:size-9 [@media(pointer:coarse)_and_(min-height:700px)]:size-12",
-          active ? "bg-midnight text-sunshine" : "hover:bg-daylight",
-        )}
+    <DropdownMenu.Root open={open} onOpenChange={setOpen}>
+      <Hint label={hint} shortcut={tool.id} side={compact ? "top" : "right"}>
+        <DropdownMenu.Trigger asChild>{button}</DropdownMenu.Trigger>
+      </Hint>
+      <DropdownMenu.Portal>
+        <DropdownMenu.Content
+          side={compact ? "top" : "right"}
+          align={compact ? "center" : "start"}
+          sideOffset={compact ? 10 : 14}
+          collisionPadding={8}
+          data-testid={`tool-types-${tool.id}`}
+          className={cn(menuClasses.content, "w-60")}
+        >
+          <ToolTypes studio={studio} state={state} tool={tool.id} presets={presets} />
+        </DropdownMenu.Content>
+      </DropdownMenu.Portal>
+    </DropdownMenu.Root>
+  );
+}
+
+/** What a typed tool's menu offers: the same choices as its bar, as a list. */
+function ToolTypes({
+  studio,
+  state,
+  tool,
+  presets,
+}: {
+  studio: Studio;
+  state: StudioState;
+  tool: ToolId;
+  presets: readonly Engine.BrushPreset[];
+}) {
+  const radio = cn(menuClasses.item, "pr-3");
+  const mark = (
+    <DropdownMenu.ItemIndicator className="ml-auto">
+      <Check size={14} aria-hidden />
+    </DropdownMenu.ItemIndicator>
+  );
+  const reach = (value: "all" | "layer", onChange: (v: "all" | "layer") => void) => (
+    <DropdownMenu.RadioGroup value={value} onValueChange={(v) => onChange(v as "all" | "layer")}>
+      <DropdownMenu.RadioItem value="layer" className={radio}>
+        <Square size={16} aria-hidden />
+        This layer
+        {mark}
+      </DropdownMenu.RadioItem>
+      <DropdownMenu.RadioItem value="all" className={radio}>
+        <Layers size={16} aria-hidden />
+        All layers
+        {mark}
+      </DropdownMenu.RadioItem>
+    </DropdownMenu.RadioGroup>
+  );
+  if (tool === "brush")
+    return (
+      <>
+        <DropdownMenu.Label className={menuClasses.label}>Brushes</DropdownMenu.Label>
+        <BrushFamilyItems
+          studio={studio}
+          state={state}
+          presets={presets}
+          only={["pencils", "pens", "markers", "paint", "airbrush"]}
+        />
+      </>
+    );
+  if (tool === "eraser")
+    return (
+      <>
+        <DropdownMenu.Label className={menuClasses.label}>Erasers</DropdownMenu.Label>
+        <BrushPresetItems
+          studio={studio}
+          list={presets.filter((p) => p.family === "erasers")}
+          current={state.eraserId}
+        />
+        <DropdownMenu.Separator className={menuClasses.separator} />
+        <DropdownMenu.Label className={menuClasses.label}>Erases</DropdownMenu.Label>
+        {reach(state.eraseAll ? "all" : "layer", (v) => studio.setEraseAll(v === "all"))}
+      </>
+    );
+  if (tool === "select")
+    return (
+      <>
+        <DropdownMenu.Label className={menuClasses.label}>Select from</DropdownMenu.Label>
+        {reach(state.selectScope, (v) => studio.setSelectScope(v))}
+      </>
+    );
+  // Paint bucket
+  const a = hex(state.color);
+  const b = hex(state.secondaryColor);
+  return (
+    <>
+      <DropdownMenu.Label className={menuClasses.label}>Fill style</DropdownMenu.Label>
+      <DropdownMenu.RadioGroup
+        value={state.fill.style}
+        onValueChange={(v) => studio.setFill({ style: v as FillSettings["style"] })}
       >
-        <Icon size={20} className="[@media(pointer:coarse)_and_(min-height:700px)]:size-[22px]" />
-      </button>
-    </Hint>
+        {FILL_STYLES.map((f) => (
+          <DropdownMenu.RadioItem key={f.id} value={f.id} className={radio}>
+            <StyleSwatch style={f.id} a={a} b={b} />
+            {f.label}
+            {mark}
+          </DropdownMenu.RadioItem>
+        ))}
+      </DropdownMenu.RadioGroup>
+    </>
   );
 }
 
@@ -1452,11 +1623,13 @@ const PHONE_MAIN: ToolId[] = ["brush", "eraser", "fill", "select"];
 function PhoneDock({
   studio,
   state,
+  presets,
   onColor,
   onLayers,
 }: {
   studio: Studio;
   state: StudioState;
+  presets: readonly Engine.BrushPreset[];
   onColor: () => void;
   onLayers: () => void;
 }) {
@@ -1504,7 +1677,7 @@ function PhoneDock({
         className="flex items-center justify-between gap-0.5 rounded-full bg-paper p-1.5"
       >
         {main.map((t) => (
-          <ToolButton key={t.id} studio={studio} state={state} tool={t} compact />
+          <ToolButton key={t.id} studio={studio} state={state} tool={t} presets={presets} compact />
         ))}
         <button
           type="button"

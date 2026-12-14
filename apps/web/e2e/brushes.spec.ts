@@ -249,3 +249,111 @@ test("brush bar: long names and widest values never overlap", async ({
     }
   }
 });
+
+/**
+ * The tool rail: tools with types carry a corner mark. The first click picks the tool (no
+ * menu); a click on the tool in use opens its types beside it, the same choices as the bar.
+ */
+test("tool rail: a click on the tool in use opens its types beside it", async ({
+  page,
+  makeUser,
+  signIn,
+  seedProject,
+}) => {
+  test.setTimeout(90_000);
+  const ada = await makeUser("Ada");
+  const id = await seedProject(ada, { name: "Rail", canvasWidth: 1600, canvasHeight: 1000 });
+  await signIn(page, ada);
+  await page.goto(`/canvas/${id}?e2e=1`);
+  await expect(page.getByTestId("workspace")).toHaveAttribute("data-status", "ready", {
+    timeout: 45_000,
+  });
+  const rail = page.getByRole("navigation", { name: "Tools" }).first();
+  const tool = (name: string) => rail.locator(`[data-tool="${name}"]`);
+  const menus = page.getByRole("menu");
+  const shut = async () => {
+    await page.keyboard.press("Escape");
+    await page.keyboard.press("Escape");
+    await expect(menus).toHaveCount(0);
+    await expect(page.locator("body")).not.toHaveCSS("pointer-events", "none");
+  };
+  const bar = page.getByTestId("brush-menu").filter({ visible: true });
+
+  const r = (await rail.boundingBox())!;
+  // Eraser: the first click picks it and opens nothing…
+  await tool("eraser").click();
+  await expect(tool("eraser")).toHaveAttribute("aria-pressed", "true");
+  await expect(menus).toHaveCount(0);
+  // …the second opens its types to the right of the rail.
+  await tool("eraser").click();
+  const eraserMenu = page.getByTestId("tool-types-eraser");
+  await expect(eraserMenu).toBeVisible();
+  expect((await eraserMenu.boundingBox())!.x).toBeGreaterThan(r.x + r.width);
+  if (process.env.SHOTS) await page.screenshot({ path: `${SHOTS}/rail-eraser.png` });
+  await eraserMenu.getByRole("menuitem", { name: /^Soft eraser/ }).click();
+  await expect(bar).toHaveAccessibleName("Brush: Soft eraser");
+  await expect(page.locator("body")).not.toHaveCSS("pointer-events", "none");
+  await tool("eraser").click();
+  await page.getByRole("menuitemradio", { name: "All layers" }).click();
+  await expect(
+    page
+      .getByTestId("erase-reach")
+      .filter({ visible: true })
+      .getByRole("radio", { name: "All layers" }),
+  ).toHaveAttribute("aria-checked", "true");
+  await expect(menus).toHaveCount(0);
+
+  // Brush: the families, each opening its brushes beside it, as in the bar.
+  await tool("brush").click();
+  await expect(menus).toHaveCount(0);
+  await tool("brush").click();
+  const brushMenu = page.getByTestId("tool-types-brush");
+  await expect(brushMenu.locator("[data-family]")).toHaveCount(5);
+  await brushMenu.getByRole("menuitem", { name: /^Pens & ink/ }).hover();
+  const pens = menus.filter({ hasText: "Clean lines and lettering" });
+  await expect(pens.getByRole("menuitem")).toHaveCount(5);
+  if (process.env.SHOTS) await page.screenshot({ path: `${SHOTS}/rail-brush.png` });
+  await pens.getByRole("menuitem", { name: /^Brush pen/ }).click();
+  await expect(bar).toHaveAccessibleName("Brush: Brush pen");
+  await expect(menus).toHaveCount(0);
+
+  // Select: where it picks from.
+  await tool("select").click();
+  await tool("select").click();
+  await page.getByRole("menuitemradio", { name: "This layer" }).click();
+  await expect(
+    page.getByTestId("select-scope").getByRole("radio", { name: "This layer" }),
+  ).toHaveAttribute("aria-checked", "true");
+
+  // Paint bucket: the fill style.
+  await tool("fill").click();
+  await tool("fill").click();
+  await page.getByRole("menuitemradio", { name: /Gradient/ }).click();
+  await expect(page.getByRole("radio", { name: /Gradient/ }).first()).toHaveAttribute(
+    "aria-checked",
+    "true",
+  );
+
+  // Tools without types never open a menu; the keyboard opens the tool in use's types.
+  await tool("hand").click();
+  await tool("hand").click();
+  await expect(menus).toHaveCount(0);
+  await tool("brush").click();
+  await tool("brush").focus();
+  await page.keyboard.press("Enter");
+  await expect(page.getByTestId("tool-types-brush")).toBeVisible();
+  await shut();
+
+  // Phones: the same, opening above the dock.
+  await page.setViewportSize({ width: 390, height: 844 });
+  const dock = page.getByRole("navigation", { name: "Tools" }).last();
+  const dockTop = (await dock.boundingBox())!.y;
+  await dock.locator('[data-tool="eraser"]').click();
+  await dock.locator('[data-tool="eraser"]').click();
+  const up = page.getByTestId("tool-types-eraser");
+  await expect(up).toBeVisible();
+  expect((await up.boundingBox())!.y + (await up.boundingBox())!.height).toBeLessThanOrEqual(
+    dockTop + 1,
+  );
+  await shut();
+});

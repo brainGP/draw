@@ -400,64 +400,102 @@ export function BrushMenu({
           className={cn(menuClasses.content, "w-60")}
         >
           <DropdownMenu.Label className={menuClasses.label}>Brushes</DropdownMenu.Label>
-          {FAMILIES.map((f) => {
-            const list = presets.filter((p) => p.family === f.id);
-            if (list.length === 0) return null;
-            const here = list.find((p) => p.id === current);
-            const shown =
-              here ??
-              list.find((p) => p.id === (f.id === "erasers" ? state.eraserId : state.brushId)) ??
-              list[0];
-            return (
-              <DropdownMenu.Sub key={f.id}>
-                <DropdownMenu.SubTrigger
-                  className={cn(menuClasses.item, "h-12 pr-2.5 data-[state=open]:bg-paper/15")}
-                  data-family={f.id}
-                >
-                  <BrushGlyph id={shown.id} light />
-                  <span className="flex min-w-0 flex-1 flex-col leading-tight">
-                    <span>{f.name}</span>
-                    <span className="truncate text-[11px] font-medium text-paper/60">
-                      {here ? here.name : `${list.length} brushes`}
-                    </span>
-                  </span>
-                  {here && (
-                    <span className="size-1.5 shrink-0 rounded-full bg-sunshine" aria-hidden />
-                  )}
-                  <ChevronRight size={15} aria-hidden className="shrink-0 text-paper/60" />
-                </DropdownMenu.SubTrigger>
-                <DropdownMenu.Portal>
-                  <DropdownMenu.SubContent
-                    sideOffset={6}
-                    alignOffset={-6}
-                    collisionPadding={8}
-                    className={cn(menuClasses.content, "w-72 max-w-[calc(100vw-16px)]")}
-                  >
-                    <DropdownMenu.Label className={menuClasses.label}>
-                      {f.name} · {f.hint}
-                    </DropdownMenu.Label>
-                    {list.map((p) => (
-                      <DropdownMenu.Item
-                        key={p.id}
-                        className={cn(menuClasses.item, "h-auto min-h-12 rounded-[20px] py-2")}
-                        onSelect={() => studio.setPreset(p.id)}
-                      >
-                        <BrushGlyph id={p.id} light />
-                        <span className="flex min-w-0 flex-1 flex-col leading-tight">
-                          <span>{p.name}</span>
-                          <span className="text-[11.5px] font-medium text-paper/60">{p.hint}</span>
-                        </span>
-                        {current === p.id && <Check size={14} aria-hidden className="shrink-0" />}
-                      </DropdownMenu.Item>
-                    ))}
-                  </DropdownMenu.SubContent>
-                </DropdownMenu.Portal>
-              </DropdownMenu.Sub>
-            );
-          })}
+          <BrushFamilyItems studio={studio} state={state} presets={presets} />
         </DropdownMenu.Content>
       </DropdownMenu.Portal>
     </DropdownMenu.Root>
+  );
+}
+
+/**
+ * The brush families as menu rows; each opens its brushes beside it (on hover, tap or →).
+ * Shared by the brush bar's menu and the tool rail's Brush flyout. `only`: these families.
+ */
+export function BrushFamilyItems({
+  studio,
+  state,
+  presets,
+  only,
+}: {
+  studio: Studio;
+  state: StudioState;
+  presets: readonly Engine.BrushPreset[];
+  only?: readonly Engine.BrushFamilyId[];
+}) {
+  const current = state.tool === "eraser" ? state.eraserId : state.brushId;
+  return (
+    <>
+      {FAMILIES.filter((f) => !only || only.includes(f.id)).map((f) => {
+        const list = presets.filter((p) => p.family === f.id);
+        if (list.length === 0) return null;
+        const here = list.find((p) => p.id === current);
+        const shown =
+          here ??
+          list.find((p) => p.id === (f.id === "erasers" ? state.eraserId : state.brushId)) ??
+          list[0];
+        return (
+          <DropdownMenu.Sub key={f.id}>
+            <DropdownMenu.SubTrigger
+              className={cn(menuClasses.item, "h-12 pr-2.5 data-[state=open]:bg-paper/15")}
+              data-family={f.id}
+            >
+              <BrushGlyph id={shown.id} light />
+              <span className="flex min-w-0 flex-1 flex-col leading-tight">
+                <span>{f.name}</span>
+                <span className="truncate text-[11px] font-medium text-paper/60">
+                  {here ? here.name : `${list.length} brushes`}
+                </span>
+              </span>
+              {here && <span className="size-1.5 shrink-0 rounded-full bg-sunshine" aria-hidden />}
+              <ChevronRight size={15} aria-hidden className="shrink-0 text-paper/60" />
+            </DropdownMenu.SubTrigger>
+            <DropdownMenu.Portal>
+              <DropdownMenu.SubContent
+                sideOffset={6}
+                alignOffset={-6}
+                collisionPadding={8}
+                className={cn(menuClasses.content, "w-72 max-w-[calc(100vw-16px)]")}
+              >
+                <DropdownMenu.Label className={menuClasses.label}>
+                  {f.name} · {f.hint}
+                </DropdownMenu.Label>
+                <BrushPresetItems studio={studio} list={list} current={current} />
+              </DropdownMenu.SubContent>
+            </DropdownMenu.Portal>
+          </DropdownMenu.Sub>
+        );
+      })}
+    </>
+  );
+}
+
+/** One menu row per brush: a sample stroke, its name and what it's for; ✓ on the current one. */
+export function BrushPresetItems({
+  studio,
+  list,
+  current,
+}: {
+  studio: Studio;
+  list: readonly Engine.BrushPreset[];
+  current: string;
+}) {
+  return (
+    <>
+      {list.map((p) => (
+        <DropdownMenu.Item
+          key={p.id}
+          className={cn(menuClasses.item, "h-auto min-h-12 rounded-[20px] py-2")}
+          onSelect={() => studio.setPreset(p.id)}
+        >
+          <BrushGlyph id={p.id} light />
+          <span className="flex min-w-0 flex-1 flex-col leading-tight">
+            <span>{p.name}</span>
+            <span className="text-[11.5px] font-medium text-paper/60">{p.hint}</span>
+          </span>
+          {current === p.id && <Check size={14} aria-hidden className="shrink-0" />}
+        </DropdownMenu.Item>
+      ))}
+    </>
   );
 }
 

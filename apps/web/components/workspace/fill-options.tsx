@@ -9,14 +9,22 @@ import { Slider } from "./panels";
 import { iconButtonClasses } from "@/components/ui/icon-button";
 import { Spinner } from "@/components/ui/spinner";
 
-const STYLES: { id: FillSettings["style"]; label: string }[] = [
+export const FILL_STYLES: { id: FillSettings["style"]; label: string }[] = [
   { id: "solid", label: "Solid" },
   { id: "linear", label: "Gradient" },
   { id: "radial", label: "Radial" },
 ];
 
 /** A small swatch of what each style paints with the current colour pair. */
-function StyleSwatch({ style, a, b }: { style: FillSettings["style"]; a: string; b: string }) {
+export function StyleSwatch({
+  style,
+  a,
+  b,
+}: {
+  style: FillSettings["style"];
+  a: string;
+  b: string;
+}) {
   const bg =
     style === "solid"
       ? a
@@ -46,7 +54,7 @@ export function FillStylePicker({
   const b = hex(state.secondaryColor);
   return (
     <div role="radiogroup" aria-label="Fill style" className="flex min-w-0 gap-1">
-      {STYLES.map((s) => {
+      {FILL_STYLES.map((s) => {
         const on = state.fill.style === s.id;
         return (
           <button
