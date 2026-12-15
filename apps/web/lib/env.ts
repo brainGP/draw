@@ -14,6 +14,11 @@ const ServerEnv = z.object({
     .string()
     .regex(/^[A-Za-z0-9_-]{1,38}$/, "MONGODB_DB must be a plain database name")
     .default("drawtogether"),
+  /**
+   * Connections per server instance (MongoDB driver pool). Each live stroke slice uses a
+   * connection for a few milliseconds; raise it for busy instances (see docs/PERFORMANCE.md).
+   */
+  MONGODB_MAX_POOL_SIZE: z.coerce.number().int().min(1).max(500).default(10),
 });
 
 export type ServerEnv = z.infer<typeof ServerEnv>;

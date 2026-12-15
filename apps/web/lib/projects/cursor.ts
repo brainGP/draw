@@ -1,6 +1,7 @@
 import "server-only";
 import { createHmac, hkdfSync, timingSafeEqual } from "node:crypto";
 import { z } from "zod";
+import "@/lib/zod-browser";
 import { ApiError } from "@/lib/api/errors";
 import { API_SORTS, NAME_MAX, type ApiSortKey } from "./constants";
 

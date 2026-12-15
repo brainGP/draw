@@ -472,17 +472,51 @@ async function endGame(room: LeanRoom, now: Date): Promise<LeanRoom> {
   return ended;
 }
 
-/** A player's move in a game (vote, guess, submit, done, reveal-next). */
+type GameMove = Extract<
+  RoomActionInput,
+  { action: "vote" | "guess" | "submit" | "done" | "reveal-next" | "tie-break" }
+>;
+
+/** Tries for one move: everyone in a 16-player game may vote at the same instant. */
+const GAME_MOVE_ATTEMPTS = 24;
+
+/**
+ * A player's move in a game (vote, guess, submit, done, reveal-next, tie-break). Moves are
+ * compare-and-set on the room's revision; when someone else's move landed first, the room is
+ * read again and the move applied on top (it's still checked against the new state, so a
+ * move that became too late is refused). Without this, most of a room voting together got
+ * "The room changed" and lost their vote.
+ */
 async function gameAction(
   room: LeanRoom,
   userId: string,
   isHost: boolean,
-  input: Extract<
-    RoomActionInput,
-    { action: "vote" | "guess" | "submit" | "done" | "reveal-next" | "tie-break" }
-  >,
+  input: GameMove,
   now: Date,
 ): Promise<LeanRoom> {
+  let current = room;
+  for (let attempt = 0; attempt < GAME_MOVE_ATTEMPTS; attempt++) {
+    if (attempt > 0) {
+      // A little random wait spreads the retries of a crowd apart.
+      await new Promise((r) => setTimeout(r, Math.random() * 4 * Math.min(attempt, 6)));
+      const fresh = await loadRoomFresh(room._id, new Date());
+      if (!fresh) throw ApiError.notFound("Room not found");
+      current = fresh;
+    }
+    const done = await gameActionOnce(current, userId, isHost, input, attempt ? new Date() : now);
+    if (done) return done;
+  }
+  throw ApiError.conflict(ROOM_CHANGED);
+}
+
+/** One try at a move; null when the room changed underneath it. */
+async function gameActionOnce(
+  room: LeanRoom,
+  userId: string,
+  isHost: boolean,
+  input: GameMove,
+  now: Date,
+): Promise<LeanRoom | null> {
   const ctx = gameCtxOf(room);
   const state = gameStateOf(room);
   if (!ctx || !state) throw ApiError.conflict("This room isn't playing a game");
@@ -606,7 +640,7 @@ async function gameAction(
     { $set: { game: storedGame(next) }, $inc: { rev: 1 } },
     { returnDocument: "after" },
   ).lean<LeanRoom>();
-  if (!updated) throw ApiError.conflict("The room changed. Try again.");
+  if (!updated) return null;
   // Everyone done? The phase moves on now.
   return (await freshGame(updated, now)) ?? updated;
 }
@@ -828,6 +862,9 @@ type JoinResult =
  * - Without a passcode: the waiting room is open to anyone with the code; after the start
  *   you ask and the host gets a pop-up.
  */
+/** Tries for one join (see joinRoom): enough for a full room joining together. */
+const ROOM_JOIN_ATTEMPTS = 24;
+
 export async function joinRoom(
   user: CurrentUser,
   rawCode: string,
@@ -837,7 +874,11 @@ export async function joinRoom(
   if (!code) throw ApiError.badRequest("Room codes are 8 letters and numbers, like K7MQ-2XDP");
   await connectDB();
   const me = new Types.ObjectId(user.id);
-  for (let attempt = 0; attempt < 4; attempt++) {
+  // A whole class may tap the code at once: each join is compare-and-set on the room, so
+  // retry (spread out a little) until everyone is in or the room is full.
+  for (let attempt = 0; attempt < ROOM_JOIN_ATTEMPTS; attempt++) {
+    if (attempt > 0)
+      await new Promise((r) => setTimeout(r, Math.random() * 4 * Math.min(attempt, 6)));
     const room = await Room.findOne({
       code,
       expiresAt: trusted({ $gt: new Date() }),

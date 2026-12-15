@@ -1,4 +1,5 @@
 import type { z } from "zod";
+import "@/lib/zod-browser";
 import { ApiError, isApiErrorBody } from "@/lib/api/errors";
 
 export type ApiFetchOptions<S extends z.ZodType> = {

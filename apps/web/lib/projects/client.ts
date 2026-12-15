@@ -8,6 +8,7 @@ import {
   type InfiniteData,
 } from "@tanstack/react-query";
 import { z } from "zod";
+import "@/lib/zod-browser";
 import { deleteLocalDrawing } from "@/lib/drawing/local-data";
 import { apiFetch } from "@/lib/api/api-fetch";
 import type { ApiSortKey, ProjectScope } from "./constants";

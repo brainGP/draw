@@ -17,11 +17,11 @@ const cache: Cache = (globalForMongoose.__mongoose ??= { conn: null, promise: nu
 export async function connectDB(): Promise<typeof mongoose> {
   if (cache.conn) return cache.conn;
   if (!cache.promise) {
-    const { MONGODB_URI, MONGODB_DB } = serverEnv();
+    const { MONGODB_URI, MONGODB_DB, MONGODB_MAX_POOL_SIZE } = serverEnv();
     cache.promise = mongoose
       .connect(MONGODB_URI, {
         dbName: MONGODB_DB,
-        maxPoolSize: 10,
+        maxPoolSize: MONGODB_MAX_POOL_SIZE,
         serverSelectionTimeoutMS: 5_000,
         // Index builds only create indexes on this app's own collections; never in prod
         // automatically, to avoid surprise builds on large collections.

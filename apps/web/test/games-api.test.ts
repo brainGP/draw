@@ -26,6 +26,7 @@ const live = await import("@/app/api/rooms/[id]/live/route");
 const sync = await import("@/app/api/projects/[id]/sync/route");
 const updates = await import("@/app/api/projects/[id]/updates/route");
 const engine = await import("@drawtogether/engine");
+const service = await import("@/lib/rooms/service");
 
 const ORIGIN = "http://localhost:3000";
 const ctx = (id = "") => ({ params: Promise.resolve({ id }) });
@@ -428,6 +429,70 @@ describe("Impostor: a tied vote", () => {
     expect(g.phase).toBe("vote");
     expect(g.runoff).toEqual([]);
     await move(c, room.id, { action: "vote", target: d.id }); // anyone can be voted for
+  });
+});
+
+describe("a full room moving at once", () => {
+  const names = Array.from({ length: 16 }, (_, i) => `P${i}`);
+  /** Everyone's move at the same instant, straight to the service (sessions aren't shared). */
+  const together = (people: U[], roomId: string, move: (u: U, i: number) => unknown) =>
+    Promise.allSettled(people.map((u, i) => service.roomAction(u, roomId, move(u, i))));
+  const failures = (r: PromiseSettledResult<unknown>[]) =>
+    r
+      .filter((x) => x.status === "rejected")
+      .map((x) => String((x as PromiseRejectedResult).reason));
+
+  it("15 people joining with the code at the same moment all get in", async () => {
+    const people = await Promise.all(names.map((n) => user(n)));
+    const room = await createRoom(people[0], { mode: "telephone" });
+    const res = await Promise.allSettled(
+      people.slice(1).map((u) => service.joinRoom(u, room.code)),
+    );
+    expect(failures(res)).toEqual([]);
+    expect((await Room.findById(room.id).lean())!.participants).toHaveLength(16);
+  });
+
+  it("telephone: 16 sentences sent together all land", async () => {
+    const { people, room } = await gameWith("telephone", names);
+    const r = await together(people, room.id, (u) => ({
+      action: "submit",
+      text: `${u.name} rides a bike`,
+    }));
+    expect(failures(r)).toEqual([]);
+    const stored = (await Room.findById(room.id).lean())!.game!;
+    // All in: the write step ended and every sentence is kept.
+    expect(stored.entries.filter((e) => e.step === 0 && e.text)).toHaveLength(16);
+  });
+
+  it("battle: 15 ratings of the same drawing sent together all land", async () => {
+    const { people, host, room } = await gameWith("battle", names);
+    let r = await view(host, room.id);
+    while (r.game!.phase !== "vote") r = (await move(host, room.id, { action: "next" }))!;
+    const up = r.participants[0];
+    const res = await together(people.slice(1), room.id, () => ({
+      action: "vote",
+      target: up.canvasId,
+      stars: 4,
+    }));
+    expect(failures(res)).toEqual([]);
+    const stored = (await Room.findById(room.id).lean())!.game!;
+    expect(stored.votes.filter((v) => v.target === up.canvasId)).toHaveLength(15);
+  });
+
+  it("impostor: 16 accusations sent together all land", async () => {
+    const { people, host, room } = await gameWith("impostor", names);
+    later(8_000);
+    let r = await view(host, room.id);
+    while (r.game!.phase === "turns") r = (await move(host, room.id, { action: "next" }))!;
+    expect(r.game!.phase).toBe("vote");
+    // Everyone accuses P0 (P0 accuses P1): no tie, so the vote is decided in one go.
+    const res = await together(people, room.id, (u, i) => ({
+      action: "vote",
+      target: i === 0 ? people[1].id : people[0].id,
+    }));
+    expect(failures(res)).toEqual([]);
+    const stored = (await Room.findById(room.id).lean())!.game!;
+    expect(stored.phase).not.toBe("vote");
   });
 });
 

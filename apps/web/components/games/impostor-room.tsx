@@ -690,7 +690,8 @@ function ImpostorResults({ conn, snap, me, person }: GameProps) {
                             : TONE_STYLE.lose.panel
                           : "bg-daylight",
                       )}
-                      style={{ "--d": `${600 + i * 70}ms` } as React.CSSProperties}
+                      // Capped: with 16 rows the last one would otherwise arrive ~1.7 s late.
+                      style={{ "--d": `${600 + Math.min(i, 6) * 70}ms` } as React.CSSProperties}
                       data-testid={`tally-${p.userId}`}
                     >
                       <PersonDot p={p} size={32} />

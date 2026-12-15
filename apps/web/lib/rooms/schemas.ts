@@ -1,5 +1,6 @@
 import { WORD_CATEGORY_NAMES, type WordCategory } from "@/lib/games/words";
 import { z } from "zod";
+import "@/lib/zod-browser";
 import { hexColor, objectIdString } from "@/lib/projects/schemas";
 import {
   ROOM_MODES,

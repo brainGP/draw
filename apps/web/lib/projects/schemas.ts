@@ -1,4 +1,5 @@
 import { z } from "zod";
+import "@/lib/zod-browser";
 import {
   CANVAS_MAX_PIXELS,
   CANVAS_MAX_SIDE,

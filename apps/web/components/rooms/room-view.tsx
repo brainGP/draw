@@ -738,8 +738,12 @@ export function RoomBar({ conn, snap, me }: { conn: RoomConnection; snap: RoomSn
           )}
         {room.mode === "relay" && <RelayClock conn={conn} room={room} />}
         {room.status === "ended" && (
+          // "Ended" on narrow phones: with 16 people the bar is full and must fit 375 px.
           <span className="shrink-0 rounded-full bg-elev px-3 py-1.5 text-[12px] font-semibold">
-            Room ended
+            <span className="max-[420px]:sr-only">Room ended</span>
+            <span className="min-[421px]:hidden" aria-hidden>
+              Ended
+            </span>
           </span>
         )}
 
