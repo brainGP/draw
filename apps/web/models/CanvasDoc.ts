@@ -19,9 +19,14 @@ const CanvasDocSchema = new Schema(
     rev: { type: Number, required: true, min: 1 },
     updatedBy: { type: Schema.Types.ObjectId, ref: "User", default: null },
     updatedAt: { type: Date, default: () => new Date() },
+    /** When the daily job last rewrote it without deleted content; a save clears it. */
+    packedAt: { type: Date, default: null },
   },
   { collection: "canvasdocs", versionKey: false, autoIndex: false, autoCreate: false },
 );
+
+// The daily job: canvases untouched for a while that it hasn't repacked yet.
+CanvasDocSchema.index({ packedAt: 1, updatedAt: 1 });
 
 export type CanvasDocDoc = InferSchemaType<typeof CanvasDocSchema>;
 

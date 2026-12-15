@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useId, useLayoutEffect, useState } from "react";
-import { ArrowRight, Check, Link2, Minus, Plus, Users } from "lucide-react";
+import { ArrowRight, Check, Clock, Link2, Minus, PencilLine, Plus, Users } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent } from "@/components/ui/dialog";
 import { FieldError, Input, Label } from "@/components/ui/field";
@@ -27,7 +27,9 @@ import {
 } from "@/lib/rooms/constants";
 import { roomsApi, useMyRooms } from "@/lib/rooms/client";
 import type { RoomDTO } from "@/lib/rooms/schemas";
+import { roomNudge } from "@/lib/rooms/reminders";
 import { cn } from "@/lib/utils";
+import { luminance, parseHex } from "@/lib/drawing/color";
 import { DRAW_MODES, phaseLabel } from "@/lib/games/labels";
 import {
   RECOMMENDED_SIZE,
@@ -257,9 +259,66 @@ function MyRooms({ me }: { me: string | null }) {
 }
 
 /**
- * One of your open rooms: a tinted stage with the mode's sticker and its status, then the
- * name, a ticket-style code (tap to copy the invite link), who's in, and Open / Rejoin.
+ * One of your open rooms: a tinted stage with what is drawn in it now (so two rooms of the
+ * same kind look different, and none looks like a mode to start), its status, then the name,
+ * a ticket-style code (tap to copy the invite link), who's in, and Open / Rejoin.
  */
+/**
+ * The room as it looks now: its canvases on their paper (as many as you may see, up to 4),
+ * or an empty sheet before anything is drawn.
+ */
+function RoomStage({ room: r }: { room: RoomDTO }) {
+  const paper = r.settings.backgroundColor;
+  const shots = r.previews;
+  if (shots.length === 0) {
+    const dark = luminance(parseHex(paper) ?? 0xffffff) < 0.2;
+    return (
+      <div
+        className="pointer-events-none absolute inset-x-8 top-12 bottom-3 flex items-center justify-center rounded-[14px] shadow-sm"
+        style={{ background: paper }}
+        data-testid="room-card-empty"
+      >
+        <span
+          className={cn(
+            "flex items-center gap-1.5 text-[12.5px] font-semibold",
+            dark ? "text-white/60" : "text-midnight/45",
+          )}
+        >
+          <PencilLine size={14} aria-hidden />
+          {r.status === "lobby" ? "Not started yet" : "Nothing drawn yet"}
+        </span>
+      </div>
+    );
+  }
+  return (
+    <div
+      className={cn(
+        "pointer-events-none absolute inset-x-3 top-12 bottom-3 grid gap-2",
+        ["grid-cols-1", "grid-cols-2", "grid-cols-3", "grid-cols-2 grid-rows-2"][shots.length - 1],
+      )}
+    >
+      {shots.map((shot) => (
+        <div
+          key={shot.canvasId}
+          className="relative overflow-hidden rounded-[12px] shadow-sm"
+          style={{ background: paper }}
+        >
+          {/* Authenticated, private image served by our API (not optimizable by next/image). */}
+          {/* eslint-disable-next-line @next/next/no-img-element */}
+          <img
+            src={shot.url}
+            alt=""
+            loading="lazy"
+            decoding="async"
+            className="absolute inset-0 size-full object-contain transition-transform duration-300 group-hover:scale-[1.03]"
+            data-testid="room-card-preview"
+          />
+        </div>
+      ))}
+    </div>
+  );
+}
+
 function RoomCard({ room: r, me }: { room: RoomDTO; me: string | null }) {
   const actions = useRoomActions(r, me);
   const st = roomStatus(r);
@@ -279,6 +338,9 @@ function RoomCard({ room: r, me }: { room: RoomDTO; me: string | null }) {
     }
   };
   const href = `/room/${r.code}`;
+  // The server's clock, as of when the list came (rooms close on its time, not this device's).
+  const [now] = useState(() => Date.parse(r.serverNow));
+  const nudge = roomNudge(r, me, now);
   return (
     <>
       <RoomContextMenu room={r} entries={actions.entries}>
@@ -293,15 +355,12 @@ function RoomCard({ room: r, me }: { room: RoomDTO; me: string | null }) {
         >
           <div
             className={cn(
-              "relative flex h-40 items-end justify-center overflow-hidden rounded-[22px] pb-3",
+              "relative flex h-44 items-end justify-center overflow-hidden rounded-[22px] pb-3",
               MODE_COPY[r.mode].bg,
             )}
           >
             <Link href={href} tabIndex={-1} aria-hidden className="absolute inset-0" />
-            <ModeArt
-              mode={r.mode}
-              className="pointer-events-none h-[100px] w-auto transition-transform duration-300 group-hover:scale-105 group-hover:-rotate-2"
-            />
+            <RoomStage room={r} />
             <span className="pointer-events-none absolute top-2.5 left-2.5 inline-flex items-center gap-1.5 rounded-full bg-paper px-2.5 py-1 text-[11px] font-bold">
               <span className="relative flex size-2" aria-hidden>
                 {st.live && (
@@ -339,6 +398,31 @@ function RoomCard({ room: r, me }: { room: RoomDTO; me: string | null }) {
               {MODE_COPY[r.mode].title}
               {host ? ` · hosted by ${host.name.split(/\s+/)[0]}` : ""}
             </p>
+            {nudge && (
+              <p
+                className={cn(
+                  "mt-1.5 flex min-w-0 items-center gap-1.5 text-[12px] font-semibold",
+                  nudge.urgent ? "text-fg" : "text-dim",
+                )}
+                data-testid="room-card-nudge"
+              >
+                <Clock
+                  size={13}
+                  aria-hidden
+                  className={cn("shrink-0", nudge.urgent && "text-tangerine")}
+                />
+                <span className="truncate">{nudge.text}</span>
+                {actions.askClose && (
+                  <button
+                    type="button"
+                    onClick={actions.askClose}
+                    className="ml-auto shrink-0 rounded-full px-1.5 text-dim underline-offset-2 hover:text-fg hover:underline"
+                  >
+                    Close
+                  </button>
+                )}
+              </p>
+            )}
 
             <div className="mt-auto flex items-center justify-between gap-2 pt-4">
               <span className="flex min-w-0 items-center gap-2">

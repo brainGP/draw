@@ -7,6 +7,7 @@ const nameCollation = { locale: "en", strength: 2 };
 const PROJECT_OPEN_TTL_SECONDS = 365 * 24 * 60 * 60;
 const ROOM_LIVE_TTL_SECONDS = 120;
 const ROOM_PRESENCE_TTL_SECONDS = 90;
+const REMINDER_TTL_SECONDS = 60 * 24 * 60 * 60;
 
 /** @type {Record<string, Array<{ key: Record<string, 1 | -1>, options?: Record<string, unknown> }>>} */
 export const INDEX_SPEC = {
@@ -35,6 +36,14 @@ export const INDEX_SPEC = {
     { key: { ownerId: 1, deletedAt: 1, createdAt: -1, _id: -1 } },
     { key: { ownerId: 1, deletedAt: 1, name: 1, _id: 1 }, options: { collation: nameCollation } },
     { key: { "collaborators.userId": 1, deletedAt: 1, updatedAt: -1 } },
+    {
+      key: { archivedAt: 1, roomClosedAt: 1, _id: 1 },
+      options: { partialFilterExpression: { roomId: { $type: "objectId" } } },
+    },
+    {
+      key: { deletedAt: 1 },
+      options: { partialFilterExpression: { deletedAt: { $type: "date" } } },
+    },
   ],
   projectopens: [
     { key: { userId: 1, projectId: 1 }, options: { unique: true } },
@@ -48,10 +57,13 @@ export const INDEX_SPEC = {
     { key: { "participants.userId": 1, updatedAt: -1 } },
     { key: { expiresAt: 1 }, options: { expireAfterSeconds: 0 } },
   ],
-  // One document per solo canvas, keyed by the project id: no index besides _id.
-  canvasdocs: [],
+  // One document per solo canvas, keyed by the project id; the daily job finds idle ones.
+  canvasdocs: [{ key: { packedAt: 1, updatedAt: 1 } }],
   canvasupdates: [{ key: { projectId: 1, _id: 1 } }, { key: { projectId: 1, opIds: 1 } }],
   roomlive: [{ key: { createdAt: 1 }, options: { expireAfterSeconds: ROOM_LIVE_TTL_SECONDS } }],
+  // The daily job (lib/maintenance): which reminders went out, and its own lease.
+  reminders: [{ key: { sentAt: 1 }, options: { expireAfterSeconds: REMINDER_TTL_SECONDS } }],
+  jobs: [],
   roompresence: [
     { key: { roomId: 1 } },
     { key: { seenAt: 1 }, options: { expireAfterSeconds: ROOM_PRESENCE_TTL_SECONDS } },

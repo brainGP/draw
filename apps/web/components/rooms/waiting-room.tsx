@@ -208,6 +208,9 @@ export function WaitingRoom({
               Friends sign in with Google, then enter the code on their Canvases page or open the
               link.
             </p>
+            <p className="mt-1.5 text-[12.5px] text-dim" data-testid="waiting-closes">
+              The room closes, and its code stops working, after a day with nothing happening.
+            </p>
             {isHost ? (
               <div className="mt-5 rounded-[24px] bg-paper/70 p-3">
                 <PasscodeControl conn={conn} room={room} />

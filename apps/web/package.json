@@ -15,6 +15,8 @@
     "test:load": "vitest run --config load/vitest.config.ts",
     "db:check": "node --env-file-if-exists=.env --env-file-if-exists=.env.local scripts/db-check.mjs",
     "db:indexes": "node --env-file-if-exists=.env --env-file-if-exists=.env.local scripts/db-indexes.mjs",
+    "db:storage": "node --env-file-if-exists=.env --env-file-if-exists=.env.local scripts/db-storage.mjs",
+    "db:rooms:reset-expiry": "node --env-file-if-exists=.env --env-file-if-exists=.env.local scripts/db-rooms-reset-expiry.mjs",
     "test:e2e": "playwright test"
   },
   "dependencies": {

@@ -12,6 +12,7 @@ import { User } from "@/models/User";
 import { Account } from "@/models/Account";
 import { UsernameSetting } from "@/components/settings/username-setting";
 import { DeleteAccount } from "@/components/settings/delete-account";
+import { EmailRemindersSetting } from "@/components/settings/email-reminders-setting";
 import { LegalFooter } from "@/components/legal/legal-page";
 import { SignInButtons } from "@/components/sign-in-buttons";
 import { enabledProviders, isSignInProvider, PROVIDER_LABEL } from "@/lib/auth/providers";
@@ -44,7 +45,9 @@ async function Profile() {
   const user = await requireUser("/settings");
   await connectDB();
   const [record, accounts] = await Promise.all([
-    User.findById(user.id).select({ createdAt: 1 }).lean<{ createdAt?: Date }>(),
+    User.findById(user.id)
+      .select({ createdAt: 1, emailReminders: 1 })
+      .lean<{ createdAt?: Date; emailReminders?: boolean }>(),
     Account.find({ userId: new Types.ObjectId(user.id) })
       .select({ provider: 1 })
       .lean<{ provider: string }[]>(),
@@ -76,6 +79,10 @@ async function Profile() {
           <dt className="text-dim">Signed in with</dt>
           <dd data-testid="profile-providers">
             {linked.length ? linked.map((p) => PROVIDER_LABEL[p]).join(", ") : "—"}
+          </dd>
+          <dt className="text-dim">Emails</dt>
+          <dd className="min-w-0">
+            <EmailRemindersSetting on={record?.emailReminders !== false} />
           </dd>
           <dt className="text-dim">Member since</dt>
           <dd>{memberSince}</dd>

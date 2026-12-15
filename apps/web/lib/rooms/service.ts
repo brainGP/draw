@@ -14,6 +14,8 @@ import {
 import { initialCanvasUpdate } from "@/lib/sync/init-doc";
 import { CanvasUpdate } from "@/models/CanvasUpdate";
 import { Room, type RoomDoc } from "@/models/Room";
+import { Project } from "@/models/Project";
+import { roleFor } from "@/lib/projects/authz";
 import { generateRoomCode, normalizeRoomCode } from "./codes";
 import {
   battleShowing,
@@ -23,6 +25,7 @@ import {
   GAME_SECONDS_DEFAULT,
   nextPhase,
   phaseDue,
+  canSeeCanvas,
   revealNext,
   startGame,
   stepKind,
@@ -39,8 +42,10 @@ import {
   MAX_OPEN_ROOMS_PER_HOST,
   PARTICIPANT_COLORS,
   ROOM_MAX_PARTICIPANTS,
-  ROOM_TTL_MS,
   ROUND_GRACE_MS,
+  ROOM_IDLE_MS,
+  ROOM_KEEPALIVE_SLACK_MS,
+  expiryFor,
   ROUND_MINUTES_DEFAULT,
   ROUND_SECONDS_DEFAULT,
   roundSecondsOf,
@@ -174,8 +179,12 @@ export function toRoomDTO(r: LeanRoom, now = new Date(), viewer?: string): RoomD
     game: ctx && state && viewer ? gameView(state, ctx, viewer) : null,
     serverNow: now.toISOString(),
     rev: r.rev ?? 0,
+    previews: [],
   };
 }
+
+/** Canvas thumbnails a room card may show. */
+const PREVIEWS_MAX = 4;
 
 /** The schedule's view of a room (string ids, epoch ms). */
 export function scheduleOf(r: LeanRoom): ScheduleRoom {
@@ -224,7 +233,14 @@ export async function loadRoomFresh(
     }
     const updated = await Room.findOneAndUpdate(
       { _id: room._id, rev: room.rev },
-      { $set: { round: a.round, roundEndsAt: new Date(a.roundEndsAt!) }, $inc: { rev: 1 } },
+      {
+        $set: {
+          round: a.round,
+          roundEndsAt: new Date(a.roundEndsAt!),
+          expiresAt: expiryFor(room.status, Date.now()),
+        },
+        $inc: { rev: 1 },
+      },
       { returnDocument: "after" },
     ).lean<LeanRoom>();
     if (updated) return updated;
@@ -232,12 +248,37 @@ export async function loadRoomFresh(
   return Room.findById(roomId).lean<LeanRoom>();
 }
 
+/**
+ * Drawing in a started room keeps it open: its close moves to a month from now, written only
+ * once it is within a day of that (at most one write a day per room: every room write is
+ * sent to everyone in it). `room` is the room as just read.
+ */
+export async function keepRoomOpen(room: LeanRoom, now = new Date()): Promise<void> {
+  if (room.status !== "live" && room.status !== "paused") return;
+  const due = now.getTime() + ROOM_IDLE_MS - ROOM_KEEPALIVE_SLACK_MS;
+  if (room.expiresAt.getTime() >= due) return;
+  await Room.updateOne(
+    {
+      _id: room._id,
+      status: trusted({ $in: ["live", "paused"] }),
+      expiresAt: trusted({ $lt: new Date(due) }),
+    },
+    { $set: { expiresAt: expiryFor("live", now) } },
+  ).catch(() => {});
+}
+
 /** Ends a room (compare-and-set). Relay canvases go back to their starters. */
 async function finishRoom(room: LeanRoom, now: Date): Promise<LeanRoom | null> {
   const ended = await Room.findOneAndUpdate(
     { _id: room._id, rev: room.rev, status: trusted({ $ne: "ended" }) },
     {
-      $set: { status: "ended", endedAt: now, roundEndsAt: null, pausedRemainingMs: null },
+      $set: {
+        status: "ended",
+        endedAt: now,
+        roundEndsAt: null,
+        pausedRemainingMs: null,
+        expiresAt: expiryFor("ended", now),
+      },
       $inc: { rev: 1 },
     },
     { returnDocument: "after" },
@@ -348,7 +389,10 @@ async function advanceGameRoom(room: LeanRoom, now: Date, force = false): Promis
   let next = moved.state;
   const { effects } = moved;
   const write = (session?: ClientSession) => {
-    const set: Record<string, unknown> = { game: storedGame(next) };
+    const set: Record<string, unknown> = {
+      game: storedGame(next),
+      expiresAt: expiryFor(effects.end ? "ended" : "live", now),
+    };
     if (effects.end) {
       Object.assign(set, {
         status: "ended",
@@ -453,6 +497,7 @@ async function endGame(room: LeanRoom, now: Date): Promise<LeanRoom> {
         endedAt: now,
         roundEndsAt: null,
         pausedRemainingMs: null,
+        expiresAt: expiryFor("ended", now),
         game: storedGame({
           ...state,
           phase: "results",
@@ -637,7 +682,10 @@ async function gameActionOnce(
 
   const updated = await Room.findOneAndUpdate(
     { _id: room._id, rev: room.rev, status: "live" },
-    { $set: { game: storedGame(next) }, $inc: { rev: 1 } },
+    {
+      $set: { game: storedGame(next), expiresAt: expiryFor("live", new Date()) },
+      $inc: { rev: 1 },
+    },
     { returnDocument: "after" },
   ).lean<LeanRoom>();
   if (!updated) return null;
@@ -707,7 +755,47 @@ export async function listMyRooms(userId: string): Promise<RoomDTO[]> {
     .sort({ updatedAt: -1 })
     .limit(10)
     .lean<LeanRoom[]>();
-  return rooms.map((r) => toRoomDTO(r, undefined, userId));
+  const previews = await roomPreviews(rooms, userId);
+  return rooms.map((r) => ({ ...toRoomDTO(r, undefined, userId), previews: previews(r) }));
+}
+
+/**
+ * What each room looks like now, for its card: the latest thumbnails of its canvases, only
+ * those `userId` may open (a canvas member) and, in games, may see at this point (a Draw
+ * Battle drawing stays hidden until the vote). One query for all the rooms.
+ */
+async function roomPreviews(rooms: LeanRoom[], userId: string) {
+  const canvasesOf = (r: LeanRoom) => [
+    ...new Set(r.participants.flatMap((p) => (p.canvasId ? [p.canvasId.toString()] : []))),
+  ];
+  const ids = [...new Set(rooms.flatMap(canvasesOf))];
+  const projects = ids.length
+    ? await Project.find({ _id: trusted({ $in: ids.map((id) => new Types.ObjectId(id)) }) })
+        .select({ ownerId: 1, collaborators: 1, thumbnailFileId: 1, deletedAt: 1 })
+        .lean<
+          {
+            _id: Types.ObjectId;
+            ownerId: Types.ObjectId;
+            collaborators?: { userId: Types.ObjectId; role: string }[];
+            thumbnailFileId?: Types.ObjectId | null;
+            deletedAt?: Date | null;
+          }[]
+        >()
+    : [];
+  const byId = new Map(projects.map((p) => [p._id.toString(), p]));
+  return (r: LeanRoom) => {
+    const ctx = gameCtxOf(r);
+    const state = ctx ? gameStateOf(r) : null;
+    const out: { canvasId: string; url: string }[] = [];
+    for (const id of canvasesOf(r)) {
+      const p = byId.get(id);
+      if (!p?.thumbnailFileId || p.deletedAt || !roleFor(p, userId)) continue;
+      if (ctx && (!state || !canSeeCanvas(state, ctx, userId, id))) continue;
+      out.push({ canvasId: id, url: `/api/projects/${id}/thumbnail?v=${p.thumbnailFileId}` });
+      if (out.length === PREVIEWS_MAX) break;
+    }
+    return out;
+  };
 }
 
 /* --------------------------------------------------------------- changes */
@@ -760,7 +848,7 @@ export async function createRoom(user: CurrentUser, raw: unknown): Promise<RoomD
               joinedAt: now,
             },
           ],
-          expiresAt: new Date(now.getTime() + ROOM_TTL_MS),
+          expiresAt: expiryFor("lobby", now),
         },
       ]);
       return toRoomDTO(doc.toObject() as LeanRoom, undefined, user.id);
@@ -820,6 +908,7 @@ async function askHost(
             quiet,
           },
         ],
+        expiresAt: expiryFor(room.status, new Date()),
       },
       $inc: { rev: 1 },
     },
@@ -943,6 +1032,7 @@ export async function joinRoom(
             canvasId: shared,
           },
         },
+        $set: { expiresAt: expiryFor(room.status, new Date()) },
         $inc: { rev: 1 },
       },
       { returnDocument: "after" },
@@ -967,10 +1057,16 @@ export async function roomAction(
   };
   const now = new Date();
   const dto = (r: LeanRoom) => toRoomDTO(r, now, user.id);
-  const cas = async (update: Record<string, unknown>) => {
+  const cas = async (update: { $set?: Record<string, unknown> } & Record<string, unknown>) => {
+    // Anything that happens keeps the room open (for as long as its status after allows).
+    const status = String(update.$set?.status ?? room.status);
     const res = await Room.findOneAndUpdate(
       { _id: room._id, rev: room.rev },
-      { ...update, $inc: { rev: 1 } },
+      {
+        ...update,
+        $set: { ...update.$set, expiresAt: expiryFor(status, now) },
+        $inc: { rev: 1 },
+      },
       { returnDocument: "after", runValidators: true },
     ).lean<LeanRoom>();
     if (!res) throw ApiError.conflict("The room changed. Try again.");
@@ -1139,7 +1235,6 @@ export async function roomAction(
             pausedRemainingMs: null,
             startedAt: null,
             endedAt: null,
-            expiresAt: new Date(now.getTime() + ROOM_TTL_MS),
           },
         }),
       );
@@ -1172,10 +1267,17 @@ async function admit(
   const who = new Types.ObjectId(userId);
   const requests = (room.requests ?? []).filter((q) => !q.userId.equals(who));
   const req = direct ?? room.requests?.find((q) => q.userId.equals(who) && q.status === "pending");
-  const cas = async (update: Record<string, unknown>, session?: ClientSession) => {
+  const cas = async (
+    update: { $set?: Record<string, unknown> } & Record<string, unknown>,
+    session?: ClientSession,
+  ) => {
     const res = await Room.findOneAndUpdate(
       { _id: room._id, rev: room.rev },
-      { ...update, $inc: { rev: 1 } },
+      {
+        ...update,
+        $set: { ...update.$set, expiresAt: expiryFor(room.status, now) },
+        $inc: { rev: 1 },
+      },
       { returnDocument: "after", session },
     ).lean<LeanRoom>();
     if (!res) throw ApiError.conflict(ROOM_CHANGED);
@@ -1330,7 +1432,7 @@ async function startRoom(room: LeanRoom, now: Date): Promise<LeanRoom> {
           totalRounds: relay ? resolveRounds(room.settings?.rounds ?? 0, people.length) : 0,
           roundEndsAt: relay ? new Date(now.getTime() + roundMs) : null,
           // The room (and its code) stays usable for a week of play from the start.
-          expiresAt: new Date(now.getTime() + ROOM_TTL_MS),
+          expiresAt: expiryFor("live", now),
         },
         $inc: { rev: 1 },
       },
@@ -1400,7 +1502,7 @@ async function startGameRoom(room: LeanRoom, now: Date): Promise<LeanRoom> {
           totalRounds: 0,
           roundEndsAt: null,
           game: storedGame(startGame(ctx, now.getTime())),
-          expiresAt: new Date(now.getTime() + ROOM_TTL_MS),
+          expiresAt: expiryFor("live", now),
         },
         $inc: { rev: 1 },
       },

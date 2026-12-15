@@ -790,15 +790,37 @@ export async function purgeProject(userId: string, projectId: string): Promise<v
     deletedAt: trusted({ $ne: null }),
   }).lean<LeanProject>();
   if (!removed) return; // already purged by a concurrent request
+  await removeProjectData(removed._id);
+}
 
-  await ProjectOpen.deleteMany({ projectId: removed._id });
-  // The canvas's server copy goes with it (room history or solo document).
-  await CanvasUpdate.deleteMany({ projectId: removed._id });
-  await CanvasDoc.deleteOne({ _id: removed._id });
+/** Everything a deleted project leaves behind: opens, artwork (room history or solo document), files. */
+async function removeProjectData(projectId: Types.ObjectId) {
+  await ProjectOpen.deleteMany({ projectId });
+  await CanvasUpdate.deleteMany({ projectId });
+  await CanvasDoc.deleteOne({ _id: projectId });
   // The project no longer exists, so no file of it can be referenced: remove them all,
   // including any left by an upload that lost a race. In-flight uploads fail their
   // reference update and delete their own file.
-  await deleteProjectFiles(removed._id.toString());
+  await deleteProjectFiles(projectId.toString());
+}
+
+/**
+ * For the daily job: deletes a project for good if it still matches `filter` (checked in the
+ * same step as the delete, so a project changed meanwhile stays), with everything it leaves
+ * behind. A project that wasn't in "Recently deleted" gives its owner's slot back. Not a user
+ * action: callers decide what may go (an empty room canvas, the trash after 30 days).
+ */
+export async function deleteProjectForGood(
+  filter: { _id: Types.ObjectId } & Record<string, unknown>,
+): Promise<boolean> {
+  const removed = await withTxn(async (session) => {
+    const p = await Project.findOneAndDelete(filter, { session }).lean<LeanProject>();
+    if (p && !p.deletedAt) await releaseSlot(p.ownerId as Types.ObjectId, session);
+    return p;
+  });
+  if (!removed) return false;
+  await removeProjectData(removed._id);
+  return true;
 }
 
 /** Records that the user opened the project (their own activity only). */

@@ -3,7 +3,7 @@ import { trusted, Types } from "mongoose";
 import * as Y from "yjs";
 import { ApiError } from "@/lib/api/errors";
 import { loadProjectAccess } from "@/lib/projects/service";
-import { loadRoomFresh, scheduleOf } from "@/lib/rooms/service";
+import { keepRoomOpen, loadRoomFresh, scheduleOf } from "@/lib/rooms/service";
 import { mayDrawOnRelayCanvas } from "@/lib/rooms/schedule";
 import { isGameMode } from "@/lib/rooms/constants";
 import { mayDrawInGame } from "@/lib/games/game";
@@ -34,7 +34,14 @@ type LeanUpdate = {
   _id: Types.ObjectId;
   update: { buffer: ArrayBufferLike } | Uint8Array;
   opIds?: string[];
+  /** A packed (cold) row: `update` is compressed (see `archiveRoomCanvas`). */
+  codec?: StoredCodec;
 };
+
+/** A stored row's Yjs update: unpacked if it was packed into cold storage. */
+function rowUpdate(r: LeanUpdate): Uint8Array | Promise<Uint8Array> {
+  return r.codec ? unpackState(r.codec, bytesOf(r.update)) : bytesOf(r.update);
+}
 
 function bytesOf(u: LeanUpdate["update"]): Uint8Array {
   if (u instanceof Uint8Array) return u;
@@ -59,9 +66,9 @@ async function loadSolo(projectId: Types.ObjectId) {
 async function loadRoomState(project: { _id: unknown; roomId?: unknown }) {
   const rows = await CanvasUpdate.find({ projectId: project._id as Types.ObjectId })
     .sort({ _id: 1 })
-    .select({ update: 1, opIds: 1 })
+    .select({ update: 1, opIds: 1, codec: 1 })
     .lean<LeanUpdate[]>();
-  const parts = rows.map((r) => bytesOf(r.update));
+  const parts = await Promise.all(rows.map(rowUpdate));
   const merged = parts.length === 1 ? parts[0] : Y.mergeUpdates(parts);
   if (rows.length > COMPACT_AT) {
     await compact(
@@ -154,6 +161,7 @@ async function saveSolo(userId: string, projectId: Types.ObjectId, update: Uint8
       rawBytes: merged.byteLength,
       updatedBy: new Types.ObjectId(userId),
       updatedAt: new Date(),
+      packedAt: null,
     };
     if (!current) {
       try {
@@ -242,6 +250,11 @@ export async function appendUpdate(
     opIds: facts.ops.map((o) => o.id),
   });
   await touchProject(project._id as Types.ObjectId, userId);
+  if (project.archivedAt) {
+    // Edited after it was packed: the daily job may pack it again once it is quiet.
+    await Project.updateOne({ _id: project._id }, { $set: { archivedAt: null } }).catch(() => {});
+  }
+  if (room) await keepRoomOpen(room);
   return { id: doc._id.toString() };
 }
 
@@ -261,4 +274,94 @@ export async function copyCanvas(from: { _id: unknown; roomId?: unknown }, to: T
   if (bytes.byteLength > MAX_STORED_BYTES) return false;
   await CanvasDoc.create({ _id: to, codec, state: bytes, rawBytes: state.byteLength, rev: 1 });
   return true;
+}
+
+/* ------------------------------------------------------------ cold storage */
+
+/**
+ * The same canvas without the content of deleted items (undone and erased strokes keep only
+ * their ids), as a client's own document holds it (gc). Returns `update` itself when that
+ * isn't smaller, or when some part of it waits on another (never drops what can't be placed).
+ */
+export function withoutDeletedContent(update: Uint8Array): Uint8Array {
+  const doc = new Y.Doc({ gc: true });
+  try {
+    Y.applyUpdate(doc, update);
+    if (doc.store.pendingStructs || doc.store.pendingDs) return update;
+    const out = Y.encodeStateAsUpdate(doc);
+    return out.byteLength < update.byteLength ? out : update;
+  } finally {
+    doc.destroy();
+  }
+}
+
+/** Whether anyone ever drew on this room canvas (a stroke, a fill: any op), even if erased since. */
+export async function roomCanvasHasDrawing(projectId: Types.ObjectId): Promise<boolean> {
+  return !!(await CanvasUpdate.exists({ projectId, opIds: trusted({ $type: "string" }) }));
+}
+
+export type PackResult = { rows: number; bytesBefore: number; bytesAfter: number };
+
+/**
+ * Packs a quiet room canvas into cold storage: all its rows become one, merged, without
+ * deleted content, compressed. Opening it later unpacks it (`loadRoomState`, a few ms), and
+ * new strokes are added as usual. Every op id is kept (restores still pass the author check).
+ * Same safety as `compact`: the packed row is written first and only the rows read are
+ * deleted, by id, so strokes that arrive meanwhile stay. Null when there's nothing to gain.
+ */
+export async function archiveRoomCanvas(projectId: Types.ObjectId): Promise<PackResult | null> {
+  const rows = await CanvasUpdate.find({ projectId })
+    .sort({ _id: 1 })
+    .select({ update: 1, opIds: 1, codec: 1, roomId: 1 })
+    .lean<(LeanUpdate & { roomId: Types.ObjectId | null })[]>();
+  if (rows.length === 0) return null;
+  if (rows.length === 1 && rows[0].codec) return null; // already packed
+  const bytesBefore = rows.reduce((n, r) => n + bytesOf(r.update).byteLength, 0);
+  const parts = await Promise.all(rows.map(rowUpdate));
+  const merged = withoutDeletedContent(parts.length === 1 ? parts[0] : Y.mergeUpdates(parts));
+  const { codec, bytes } = await packState(merged);
+  if (bytes.byteLength > COMPACT_MAX_BYTES || bytes.byteLength >= bytesBefore) return null;
+  await CanvasUpdate.create({
+    projectId,
+    roomId: rows[rows.length - 1].roomId,
+    by: null,
+    update: bytes,
+    codec,
+    opIds: [...new Set(rows.flatMap((r) => r.opIds ?? []))],
+    compacted: true, // never broadcast (lib/sync/hub.ts)
+  });
+  await CanvasUpdate.deleteMany({ _id: trusted({ $in: rows.map((r) => r._id) }) });
+  return { rows: rows.length, bytesBefore, bytesAfter: bytes.byteLength };
+}
+
+/**
+ * Rewrites a quiet solo canvas without deleted content. Compare-and-swap on `rev` like a
+ * save (a save meanwhile wins; the next run tries again); `updatedAt` stays, since nobody
+ * edited it. Marks it packed either way, so it isn't read again until the next save.
+ */
+export async function repackSoloCanvas(
+  projectId: Types.ObjectId,
+  now = new Date(),
+): Promise<PackResult | null> {
+  const row = await CanvasDoc.findById(projectId)
+    .select({ codec: 1, state: 1, rev: 1 })
+    .lean<StoredCanvas>();
+  if (!row) return null;
+  const bytesBefore = bytesOf(row.state).byteLength;
+  const state = await unpackState(row.codec, bytesOf(row.state));
+  const lean = withoutDeletedContent(state);
+  if (lean === state) {
+    await CanvasDoc.updateOne({ _id: projectId, rev: row.rev }, { $set: { packedAt: now } });
+    return null;
+  }
+  const { codec, bytes } = await packState(lean);
+  const res = await CanvasDoc.updateOne(
+    { _id: projectId, rev: row.rev },
+    {
+      $set: { codec, state: bytes, rawBytes: lean.byteLength, packedAt: now },
+      $inc: { rev: 1 },
+    },
+  );
+  if (res.matchedCount !== 1) return null;
+  return { rows: 1, bytesBefore, bytesAfter: bytes.byteLength };
 }

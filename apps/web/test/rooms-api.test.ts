@@ -215,6 +215,56 @@ describe("creating and joining", () => {
   });
 });
 
+describe("rooms close when nothing happens (and their codes with them)", () => {
+  const HOUR = 3_600_000;
+  const DAY = 24 * HOUR;
+  /** How long from now until the room closes, in hours (rounded). */
+  const closesIn = async (roomId: string) =>
+    Math.round(((await Room.findById(roomId).lean())!.expiresAt.getTime() - Date.now()) / HOUR);
+
+  it("a waiting room closes a day after the last thing that happened in it", async () => {
+    const [ada, bo] = [await user("Ada"), await user("Bo")];
+    const room = await createRoom(ada, { mode: "shared" });
+    expect(await closesIn(room.id)).toBe(24);
+    vi.useFakeTimers({ toFake: ["Date"], now: Date.now() + 10 * HOUR });
+    expect((await joinRoom(bo, room.code)).status).toBe(200); // something happened: a day again
+    expect(await closesIn(room.id)).toBe(24);
+    vi.useFakeTimers({ toFake: ["Date"], now: Date.now() + 5 * HOUR });
+    expect((await act(ada, room.id, { action: "settings", name: "Art club" })).status).toBe(200);
+    expect(await closesIn(room.id)).toBe(24);
+  });
+
+  it("a started room stays a month after its last stroke; drawing pushes it back once a day", async () => {
+    const [ada, bo] = [await user("Ada"), await user("Bo")];
+    const room = await createRoom(ada, { mode: "shared" });
+    expect((await joinRoom(bo, room.code)).status).toBe(200);
+    const canvas = (await started(ada, room.id)).participants[0].canvasId!;
+    expect(await closesIn(room.id)).toBe(30 * 24);
+    const store = await openCanvas(bo, canvas);
+    const writes = async () => (await Room.findById(room.id).lean())!.expiresAt.getTime();
+    const before = await writes();
+    // Drawing a few hours later: the close is still more than 29 days away, so no write.
+    vi.useFakeTimers({ toFake: ["Date"], now: Date.now() + 5 * HOUR });
+    expect((await push(bo, canvas, drawShape(store, bo.id).update)).status).toBe(201);
+    expect(await writes()).toBe(before);
+    // Two days later: within a day of the old close's slack, so it moves to a month from now.
+    vi.useFakeTimers({ toFake: ["Date"], now: Date.now() + 2 * DAY });
+    expect((await push(bo, canvas, drawShape(store, bo.id, 200).update)).status).toBe(201);
+    expect(await closesIn(room.id)).toBe(30 * 24);
+  });
+
+  it("an ended room stays a week for its gallery; playing again makes it a waiting room", async () => {
+    const [ada, bo] = [await user("Ada"), await user("Bo")];
+    const room = await createRoom(ada, { mode: "battle" });
+    expect((await joinRoom(bo, room.code)).status).toBe(200);
+    await started(ada, room.id);
+    expect((await act(ada, room.id, { action: "end" })).status).toBe(200);
+    expect(await closesIn(room.id)).toBe(7 * 24);
+    expect((await act(ada, room.id, { action: "again" })).status).toBe(200);
+    expect(await closesIn(room.id)).toBe(24);
+  });
+});
+
 describe("shared canvas", () => {
   it("everyone edits one canvas; a late joiner can draw too", async () => {
     const ada = await user("Ada");

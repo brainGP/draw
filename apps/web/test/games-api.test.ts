@@ -2,7 +2,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import * as Y from "yjs";
 import type { CurrentUser } from "@/lib/auth/session";
 import { Room } from "@/models/Room";
-import { makeUser, startReplSet } from "./helpers/replset";
+import { makeUser, PNG_BYTES, startReplSet } from "./helpers/replset";
 
 /**
  * Party games (Draw Battle, Impostor, Telephone) through the real route handlers against an
@@ -23,6 +23,7 @@ const rooms = await import("@/app/api/rooms/route");
 const join = await import("@/app/api/rooms/join/route");
 const item = await import("@/app/api/rooms/[id]/route");
 const live = await import("@/app/api/rooms/[id]/live/route");
+const thumb = await import("@/app/api/projects/[id]/thumbnail/route");
 const sync = await import("@/app/api/projects/[id]/sync/route");
 const updates = await import("@/app/api/projects/[id]/updates/route");
 const engine = await import("@drawtogether/engine");
@@ -286,6 +287,69 @@ describe("Draw Battle", () => {
     await move(host, room.id, { action: "start" });
     r = await view(cy, room.id);
     expect([r.status, r.game!.phase]).toEqual(["live", "word"]);
+  });
+});
+
+describe("your rooms list: each card shows what is drawn in that room", () => {
+  /** `u`'s rooms as the list gives them: room id -> previews. */
+  async function cards(u: U) {
+    as(u);
+    const res = await rooms.GET(req("/api/rooms"), noParams);
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as {
+      rooms: { id: string; previews: { canvasId: string; url: string }[] }[];
+    };
+    return new Map(body.rooms.map((r) => [r.id, r.previews]));
+  }
+  async function draw(u: U, canvasId: string) {
+    as(u);
+    const res = await thumb.PUT(
+      req(`/api/projects/${canvasId}/thumbnail`, {
+        method: "PUT",
+        bytes: PNG_BYTES,
+        headers: { "content-type": "image/png" },
+      }),
+      ctx(canvasId),
+    );
+    expect(res.status).toBe(200);
+  }
+
+  it("a room shows its own drawing (not the same picture as every room of its kind)", async () => {
+    const [ada, bo] = [await user("Ada"), await user("Bo")];
+    const one = await createRoom(ada, { mode: "shared" });
+    const two = await createRoom(ada, { mode: "shared" });
+    for (const r of [one, two]) expect((await joinRoom(bo, r.code)).status).toBe(200);
+    // Waiting rooms have no canvas yet: nothing to show.
+    expect((await cards(bo)).get(one.id)).toEqual([]);
+    const a = (await started(ada, one.id)).participants[0].canvasId!;
+    const b = (await started(ada, two.id)).participants[0].canvasId!;
+    expect((await cards(bo)).get(one.id)).toEqual([]); // started, nothing drawn yet
+    await draw(ada, a);
+    await draw(bo, b);
+    const seen = await cards(bo);
+    const p1 = seen.get(one.id)!;
+    const p2 = seen.get(two.id)!;
+    expect(p1.map((p) => p.canvasId)).toEqual([a]);
+    expect(p2.map((p) => p.canvasId)).toEqual([b]);
+    expect(p1[0].url.startsWith(`/api/projects/${a}/thumbnail?v=`)).toBe(true);
+    expect(p1[0].url).not.toBe(p2[0].url);
+  });
+
+  it("Draw Battle: only your own drawing while everyone draws; all of them from the vote", async () => {
+    const { people, host, room } = await gameWith("battle", ["Ada", "Bo", "Cy"]);
+    const [ada, bo] = people;
+    later(6_000);
+    const r = await view(host, room.id);
+    expect(r.game!.phase).toBe("draw");
+    const canvas = (u: U) => r.participants.find((p) => p.userId === u.id)!.canvasId!;
+    for (const u of people) await draw(u, canvas(u));
+    expect((await cards(bo)).get(room.id)!.map((p) => p.canvasId)).toEqual([canvas(bo)]);
+    expect((await cards(ada)).get(room.id)!.map((p) => p.canvasId)).toEqual([canvas(ada)]);
+    for (const u of people) await move(u, room.id, { action: "done" });
+    expect((await view(bo, room.id)).game!.phase).toBe("vote");
+    expect(new Set((await cards(bo)).get(room.id)!.map((p) => p.canvasId))).toEqual(
+      new Set(people.map(canvas)),
+    );
   });
 });
 

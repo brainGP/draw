@@ -16,6 +16,11 @@ const CanvasUpdateSchema = new Schema(
     update: { type: Buffer, required: true },
     opIds: { type: [String], default: [] },
     compacted: { type: Boolean, default: false },
+    /**
+     * Set on a packed (cold) row: `update` is compressed with this codec (lib/sync/codec.ts).
+     * Missing on ordinary rows, whose `update` is the raw Yjs update.
+     */
+    codec: { type: String, enum: ["zstd", "br"], default: undefined },
     createdAt: { type: Date, default: () => new Date() },
   },
   { collection: "canvasupdates", versionKey: false, autoIndex: false, autoCreate: false },

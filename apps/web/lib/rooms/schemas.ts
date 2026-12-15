@@ -262,6 +262,11 @@ export const RoomDTO = z.object({
   /** Server clock when this was sent: clients count down against it, not their own clock. */
   serverNow: z.string(),
   rev: z.number(),
+  /**
+   * The room's canvases as they look now (thumbnails), only those you may see: for its card
+   * in your rooms list. Empty elsewhere, and before anything is drawn.
+   */
+  previews: z.array(z.object({ canvasId: z.string(), url: z.string() })).default([]),
 });
 export type RoomDTO = z.infer<typeof RoomDTO>;
 

@@ -8,6 +8,7 @@ import { CanvasUpdate } from "@/models/CanvasUpdate";
 import { Project } from "@/models/Project";
 import { ProjectOpen } from "@/models/ProjectOpen";
 import { Room } from "@/models/Room";
+import { expiryFor } from "@/lib/rooms/constants";
 import { RoomLive } from "@/models/RoomLive";
 import { RoomPresence } from "@/models/RoomPresence";
 import { Session } from "@/models/Session";
@@ -52,7 +53,13 @@ export async function deleteAccount(userId: string): Promise<void> {
   await Room.updateMany(
     { hostId: _id, status: trusted({ $ne: "ended" }) },
     {
-      $set: { status: "ended", endedAt: new Date(), roundEndsAt: null, pausedRemainingMs: null },
+      $set: {
+        status: "ended",
+        endedAt: new Date(),
+        roundEndsAt: null,
+        pausedRemainingMs: null,
+        expiresAt: expiryFor("ended", new Date()),
+      },
       $inc: { rev: 1 },
     },
   );

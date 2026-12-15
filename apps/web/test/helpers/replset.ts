@@ -9,6 +9,8 @@ import { RoomPresence } from "@/models/RoomPresence";
 import { ProjectOpen } from "@/models/ProjectOpen";
 import { Session } from "@/models/Session";
 import { User } from "@/models/User";
+import { Job } from "@/models/Job";
+import { Reminder } from "@/models/Reminder";
 import { startTestRedis, type TestRedis } from "./redis";
 
 /**
@@ -55,6 +57,8 @@ export async function startReplSet(dbName = "drawtogether_test") {
         CanvasDoc.deleteMany({}),
         RoomLive.deleteMany({}),
         RoomPresence.deleteMany({}),
+        Reminder.deleteMany({}),
+        Job.deleteMany({}),
       ]);
       const db = mongoose.connection.db!;
       for (const c of await db.listCollections({}, { nameOnly: true }).toArray()) {

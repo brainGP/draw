@@ -9,6 +9,8 @@ import { RoomPresence, ROOM_PRESENCE_TTL_SECONDS } from "@/models/RoomPresence";
 import { Project } from "@/models/Project";
 import { ProjectOpen } from "@/models/ProjectOpen";
 import { Session } from "@/models/Session";
+import { Reminder } from "@/models/Reminder";
+import { Job } from "@/models/Job";
 import { User } from "@/models/User";
 import { INDEX_SPEC as SPEC } from "../scripts/index-spec.mjs";
 
@@ -45,6 +47,8 @@ describe("scripts/index-spec.mjs", () => {
     CanvasUpdate,
     RoomLive,
     RoomPresence,
+    Reminder,
+    Job,
   ] as unknown as Model<never>[];
 
   it("covers exactly the models' collections", () => {

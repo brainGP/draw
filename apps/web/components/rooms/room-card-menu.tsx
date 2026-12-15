@@ -132,7 +132,9 @@ export function useRoomActions(room: RoomDTO, me: string | null) {
       />
     </>
   );
-  return { entries, dialogs };
+  /** Opens the close confirmation (host only), as the menu's Close room does. */
+  const askClose = isHost ? () => setPending("close") : null;
+  return { entries, dialogs, askClose };
 }
 
 export function RoomMenuButton({ room, entries }: { room: RoomDTO; entries: MenuEntry[] }) {

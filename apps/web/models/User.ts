@@ -13,6 +13,8 @@ const UserSchema = new Schema(
     username: { type: String, lowercase: true, trim: true, maxlength: 20 },
     // Denormalized count of owned, non-deleted projects (enforces the 100 cap in Phase 2).
     projectCount: { type: Number, default: 0, min: 0 },
+    /** Emails about rooms going quiet (lib/maintenance/reminders.ts). Off from settings or a link in the email. */
+    emailReminders: { type: Boolean, default: true },
   },
   // Indexes are created by `npm run db:indexes`, never on connect (production safety).
   { timestamps: true, collection: "users", autoIndex: false },

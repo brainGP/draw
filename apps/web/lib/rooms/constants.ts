@@ -66,8 +66,27 @@ export const ROUNDS_MAX = 24;
  * first, then each friend's turn). The setting counts laps; 0 (older rooms) means 1.
  */
 export const RELAY_LAPS_MAX = 5;
-/** A room's code stops working this long after it was created. */
-export const ROOM_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+const HOUR = 60 * 60 * 1000;
+const DAY = 24 * HOUR;
+/**
+ * Rooms close (the document goes, so does its code: the TTL index on `expiresAt`) after this
+ * long with nothing happening. A waiting room nobody starts goes after a day; a started one a
+ * month after the last change or stroke; an ended one stays a week for its gallery. Every
+ * write to a room sets `expiresAt` with `expiryFor`; drawing pushes it back (at most daily).
+ */
+export const LOBBY_IDLE_MS = DAY;
+export const ROOM_IDLE_MS = 30 * DAY;
+export const ENDED_KEEP_MS = 7 * DAY;
+/** Drawing in a started room pushes its close back once it is this close (one write a day). */
+export const ROOM_KEEPALIVE_SLACK_MS = DAY;
+
+/** When a room in `status` closes if nothing else happens from `now`. */
+export function expiryFor(status: string, now: Date | number): Date {
+  const t = typeof now === "number" ? now : now.getTime();
+  return new Date(
+    t + (status === "lobby" ? LOBBY_IDLE_MS : status === "ended" ? ENDED_KEEP_MS : ROOM_IDLE_MS),
+  );
+}
 /** Rooms one person can host at once (waiting, live or paused). */
 export const MAX_OPEN_ROOMS_PER_HOST = 5;
 /** After a relay swap, the previous artist's last changes are still accepted for this long. */

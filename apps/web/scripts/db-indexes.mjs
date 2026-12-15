@@ -10,11 +10,16 @@
  *  - Refuses the database named "draw" (production) unless `--allow-db=draw` is passed too.
  *  - An index that exists with different options is reported, not changed.
  *  - Never prints the connection string.
+ *  - A TTL index starts deleting as soon as it exists. On collections that hold things people
+ *    keep (rooms), it is not created while any document would be deleted right away: run
+ *    `npm run db:rooms:reset-expiry -- --apply` first. `--allow-ttl-backlog` overrides.
  */
 import mongoose from "mongoose";
 import { INDEX_SPEC } from "./index-spec.mjs";
 
 const PROTECTED = new Set(["draw"]);
+/** TTL indexes on these collections must not delete anything the moment they are created. */
+const GUARDED_TTL = new Set(["rooms"]);
 const args = new Set(process.argv.slice(2));
 const apply = args.has("--apply");
 const uri = process.env.MONGODB_URI;
@@ -57,6 +62,16 @@ try {
   );
   let created = 0;
   let conflicts = 0;
+  let blocked = 0;
+  /** Documents a new TTL index would delete at once (0 when the guard doesn't apply). */
+  const ttlBacklog = async (name, coll, key, options = {}) => {
+    if (options.expireAfterSeconds === undefined || !GUARDED_TTL.has(name)) return 0;
+    if (!existingCollections.has(name)) return 0;
+    const field = Object.keys(key)[0];
+    return coll.countDocuments({
+      [field]: { $lte: new Date(Date.now() - options.expireAfterSeconds * 1000) },
+    });
+  };
   for (const [name, specs] of Object.entries(INDEX_SPEC)) {
     const coll = conn.db.collection(name);
     const existing = existingCollections.has(name) ? await coll.indexes() : [];
@@ -68,19 +83,33 @@ try {
       } else if (found) {
         conflicts++;
         console.log(`  CONFLICT  ${label}: exists with different options (left unchanged)`);
-      } else if (apply) {
-        await coll.createIndex(key, { ...options, background: true });
-        created++;
-        console.log(`  created   ${label}`);
       } else {
-        console.log(`  missing   ${label}`);
+        const backlog = await ttlBacklog(name, coll, key, options);
+        const warn = backlog
+          ? `: ${backlog} documents are past their time and would be deleted at once`
+          : "";
+        if (!apply) {
+          console.log(`  missing   ${label}${warn}`);
+        } else if (backlog && !args.has("--allow-ttl-backlog")) {
+          blocked++;
+          console.log(
+            `  BLOCKED   ${label}${warn}. Run npm run db:rooms:reset-expiry first (left unchanged)`,
+          );
+        } else {
+          await coll.createIndex(key, { ...options, background: true });
+          created++;
+          console.log(`  created   ${label}`);
+        }
       }
     }
   }
   console.log(
-    apply ? `Done: ${created} created, ${conflicts} conflicts.` : "Dry run: nothing changed.",
+    apply
+      ? `Done: ${created} created, ${conflicts} conflicts, ${blocked} blocked.`
+      : "Dry run: nothing changed.",
   );
   if (conflicts) process.exitCode = 3;
+  if (blocked) process.exitCode = 4;
 } catch (err) {
   const msg = String(err?.message ?? err).replace(/mongodb(\+srv)?:\/\/\S+/g, "<uri>");
   console.error(`FAILED: ${err?.name ?? "Error"}: ${msg}`);

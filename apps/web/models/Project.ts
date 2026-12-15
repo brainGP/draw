@@ -82,6 +82,16 @@ const ProjectSchema = new Schema(
      * the room itself has expired. Missing on solo canvases, game canvases and older ones.
      */
     roomMode: { type: String, default: null },
+    /**
+     * Room canvases only: when the daily job found the room gone, so the canvas stands on its
+     * own now (a canvas nobody drew on is deleted then instead). Null while the room lives.
+     */
+    roomClosedAt: { type: Date, default: null },
+    /**
+     * When the daily job packed this room canvas's history into one compressed row (cold
+     * storage, read back transparently). Cleared by the next edit, so it can be packed again.
+     */
+    archivedAt: { type: Date, default: null },
   },
   { timestamps: true, collection: "projects" },
 );
@@ -94,6 +104,17 @@ ProjectSchema.index({ ownerId: 1, deletedAt: 1, createdAt: -1, _id: -1 });
 ProjectSchema.index({ ownerId: 1, deletedAt: 1, name: 1, _id: 1 }, { collation: nameCollation });
 // "Shared with me" and the access check for collaborators.
 ProjectSchema.index({ "collaborators.userId": 1, deletedAt: 1, updatedAt: -1 });
+// The daily job (lib/maintenance): room canvases whose room may have closed, and closed ones
+// not packed yet. Only room canvases are in it.
+ProjectSchema.index(
+  { archivedAt: 1, roomClosedAt: 1, _id: 1 },
+  { partialFilterExpression: { roomId: { $type: "objectId" } } },
+);
+// The daily job: "Recently deleted" past its 30 days.
+ProjectSchema.index(
+  { deletedAt: 1 },
+  { partialFilterExpression: { deletedAt: { $type: "date" } } },
+);
 
 export const PROJECT_NAME_COLLATION = nameCollation;
 

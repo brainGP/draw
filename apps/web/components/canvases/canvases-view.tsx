@@ -222,7 +222,7 @@ export function CanvasesView({
           subtitle={
             view === "shared"
               ? "Canvases other people have shared with you."
-              : "Deleted canvases stay here until you restore them or delete them forever."
+              : "Deleted canvases stay here for 30 days, then they are deleted for good. Restore one to keep it."
           }
         />
       )}
