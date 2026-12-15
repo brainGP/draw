@@ -87,7 +87,7 @@ Apple shares the person's name only on their very first sign-in, and the email m
 2. **Root Directory:** `apps/web`. Keep "Include files outside the root directory" on: the app uses the `packages/engine` workspace.
 3. **Framework preset:** Next.js (from `vercel.json`). Leave the build, install and output commands at their defaults. Vercel installs the npm workspace from the repository root, using `package-lock.json`.
 4. **Node.js version:** 24.x or 26.x (Project Settings → Build and Deployment). The app is tested on Node 26.
-5. **Function region:** set in `apps/web/vercel.json` (`"regions": ["sin1"]`, Singapore, next to the Atlas cluster and the Upstash database), which takes precedence over Project Settings → Functions. Keep the functions, Atlas and Upstash in one region: every API call and every live stroke goes through all three.
+5. **Function region:** set in `apps/web/vercel.json` (`"regions": ["icn1"]`, Seoul), which takes precedence over Project Settings → Functions. The Atlas cluster is GCP Seoul (`asia-northeast3`), a few ms away. Upstash has no Seoul region: use Tokyo (`ap-northeast-1`, about 30 ms from Seoul). Each request makes several database queries but at most one Redis command per live slice, so the functions belong next to the database.
 
 ## 4. Environment variables
 
