@@ -13,12 +13,13 @@
     "build": "npm run build -w web",
     "start": "npm run start -w web",
     "lint": "npm run lint -w web -w @drawtogether/engine",
-    "typecheck": "npm run typecheck -w web -w @drawtogether/engine",
-    "test": "npm run test -w web -w @drawtogether/engine",
+    "typecheck": "npm run typecheck -w web -w @drawtogether/engine -w @drawtogether/realtime",
+    "test": "npm run test -w web -w @drawtogether/engine -w @drawtogether/realtime",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
     "check": "npm run typecheck && npm run lint && npm run format:check && npm run test",
-    "test:e2e": "npm run build -w web && npm run test:e2e -w web"
+    "test:e2e": "npm run build -w web && npm run test:e2e -w web",
+    "realtime": "npm run start -w @drawtogether/realtime"
   },
   "devDependencies": {
     "prettier": "^3.10.2",

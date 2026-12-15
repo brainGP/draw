@@ -1,0 +1,23 @@
+{
+  "name": "@drawtogether/realtime",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Realtime WebSocket service for draw-together rooms (stage 2 spike; see docs/REALTIME_SERVICE_REVIEW.md)",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "start": "node src/server.ts",
+    "test": "node --test --test-timeout=60000 test/*.test.ts",
+    "typecheck": "tsc --noEmit -p .",
+    "spike:check": "node scripts/spike-check.ts"
+  },
+  "devDependencies": {
+    "@types/ws": "^8.18.2"
+  },
+  "dependencies": {
+    "@redis/client": "^6.4.0",
+    "ws": "^8.23.2"
+  }
+}

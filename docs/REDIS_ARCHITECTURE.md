@@ -138,7 +138,7 @@ Several instances share one Redis. The people of each room are spread over all i
 
 ## 8. Next stages and the decisions they need
 
-1. **WebSocket (stage 2): needs a decision.** On Vercel, Next.js routes upgrade through `upgradeWebSocket()` from `@vercel/functions`, which needs `ws`.
+1. **WebSocket (stage 2): option B chosen (a separate realtime service), under review in [REALTIME_SERVICE_REVIEW.md](REALTIME_SERVICE_REVIEW.md).** Background: On Vercel, Next.js routes upgrade through `upgradeWebSocket()` from `@vercel/functions`, which needs `ws`.
    - It takes the raw socket from the Vercel runtime's request context, so it does not work under `next start` or `next dev`. Local development, e2e and these load tests would need a small custom Node server that provides that hook, or a separate realtime service.
    - Connections still end at the function's max duration: 300 s on Hobby, up to 800 s on Pro. Reconnect handling is needed either way.
    - The options are in the stage-1 report.

@@ -1,0 +1,36 @@
+# Realtime service (stage 2). See docs/REALTIME_SERVICE_REVIEW.md and apps/realtime/README.md.
+# Secrets are set with `fly secrets set`, never here: REDIS_URL, REALTIME_TICKET_SECRET.
+
+app = "drawtogether-realtime"      # change to the name you create with `fly apps create`
+primary_region = "fra"             # put it in the same region as MongoDB Atlas and Upstash
+
+kill_signal = "SIGTERM"
+kill_timeout = 30                  # time to send `reconnect` and drain before the hard stop
+
+[env]
+  PORT = "8080"
+  REDIS_PREFIX = "dt:"
+  ALLOWED_ORIGINS = "https://example.com"   # your site's origin(s), comma-separated
+
+[http_service]
+  internal_port = 8080
+  force_https = true
+  auto_stop_machines = "off"       # sockets are long-lived: don't stop machines under them
+  auto_start_machines = true
+  min_machines_running = 2         # two, so routing can be tested and a crash isn't an outage
+
+  [http_service.concurrency]
+    type = "connections"
+    soft_limit = 2000
+    hard_limit = 2500
+
+  [[http_service.checks]]
+    method = "GET"
+    path = "/healthz"
+    interval = "10s"
+    timeout = "2s"
+    grace_period = "10s"
+
+[[vm]]
+  size = "shared-cpu-1x"
+  memory = "512mb"

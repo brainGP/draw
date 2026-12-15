@@ -1,0 +1,369 @@
+import http from "node:http";
+import { randomUUID } from "node:crypto";
+import { WebSocketServer, type WebSocket, type RawData } from "ws";
+import { loadConfig, type Config } from "./config.ts";
+import { connectRedis, errInfo, log, type Redis } from "./redis.ts";
+import { verifyTicket, type Ticket } from "./ticket.ts";
+
+/**
+ * The realtime service (stage 2 spike): one WebSocket per person per room.
+ *
+ * - Who: a room ticket minted by Next.js, sent as a WebSocket subprotocol ("t.<ticket>")
+ *   so it never appears in a URL or a proxy log. Checked and spent before the upgrade:
+ *   a refused connection never becomes a socket.
+ * - Where: each room has an owner instance (`<prefix>room:<id>:owner`, renewed while in
+ *   use). On Fly, a connection that reaches another instance is sent to the owner with
+ *   `fly-replay`. Off Fly (or if replay fails) rooms still work across instances through
+ *   the Redis room channel, as in stage 1.
+ * - What: JSON messages, validated; 16 KB a frame; a token bucket per socket; slow
+ *   readers lose previews, then the socket.
+ */
+
+export const PROTOCOL = "dt.v1";
+const ROOM_PATH = /^\/rooms\/([a-f0-9]{24})$/;
+const OWNER_TTL_MS = 15_000;
+const OWNER_RENEW_MS = 5_000;
+const MAX_PAYLOAD = 16 * 1024;
+const RATE_PER_S = 30;
+const RATE_BURST = 60;
+const MAX_DROPPED = 200;
+const MAX_SOCKETS_PER_USER = 5;
+const SLOW_BYTES = 1024 * 1024;
+const SLOW_CLOSE_MS = 10_000;
+const DRAIN_MS = 10_000;
+/** Below Cloudflare's 100 s idle cut; also how dead clients are found. */
+const HEARTBEAT_MS = 30_000;
+
+const RELEASE = `if redis.call("GET", KEYS[1]) == ARGV[1] then return redis.call("DEL", KEYS[1]) end return 0`;
+const RENEW = `if redis.call("GET", KEYS[1]) == ARGV[1] then return redis.call("PEXPIRE", KEYS[1], ARGV[2]) end return 0`;
+
+type Client = {
+  ws: WebSocket;
+  alive: boolean;
+  ticket: Ticket;
+  tokens: number;
+  last: number;
+  dropped: number;
+  slowSince: number;
+};
+type Room = { clients: Set<Client>; owned: boolean };
+
+export type Stats = {
+  accepted: number;
+  refused: Record<string, number>;
+  replayed: number;
+  relayed: number;
+  dropped: number;
+  remote: number;
+};
+
+export type Server = {
+  port: number;
+  machineId: string;
+  stats: Stats;
+  rooms: Map<string, Room>;
+  /** SIGTERM path: ask clients to reconnect elsewhere, release rooms, close. */
+  shutdown(): Promise<void>;
+};
+
+const send = (ws: WebSocket, msg: object) => {
+  if (ws.readyState === ws.OPEN) ws.send(JSON.stringify(msg));
+};
+
+function refuse(
+  socket: import("node:stream").Duplex,
+  status: number,
+  headers: Record<string, string> = {},
+) {
+  const text = http.STATUS_CODES[status] ?? "Error";
+  const extra = Object.entries(headers)
+    .map(([k, v]) => `${k}: ${v}\r\n`)
+    .join("");
+  socket.end(
+    `HTTP/1.1 ${status} ${text}\r\nConnection: close\r\nContent-Length: 0\r\n${extra}\r\n`,
+  );
+}
+
+export async function startServer(cfg: Config, redis?: Redis): Promise<Server> {
+  const r = redis ?? (await connectRedis(cfg.redisUrl));
+  const instance = randomUUID();
+  const ownerKey = (room: string) => `${cfg.redisPrefix}room:${room}:owner`;
+  const channel = (room: string) => `${cfg.redisPrefix}room:${room}:events`;
+  const rooms = new Map<string, Room>();
+  const perUser = new Map<string, number>();
+  const stats: Stats = { accepted: 0, refused: {}, replayed: 0, relayed: 0, dropped: 0, remote: 0 };
+  let draining = false;
+  let seq = 0;
+
+  const refused = (reason: string) => (stats.refused[reason] = (stats.refused[reason] ?? 0) + 1);
+
+  /** Messages from other instances for a room this instance serves. */
+  const onChannel = (raw: string, ch: string) => {
+    const room = ch.slice(cfg.redisPrefix.length + 5, cfg.redisPrefix.length + 29);
+    let m: { src?: string; from?: string; d?: unknown };
+    try {
+      m = JSON.parse(raw);
+    } catch {
+      return;
+    }
+    if (m.src === instance || typeof m.from !== "string") return;
+    stats.remote++;
+    const frame = JSON.stringify({ t: "live", from: m.from, d: m.d });
+    for (const c of rooms.get(room)?.clients ?? []) deliver(c, frame);
+  };
+
+  const deliver = (c: Client, frame: string) => {
+    if (c.ws.bufferedAmount > SLOW_BYTES) {
+      // A slow reader: previews are dropped, never queued; if it stays slow, it goes.
+      stats.dropped++;
+      if (!c.slowSince) c.slowSince = Date.now();
+      else if (Date.now() - c.slowSince > SLOW_CLOSE_MS) c.ws.close(1013, "Too slow");
+      return;
+    }
+    c.slowSince = 0;
+    c.ws.send(frame);
+  };
+
+  /** Owner check for a connection to `room`. Returns where it should go. */
+  async function owner(room: string): Promise<"here" | { replay: string }> {
+    const key = ownerKey(room);
+    const claimed = await r.cmd.set(key, cfg.machineId, { NX: true, PX: OWNER_TTL_MS });
+    if (claimed) return "here";
+    const current = await r.cmd.get(key);
+    if (!current || current === cfg.machineId) return "here";
+    return cfg.onFly ? { replay: current } : "here";
+  }
+
+  async function join(roomId: string, c: Client) {
+    let room = rooms.get(roomId);
+    if (!room) {
+      room = { clients: new Set(), owned: false };
+      rooms.set(roomId, room);
+      await r.sub.subscribe(channel(roomId), onChannel);
+    }
+    room.clients.add(c);
+    room.owned = (await r.cmd.get(ownerKey(roomId))) === cfg.machineId;
+    return room;
+  }
+
+  async function leave(roomId: string, c: Client) {
+    const room = rooms.get(roomId);
+    if (!room) return;
+    room.clients.delete(c);
+    if (room.clients.size) return;
+    rooms.delete(roomId);
+    await Promise.allSettled([
+      r.sub.unsubscribe(channel(roomId), onChannel),
+      r.cmd.eval(RELEASE, { keys: [ownerKey(roomId)], arguments: [cfg.machineId] }),
+    ]);
+  }
+
+  const renew = setInterval(() => {
+    for (const [id, room] of rooms) {
+      r.cmd
+        .eval(RENEW, { keys: [ownerKey(id)], arguments: [cfg.machineId, String(OWNER_TTL_MS)] })
+        .then((ok) => {
+          room.owned = ok === 1;
+          // Nobody owns it (expired during an outage): claim it again.
+          if (!ok) return r.cmd.set(ownerKey(id), cfg.machineId, { NX: true, PX: OWNER_TTL_MS });
+        })
+        .then((v) => {
+          if (v === "OK") room.owned = true;
+        })
+        .catch(() => {});
+    }
+  }, OWNER_RENEW_MS);
+  renew.unref();
+
+  const heartbeat = setInterval(() => {
+    for (const room of rooms.values())
+      for (const c of room.clients) {
+        if (!c.alive) {
+          c.ws.terminate();
+          continue;
+        }
+        c.alive = false;
+        c.ws.ping();
+      }
+  }, HEARTBEAT_MS);
+  heartbeat.unref();
+
+  const wss = new WebSocketServer({
+    noServer: true,
+    maxPayload: MAX_PAYLOAD,
+    perMessageDeflate: false,
+    handleProtocols: (protocols) => (protocols.has(PROTOCOL) ? PROTOCOL : false),
+  });
+
+  const server = http.createServer((req, res) => {
+    if (req.url === "/healthz") {
+      const ok = r.healthy() && !draining;
+      res.writeHead(ok ? 200 : 503, { "content-type": "application/json" });
+      res.end(JSON.stringify({ ok, machine: cfg.machineId, rooms: rooms.size }));
+      return;
+    }
+    res.writeHead(404).end();
+  });
+
+  server.on("upgrade", (req, socket, head) => {
+    void (async () => {
+      const path = (req.url ?? "").split("?")[0];
+      const m = ROOM_PATH.exec(path);
+      if (!m) return (refused("path"), refuse(socket, 404));
+      if (draining) return (refused("draining"), refuse(socket, 503));
+      const origin = req.headers.origin;
+      if (!origin || !cfg.allowedOrigins.has(origin))
+        return (refused("origin"), refuse(socket, 403));
+      const roomId = m[1];
+      const offered = String(req.headers["sec-websocket-protocol"] ?? "")
+        .split(",")
+        .map((s) => s.trim());
+      if (!offered.includes(PROTOCOL)) return (refused("protocol"), refuse(socket, 400));
+      const raw = offered.find((p) => p.startsWith("t."))?.slice(2) ?? "";
+      const check = verifyTicket(cfg.ticketSecret, raw);
+      if (!check.ok) return (refused(`ticket:${check.reason}`), refuse(socket, 401));
+      const ticket = check.ticket;
+      if (ticket.room !== roomId) return (refused("ticket:room"), refuse(socket, 403));
+      if (!r.healthy()) return (refused("redis"), refuse(socket, 503));
+
+      // Routing first: a replayed request reaches the owner with the ticket unspent.
+      let where: Awaited<ReturnType<typeof owner>>;
+      try {
+        where = await owner(roomId);
+      } catch (e) {
+        log("warn", "owner lookup failed", errInfo(e));
+        return (refused("redis"), refuse(socket, 503));
+      }
+      if (where !== "here") {
+        stats.replayed++;
+        return refuse(socket, cfg.replayStatus, { "fly-replay": `instance=${where.replay}` });
+      }
+      // Spend the ticket once: a copied ticket can't open a second socket.
+      try {
+        const fresh = await r.cmd.set(`${cfg.redisPrefix}ticket:${ticket.jti}`, "1", {
+          NX: true,
+          PXAT: ticket.exp + 5_000,
+        });
+        if (!fresh) return (refused("ticket:replay"), refuse(socket, 401));
+      } catch (e) {
+        log("warn", "ticket spend failed", errInfo(e));
+        return (refused("redis"), refuse(socket, 503));
+      }
+      const mine = perUser.get(ticket.user) ?? 0;
+      if (mine >= MAX_SOCKETS_PER_USER) return (refused("user-limit"), refuse(socket, 429));
+
+      wss.handleUpgrade(req, socket, head, (ws) => {
+        perUser.set(ticket.user, mine + 1);
+        stats.accepted++;
+        const c: Client = {
+          ws,
+          alive: true,
+          ticket,
+          tokens: RATE_BURST,
+          last: Date.now(),
+          dropped: 0,
+          slowSince: 0,
+        };
+        let joined: Promise<Room> | null = join(roomId, c).then((room) => {
+          send(ws, { t: "hello", machine: cfg.machineId, room: roomId, owner: room.owned });
+          return room;
+        });
+        ws.on("message", (data: RawData, isBinary) => onMessage(c, roomId, data, isBinary));
+        ws.on("close", () => {
+          perUser.set(ticket.user, (perUser.get(ticket.user) ?? 1) - 1);
+          if (!perUser.get(ticket.user)) perUser.delete(ticket.user);
+          void joined?.then(() => leave(roomId, c));
+          joined = null;
+        });
+        ws.on("pong", () => (c.alive = true));
+        ws.on("error", () => {});
+      });
+    })().catch((e) => {
+      log("error", "upgrade failed", errInfo(e));
+      refuse(socket, 500);
+    });
+  });
+
+  function onMessage(c: Client, roomId: string, data: RawData, isBinary: boolean) {
+    const now = Date.now();
+    c.tokens = Math.min(RATE_BURST, c.tokens + ((now - c.last) / 1000) * RATE_PER_S);
+    c.last = now;
+    if (c.tokens < 1) {
+      stats.dropped++;
+      if (++c.dropped > MAX_DROPPED) c.ws.close(1008, "Too many messages");
+      return;
+    }
+    c.tokens--;
+    if (isBinary) return void c.ws.close(1003, "Text only");
+    let msg: { t?: unknown; d?: unknown; n?: unknown };
+    try {
+      msg = JSON.parse(data.toString());
+    } catch {
+      return void c.ws.close(1007, "Not JSON");
+    }
+    if (msg.t === "ping") return send(c.ws, { t: "pong", n: msg.n, machine: cfg.machineId });
+    if (msg.t !== "live" || typeof msg.d !== "object" || msg.d === null || Array.isArray(msg.d))
+      return void c.ws.close(1008, "Unknown message");
+    // The sender is the ticket's user, never a field of the message.
+    const frame = JSON.stringify({ t: "live", from: c.ticket.user, d: msg.d });
+    const room = rooms.get(roomId);
+    for (const other of room?.clients ?? []) if (other !== c) deliver(other, frame);
+    stats.relayed++;
+    // Other instances serving this room (no routing, or during a hand-over) get it too.
+    r.cmd
+      .publish(
+        channel(roomId),
+        JSON.stringify({ src: instance, n: ++seq, from: c.ticket.user, d: msg.d }),
+      )
+      .catch(() => {});
+  }
+
+  await new Promise<void>((resolve) => server.listen(cfg.port, resolve));
+  const port = (server.address() as import("node:net").AddressInfo).port;
+  log("info", "realtime listening", { port, machine: cfg.machineId, fly: cfg.onFly });
+
+  return {
+    port,
+    machineId: cfg.machineId,
+    stats,
+    rooms,
+    async shutdown() {
+      if (draining) return;
+      draining = true;
+      clearInterval(renew);
+      clearInterval(heartbeat);
+      server.close();
+      // Spread reconnects so a deploy doesn't arrive at the new instances all at once.
+      for (const room of rooms.values())
+        for (const c of room.clients)
+          send(c.ws, { t: "reconnect", inMs: Math.floor(Math.random() * 3000) });
+      await Promise.allSettled(
+        [...rooms.keys()].map((id) =>
+          r.cmd.eval(RELEASE, { keys: [ownerKey(id)], arguments: [cfg.machineId] }),
+        ),
+      );
+      const deadline = Date.now() + DRAIN_MS;
+      while (wss.clients.size && Date.now() < deadline)
+        await new Promise((res) => setTimeout(res, 100));
+      for (const ws of wss.clients) ws.close(1012, "Restarting");
+      if (!redis) await r.close();
+    },
+  };
+}
+
+if (import.meta.main) {
+  let cfg: Config;
+  try {
+    cfg = loadConfig();
+  } catch (e) {
+    console.error((e as Error).message);
+    process.exit(1);
+  }
+  const s = await startServer(cfg);
+  const stop = () => {
+    log("info", "draining");
+    void s.shutdown().then(() => process.exit(0));
+  };
+  process.on("SIGTERM", stop);
+  process.on("SIGINT", stop);
+}
