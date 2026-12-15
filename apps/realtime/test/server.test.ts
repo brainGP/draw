@@ -6,7 +6,7 @@ import WebSocket from "ws";
 import { createClient } from "@redis/client";
 import { startTestRedis, type TestRedis } from "../../web/test/helpers/redis.ts";
 import { startServer, PROTOCOL, type Server } from "../src/server.ts";
-import { signGrant, signTicket } from "../src/ticket.ts";
+import { redisFingerprint, signGrant, signTicket } from "../src/ticket.ts";
 import type { Config } from "../src/config.ts";
 
 const SECRET = randomBytes(32).toString("hex");
@@ -305,6 +305,20 @@ describe("strokes in progress", () => {
     a.ws.close();
     b.ws.close();
     await ch.close();
+  });
+});
+
+describe("health", () => {
+  it("reports the Redis fingerprint (same Redis, prefix and secret as the site), nothing more", async () => {
+    const s = await server("m-health");
+    const h = (await fetch(`http://127.0.0.1:${s.port}/healthz`).then((r) => r.json())) as Record<
+      string,
+      unknown
+    >;
+    assert.equal(h.redis, redisFingerprint(SECRET, redis.url, prefix));
+    assert.match(String(h.redis), /^[0-9a-f]{12}$/);
+    assert.deepEqual(Object.keys(h).sort(), ["machine", "ok", "redis", "rooms"]);
+    assert.ok(!JSON.stringify(h).includes(new URL(redis.url).hostname), "no host name");
   });
 });
 

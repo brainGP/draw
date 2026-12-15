@@ -4,7 +4,10 @@
  *   2. spread: different rooms land on different machines;
  *   3. strokes: a slice with a valid draw grant is accepted; one without is refused;
  *   4. security: no ticket, a foreign Origin, a reused ticket are all refused;
- *   5. latency: ping round trips.
+ *   5. latency: ping round trips;
+ *   6. config: the site (ORIGIN/api/health) and the service (/healthz) report the same Redis
+ *      fingerprint, i.e. the same Redis database, prefix and secret. If they differ, strokes
+ *      sent over the socket go where the site doesn't listen: nobody sees them live.
  *
  * Usage (values come from your shell; nothing is printed back):
  *   REALTIME_URL=wss://<app>.fly.dev REALTIME_TICKET_SECRET=... ORIGIN=https://<your site> \
@@ -168,6 +171,35 @@ if (probe) {
     true,
     `ping p50 ${rtts[10].toFixed(1)} ms, max ${rtts[19].toFixed(1)} ms (from this machine)`,
   );
+}
+
+// 6. Config: both sides publish/listen on the same Redis database and prefix, same secret.
+const httpBase = base.replace(/^ws/, "http");
+const fingerprints = async () => {
+  const site = (await fetch(`${origin}/api/health`).then((r) => r.json())) as {
+    realtime?: { redis?: string | null };
+  };
+  const svc = new Set<string>();
+  for (let i = 0; i < 6; i++) {
+    const h = (await fetch(`${httpBase}/healthz`).then((r) => r.json())) as { redis?: string };
+    svc.add(h.redis ?? "missing");
+  }
+  return { site: site.realtime?.redis ?? "missing", service: [...svc] };
+};
+try {
+  const fp = await fingerprints();
+  const same = fp.service.length === 1 && fp.service[0] === fp.site && fp.site !== "missing";
+  report(
+    "config",
+    same,
+    same
+      ? "the site and the service use the same Redis database, prefix and secret"
+      : fp.site === "missing"
+        ? "the site reports no realtime fingerprint (REALTIME_URL/REALTIME_TICKET_SECRET unset on the site, or an older deployment)"
+        : "MISMATCH: the site and the service differ in Redis database, REDIS_PREFIX or REALTIME_TICKET_SECRET. Strokes sent over the socket won't reach the site",
+  );
+} catch {
+  report("config", false, "couldn't read /api/health or /healthz");
 }
 
 for (const r of rooms) for (const s of r.socks) s.ws.close();

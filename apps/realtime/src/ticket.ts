@@ -124,3 +124,21 @@ export function signGrant(
   const body = b64u(Buffer.from(JSON.stringify({ r: room, u: user, c: canvas, e: now + ttlMs })));
   return `${body}.${b64u(createHmac("sha256", grantKey(secret)).update(body).digest())}`;
 }
+
+/**
+ * Opaque fingerprint of the Redis host, port, database and prefix, keyed with the shared
+ * secret: /healthz reports it, and so does the web app's /api/health, so a mismatch between
+ * the two (strokes published where the site doesn't listen) shows at a glance. Same function
+ * as apps/web/lib/realtime/tickets.ts.
+ */
+export function redisFingerprint(secret: string, redisUrl: string, prefix: string): string | null {
+  let u: URL;
+  try {
+    u = new URL(redisUrl);
+  } catch {
+    return null;
+  }
+  const db = u.pathname.replace(/^\//, "") || "0";
+  const where = `${u.hostname.toLowerCase()}:${u.port || "6379"}/${db}|${prefix}`;
+  return createHmac("sha256", secret).update(`dt-redis-fp-v1|${where}`).digest("hex").slice(0, 12);
+}

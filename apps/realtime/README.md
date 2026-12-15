@@ -1,8 +1,68 @@
 # Realtime service
 
-The WebSocket service for rooms. It runs on Fly.io, next to the Next.js app on Vercel. The design and its reasons are in [docs/REALTIME_SERVICE_REVIEW.md](../../docs/REALTIME_SERVICE_REVIEW.md).
+The WebSocket service for rooms. It runs on Fly.io (app `drawtogether`, 2 Machines in Tokyo `nrt`), next to the Next.js app on Vercel (Seoul `icn1`), MongoDB Atlas (Seoul) and Upstash Redis. The design and its reasons are in [docs/REALTIME_SERVICE_REVIEW.md](../../docs/REALTIME_SERVICE_REVIEW.md) (§9 for what runs today).
 
-> **Status: stage 2 spike.** It proves routing, tickets and limits on real Fly Machines. The app does not connect to it yet: rooms still use SSE and `POST /live` until the spike passes.
+**What it does today (stage B, part 1):** strokes in progress go from the drawer's browser over this socket. The service checks each slice against a draw grant from Next.js and publishes it on the room's Redis channel. Everyone else receives it through the site's room stream (SSE), as before. MongoDB is never touched by this service. Anything the socket can't take goes by `POST /live`, so drawing never depends on it.
+
+## The one rule: both sides share Redis and the secret
+
+The site (Vercel Production) and this service must use:
+
+| Setting        | Site (Vercel, Production)                               | Service (Fly)                                   |
+| -------------- | ------------------------------------------------------- | ----------------------------------------------- |
+| Redis database | `REDIS_URL`                                             | secret `REDIS_URL`, **same database**           |
+| Key prefix     | `REDIS_PREFIX=dt-prod:`                                 | `fly.toml` `REDIS_PREFIX = "dt-prod:"`          |
+| Ticket secret  | `REALTIME_TICKET_SECRET`                                | secret `REALTIME_TICKET_SECRET`, **same value** |
+| Socket address | `REALTIME_URL=wss://drawtogether.fly.dev` (turns it on) | n/a                                             |
+| Site origin    | n/a                                                     | `fly.toml` `ALLOWED_ORIGINS`                    |
+
+If the Redis database or prefix differ, nothing fails loudly: sockets connect, tickets pass, and strokes are published where the site doesn't listen. Others then see a stroke only once it's saved, about 2 s after the pen lifts. To make this visible, both sides report an opaque **fingerprint** of Redis database + prefix + secret (an HMAC, no host or secret in it):
+
+```sh
+curl -s https://draw-henna-one.vercel.app/api/health   # … "realtime":{"redis":"<12 hex>"}
+curl -s https://drawtogether.fly.dev/healthz            # … "redis":"<12 hex>"
+```
+
+**They must be equal.** The site reports it once `REALTIME_TICKET_SECRET` is set, even before `REALTIME_URL`, so you can check before turning the socket on. `npm run spike:check` compares them for you (the `config` line).
+
+## Setting it up or changing it
+
+You run these. Secrets are typed into your own terminal, never into chat, files or command history.
+
+1. **Secrets on Fly.** Copy the values from Vercel Production (the same `REDIS_URL`; the same `REALTIME_TICKET_SECRET`). `read -rs` keeps them off the screen and out of history:
+   ```sh
+   cd apps/realtime
+   read -rs "R?REDIS_URL: "; echo; read -rs "S?REALTIME_TICKET_SECRET: "; echo
+   fly secrets set -a drawtogether REDIS_URL="$R" REALTIME_TICKET_SECRET="$S"; unset R S
+   ```
+   Setting secrets restarts the Machines; no deploy is needed. `fly secrets list` shows names and digests only.
+2. **Code or `fly.toml` changed:** `fly deploy` from `apps/realtime` (never from the repo root: it needs this folder's `fly.toml` and Dockerfile). Turn off deploys from GitHub in the Fly dashboard; they build the whole monorepo and fail.
+3. **Vercel Production:** `REDIS_PREFIX`, `REALTIME_TICKET_SECRET`, then `REALTIME_URL` last, and redeploy (variables, and the page's CSP, only change on a deployment). Production only: Preview keeps its own `REDIS_PREFIX` (for example `dt-preview:`) and never gets `REALTIME_URL`. Never set `AUTH_URL` on Vercel (sign-in would send people to localhost).
+
+## Checking it
+
+```sh
+cd apps/realtime
+read -rs "REALTIME_TICKET_SECRET?Secret: "; echo; export REALTIME_TICKET_SECRET
+REALTIME_URL=wss://drawtogether.fly.dev ORIGIN=https://draw-henna-one.vercel.app npm run spike:check
+unset REALTIME_TICKET_SECRET
+```
+
+Six lines, all `PASS`: routing, spread, strokes, security, latency, config. It uses random room ids, so real rooms aren't touched. Then the real test: two accounts in one room. The other person sees your line while you draw, about 0.2–0.3 s behind. In DevTools, Network → WS shows `drawtogether.fly.dev` with `granted` and `live` frames, and no `POST …/live` requests while drawing.
+
+## When something's wrong
+
+| What you see                                                           | Cause                                                                                      | Fix                                                                                                  |
+| ---------------------------------------------------------------------- | ------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------- |
+| Others see a stroke only after it's finished (~2 s)                    | Fly's Redis database or prefix differ from the site's (`config` FAIL, fingerprints differ) | Step 1 with the site's `REDIS_URL`; check `REDIS_PREFIX` on both sides                               |
+| No `drawtogether.fly.dev` socket in DevTools, or it keeps reconnecting | Secret differs (`security`/`strokes` FAIL), or `REALTIME_URL` unset or not yet deployed    | Step 1 with the site's secret; redeploy Vercel. Drawing keeps working through `POST /live` meanwhile |
+| Sign-in goes to `localhost`                                            | `AUTH_URL` set on Vercel                                                                   | Delete it, redeploy                                                                                  |
+| `fly deploy`: "missing an app name"                                    | Run from the repo root                                                                     | `cd apps/realtime` first                                                                             |
+
+**Turning it off** (rooms go back to `POST /live`, live previews keep working):
+
+- at once: `fly scale count 0 -a drawtogether` (back on: `fly scale count 2 -a drawtogether`);
+- for good: delete `REALTIME_URL` on Vercel and redeploy.
 
 ## Run it locally
 
@@ -12,38 +72,15 @@ node --env-file=apps/realtime/.env.local apps/realtime/src/server.ts
 npm test -w @drawtogether/realtime                        # spawns its own redis-server
 ```
 
-## The spike on Fly (you run these; nothing is deployed for you)
+End to end with the site: `REALTIME_URL=ws://localhost:3299 npm run build` in `apps/web`, then `E2E_REALTIME=1 npx playwright test e2e/live-handoff.spec.ts` (it starts this service next to the app).
 
-You need `flyctl`, signed in to your account.
-
-1. **Create the app** in the region of Atlas and Upstash. Put its name in `fly.toml` (`app`), the region in `primary_region`, and your site in `ALLOWED_ORIGINS`.
-   ```sh
-   cd apps/realtime
-   fly apps create <name>
-   ```
-2. **Secrets** (typed into your own terminal, never into chat or files):
-   ```sh
-   fly secrets set REDIS_URL='rediss://…' REALTIME_TICKET_SECRET="$(openssl rand -hex 32)"
-   ```
-   For the spike, use a separate Upstash database or a `REDIS_PREFIX` such as `spike:`. The ticket secret must be the same one the Next.js app will use; keep it in your password manager.
-3. **Deploy two Machines:**
-   ```sh
-   fly deploy && fly scale count 2
-   ```
-4. **Run the check from your machine.** Export `REALTIME_TICKET_SECRET` in your shell first, then:
-   ```sh
-   REALTIME_URL=wss://<name>.fly.dev ORIGIN=https://<your site> npm run spike:check -w @drawtogether/realtime
-   ```
-   It prints PASS or FAIL for routing, spread, relay, security and latency. Paste that output back; it contains no secrets.
-
-**If routing fails,** redeploy with `fly secrets set REPLAY_STATUS=101` and run the check again. Community reports differ on which response status Fly replays for upgrades. If it still fails, rooms fall back to the cross-instance bus (already tested, with more CPU and Redis commands).
-
-## Cloudflare in front (after the spike)
+## Cloudflare in front (optional, later)
 
 1. Add `rt.<domain>` with `fly certs add rt.<domain>`.
-2. In Cloudflare, create the CNAME `rt` pointing to `<name>.fly.dev`. Start with **DNS only** (grey cloud).
+2. In Cloudflare, create the CNAME `rt` pointing to `drawtogether.fly.dev`. Start with **DNS only** (grey cloud).
 3. Turning on the Cloudflare proxy later works for WebSockets. Fly then needs the `_acme-challenge` CNAME that `fly certs add` shows.
 4. Cloudflare closes WebSockets that stay idle for 100 s. The server pings every 30 s, so live sockets stay open.
+5. Then `REALTIME_URL=wss://rt.<domain>` on Vercel, and the site's domain in `ALLOWED_ORIGINS`.
 
 ## Limits (per socket unless stated)
 
@@ -51,7 +88,7 @@ You need `flyctl`, signed in to your account.
 | ---------------- | ------------------------------------------------------------------------- |
 | Frame            | 16 KB (closes with 1009)                                                  |
 | Rate             | 30 messages/s, bursts to 60; over 200 dropped messages → closes with 1008 |
-| Sockets per user | 5 per instance (distributed limit comes in stage 4)                       |
-| Slow reader      | over 1 MB buffered: previews dropped; after 10 s → closes with 1013       |
-| Ticket           | 60 s, one socket, one room                                                |
+| Sockets per user | 5 per instance                                                            |
+| Draw grants      | 16 canvases per socket; 20 s (shared, side by side) or 3 s (relay, games) |
+| Ticket           | 60 s, one socket, one room, spent once                                    |
 | Heartbeat        | ping every 30 s; no pong → terminated                                     |

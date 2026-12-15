@@ -66,3 +66,22 @@ export function signGrant(
   if (!ID.test(room) || !ID.test(user) || !ID.test(canvas)) throw new Error("Invalid id");
   return sign(grantKey(secret), { r: room, u: user, c: canvas, e: now + ttlMs });
 }
+
+/**
+ * A short, opaque fingerprint of where realtime events go: the Redis host, port, database
+ * and key prefix, keyed with the shared secret. The web app's /api/health and the realtime
+ * service's /healthz both report it, so one look shows whether the two use the same Redis
+ * database, prefix and secret (a mismatch silently loses strokes in progress). Without the
+ * secret it can't be turned back into a host name. Same function as apps/realtime/src/ticket.ts.
+ */
+export function redisFingerprint(secret: string, redisUrl: string, prefix: string): string | null {
+  let u: URL;
+  try {
+    u = new URL(redisUrl);
+  } catch {
+    return null;
+  }
+  const db = u.pathname.replace(/^\//, "") || "0";
+  const where = `${u.hostname.toLowerCase()}:${u.port || "6379"}/${db}|${prefix}`;
+  return createHmac("sha256", secret).update(`dt-redis-fp-v1|${where}`).digest("hex").slice(0, 12);
+}

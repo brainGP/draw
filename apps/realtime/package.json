@@ -3,7 +3,7 @@
   "version": "0.0.0",
   "private": true,
   "type": "module",
-  "description": "Realtime WebSocket service for draw-together rooms (stage 2 spike; see docs/REALTIME_SERVICE_REVIEW.md)",
+  "description": "Realtime WebSocket service for draw-together rooms on Fly.io (see apps/realtime/README.md)",
   "engines": {
     "node": ">=24"
   },

@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import { WebSocketServer, type WebSocket, type RawData } from "ws";
 import { loadConfig, type Config } from "./config.ts";
 import { connectRedis, errInfo, log, type Redis } from "./redis.ts";
-import { verifyGrant, verifyTicket, type Ticket } from "./ticket.ts";
+import { redisFingerprint, verifyGrant, verifyTicket, type Ticket } from "./ticket.ts";
 import { parseSlice } from "./slice.ts";
 
 /**
@@ -99,6 +99,8 @@ function refuse(
 export async function startServer(cfg: Config, redis?: Redis): Promise<Server> {
   const r = redis ?? (await connectRedis(cfg.redisUrl));
   const instance = randomUUID();
+  /** Matches the web app's /api/health `realtime.redis` when both use the same Redis and secret. */
+  const fingerprint = redisFingerprint(cfg.ticketSecret, cfg.redisUrl, cfg.redisPrefix);
   /** This process on the room channels (the web app's instances have their own ids). */
   const source = `rt:${instance}`;
   const ownerKey = (room: string) => `${cfg.redisPrefix}room:${room}:owner`;
@@ -192,7 +194,9 @@ export async function startServer(cfg: Config, redis?: Redis): Promise<Server> {
     if (req.url === "/healthz") {
       const ok = r.healthy() && !draining;
       res.writeHead(ok ? 200 : 503, { "content-type": "application/json" });
-      res.end(JSON.stringify({ ok, machine: cfg.machineId, rooms: rooms.size }));
+      res.end(
+        JSON.stringify({ ok, machine: cfg.machineId, rooms: rooms.size, redis: fingerprint }),
+      );
       return;
     }
     res.writeHead(404).end();

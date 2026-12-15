@@ -133,7 +133,7 @@ The first step of §8.3, done so that it can be turned on and off with two setti
    It publishes the slice on the room's channel `<prefix>room:<id>:events` in the web app's bus format (`{v:1, src:"rt:<id>", n, t:"live", d}`), with `userId` from the ticket. Every room stream on Vercel receives it as if `POST /live` had published it. The service no longer relays between its own sockets.
 4. Anything the socket can't take goes by `POST /live` as before: the service is off or unreachable, the socket is reconnecting, a grant is missing or refused, or the service answers `refused`. Drawing never depends on the service.
 
-**Turning it on** (all yours; nothing here is set by the code):
+**Turning it on** (all yours; nothing here is set by the code). The operating runbook, with checks and fixes, is [apps/realtime/README.md](../apps/realtime/README.md); `/api/health` and `/healthz` report a Redis fingerprint that must match:
 
 - Fly: `REDIS_PREFIX` in `apps/realtime/fly.toml` must equal Production's `REDIS_PREFIX`. Production sets `REDIS_PREFIX=dt-prod:`, so `fly.toml` uses `dt-prod:` (it was `spike:` during the spike). Preview must keep a different prefix. Fly's `REDIS_URL` secret must be **the same Upstash database** as Production's. Then `fly deploy` from `apps/realtime`.
 - Vercel (Production): `REALTIME_URL=wss://drawtogether.fly.dev` and `REALTIME_TICKET_SECRET` (the Fly secret's value), then redeploy (the CSP is built from `REALTIME_URL`).
