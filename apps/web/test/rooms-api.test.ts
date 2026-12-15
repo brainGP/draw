@@ -406,6 +406,41 @@ describe("relay game", () => {
     expect((await push(ada, canvases[0], drawShape(a, ada.id).update)).status).toBe(201);
   });
 
+  it("Rounds 2 with three people: six turns, everyone back on their own canvas in round 2", async () => {
+    const ada = await user("Ada");
+    const bo = await user("Bo");
+    const cy = await user("Cy");
+    const room = await createRoom(ada, { mode: "relay", rounds: 2 });
+    await joinRoom(bo, room.code);
+    await joinRoom(cy, room.code);
+    const live = await started(ada, room.id);
+    const canvases = live.participants.map((p) => p.canvasId!);
+    expect(live.totalRounds).toBe(6);
+    // Through round 1 (turns 0–2) to the start of round 2 (turn 3).
+    for (let turn = 1; turn <= 3; turn++) {
+      const r = ((await (await act(ada, room.id, { action: "next" })).json()) as { room: RoomJson })
+        .room;
+      expect(r.round).toBe(turn);
+      expect(r.status).toBe("live");
+    }
+    // Round 2 starts like round 1: Ada on her own canvas, not on Bo's.
+    const own = await openCanvas(ada, canvases[0]);
+    expect((await push(ada, canvases[0], drawShape(own, ada.id, 600).update)).status).toBe(201);
+    vi.useFakeTimers({ toFake: ["Date"], now: Date.now() + 6_000 }); // past the swap's grace
+    const bos = await openCanvas(ada, canvases[1]);
+    expect((await push(ada, canvases[1], drawShape(bos, ada.id, 700).update)).status).toBe(403);
+    vi.useRealTimers();
+    // Two more turns, then the last one ends the game.
+    for (let turn = 4; turn <= 5; turn++)
+      expect(
+        ((await (await act(ada, room.id, { action: "next" })).json()) as { room: RoomJson }).room
+          .round,
+      ).toBe(turn);
+    const end = ((await (await act(ada, room.id, { action: "next" })).json()) as { room: RoomJson })
+      .room;
+    expect(end.status).toBe("ended");
+  });
+
   it("pausing stops all drawing; resuming keeps the time that was left", async () => {
     const { ada, room, canvases } = await relay();
     const paused = (

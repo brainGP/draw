@@ -110,6 +110,39 @@ describe("planTimelapse", () => {
     replay.destroy();
   });
 
+  it("leaves out an undone stroke, and plays a redone one exactly once", async () => {
+    const brush = await brushP();
+    const store = newStore();
+    const a = timed(brush, T0 + 1000, 500, ADA, 101, 1);
+    const b = timed(brush, T0 + 3000, 500, ADA, 101, 2);
+    store.transact("local", (tx) => tx.addOp(DEFAULT_LAYER_ID, a, { brush }));
+    store.transact("local", (tx) => tx.addOp(DEFAULT_LAYER_ID, b, { brush }));
+    const ids = (plan: ReturnType<typeof planTimelapse>) =>
+      plan.actions.flatMap((x) => x.ops.map((o) => String(o.id)));
+
+    expect(store.undo()).toBe(true); // b is gone from the canvas
+    expect(ids(planTimelapse(store))).toEqual([a.id]);
+    let replay = new TimelapseDoc(store, planTimelapse(store));
+    replay.advanceTo(Number.MAX_SAFE_INTEGER);
+    expect(replay.store.ops(DEFAULT_LAYER_ID).map((o) => o.id)).toEqual([a.id]);
+    replay.destroy();
+
+    expect(store.redo()).toBe(true); // b is back, once, in its place in time
+    const plan = planTimelapse(store);
+    expect(ids(plan)).toEqual([a.id, b.id]);
+    replay = new TimelapseDoc(store, plan);
+    const live = new FakeLive();
+    for (let f = 0; f <= plan.frames; f++) replay.advanceTo(f, live);
+    expect(live.calls.filter((c) => c.startsWith("commit"))).toEqual([
+      `commit ${a.id}`,
+      `commit ${b.id}`,
+    ]);
+    expect(replay.store.ops(DEFAULT_LAYER_ID).map((o) => o.id)).toEqual(
+      store.ops(DEFAULT_LAYER_ID).map((o) => o.id),
+    );
+    replay.destroy();
+  });
+
   it("spreads ops made in the same instant over the video", async () => {
     const brush = await brushP();
     const store = newStore();
