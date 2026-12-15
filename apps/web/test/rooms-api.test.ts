@@ -27,6 +27,10 @@ const rooms = await import("@/app/api/rooms/route");
 const join = await import("@/app/api/rooms/join/route");
 const item = await import("@/app/api/rooms/[id]/route");
 const live = await import("@/app/api/rooms/[id]/live/route");
+const realtimeTicket = await import("@/app/api/rooms/[id]/realtime/route");
+const liveGrant = await import("@/app/api/rooms/[id]/live-grant/route");
+// The realtime service's own checks (apps/realtime): what Next.js signs, it must accept.
+const rtTicket = await import("../../realtime/src/ticket");
 const sync = await import("@/app/api/projects/[id]/sync/route");
 const updates = await import("@/app/api/projects/[id]/updates/route");
 const engine = await import("@drawtogether/engine");
@@ -534,6 +538,114 @@ describe("relay game", () => {
     await vi.waitFor(() => expect(roomBus().healthy).toBe(true), { timeout: 15_000 });
     expect((await post()).status).toBe(204);
   }, 30_000);
+});
+
+describe("realtime service passes (tickets and draw grants)", () => {
+  const SECRET = "s".repeat(16) + "e".repeat(16) + "c".repeat(8);
+  const on = () => {
+    vi.stubEnv("REALTIME_URL", "wss://rt.example.test");
+    vi.stubEnv("REALTIME_TICKET_SECRET", SECRET);
+  };
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    clearLiveRooms();
+  });
+  async function ticket(u: U, roomId: string) {
+    as(u);
+    return realtimeTicket.POST(
+      req(`/api/rooms/${roomId}/realtime`, { method: "POST" }),
+      ctx(roomId),
+    );
+  }
+  async function grant(u: U, roomId: string, projectId: string) {
+    as(u);
+    return liveGrant.POST(
+      req(`/api/rooms/${roomId}/live-grant`, { method: "POST", json: { projectId } }),
+      ctx(roomId),
+    );
+  }
+
+  it("is off until both settings are there, and never weakens to plain ws://", async () => {
+    const ada = await user("Ada");
+    const room = await createRoom(ada, { mode: "shared" });
+    const off = async (res: Response) => {
+      expect(res.status).toBe(404);
+      expect(((await res.json()) as { error: { code: string } }).error.code).toBe("REALTIME_OFF");
+    };
+    await off(await ticket(ada, room.id));
+    vi.stubEnv("REALTIME_URL", "ws://rt.example.test");
+    vi.stubEnv("REALTIME_TICKET_SECRET", SECRET);
+    await off(await ticket(ada, room.id));
+    vi.stubEnv("REALTIME_URL", "wss://rt.example.test");
+    vi.stubEnv("REALTIME_TICKET_SECRET", "short");
+    await off(await ticket(ada, room.id));
+  });
+
+  it("gives members a ticket the service accepts, and nobody else", async () => {
+    on();
+    const ada = await user("Ada");
+    const eve = await user("Eve");
+    const room = await createRoom(ada, { mode: "shared" });
+    const res = await ticket(ada, room.id);
+    expect(res.status).toBe(200);
+    expect(res.headers.get("cache-control")).toContain("no-store");
+    const body = (await res.json()) as { url: string; ticket: string };
+    expect(body.url).toBe(`wss://rt.example.test/rooms/${room.id}`);
+    const check = rtTicket.verifyTicket(SECRET, body.ticket);
+    expect(check.ok && check.ticket).toMatchObject({ room: room.id, user: ada.id });
+    // A ticket is not a grant.
+    expect(rtTicket.verifyGrant(SECRET, body.ticket).ok).toBe(false);
+    const outsider = await ticket(eve, room.id); // the room stays hidden, as everywhere
+    expect(outsider.status).toBe(404);
+    expect(((await outsider.json()) as { error: { code: string } }).error.code).not.toBe(
+      "REALTIME_OFF",
+    );
+    currentUser.value = null;
+    const anon = await realtimeTicket.POST(
+      req(`/api/rooms/${room.id}/realtime`, { method: "POST" }),
+      ctx(room.id),
+    );
+    expect(anon.status).toBe(401);
+  });
+
+  it("grants follow the same rules as POST /live, with a short life for relay turns", async () => {
+    on();
+    const ada = await user("Ada");
+    const bo = await user("Bo");
+    const eve = await user("Eve");
+    const shared = await createRoom(ada, { mode: "shared" });
+    await joinRoom(bo, shared.code);
+    // Not started yet: no drawing, so no grant.
+    expect((await grant(ada, shared.id, "a".repeat(24))).status).toBe(409);
+    const started1 = await started(ada, shared.id);
+    const canvas = started1.participants[0].canvasId!;
+    const res = await grant(bo, shared.id, canvas);
+    expect(res.status).toBe(200);
+    const { grant: g, ttlMs } = (await res.json()) as { grant: string; ttlMs: number };
+    expect(ttlMs).toBe(20_000);
+    const check = rtTicket.verifyGrant(SECRET, g);
+    expect(check.ok && check.grant).toMatchObject({ room: shared.id, user: bo.id, canvas });
+    expect(rtTicket.verifyTicket(SECRET, g).ok).toBe(false); // a grant is not a ticket
+    expect((await grant(eve, shared.id, canvas)).status).toBe(404); // the room stays hidden
+    expect((await grant(bo, shared.id, "b".repeat(24))).status).toBe(404); // not this room's
+    const bad = await liveGrant.POST(
+      req(`/api/rooms/${shared.id}/live-grant`, { method: "POST", json: { projectId: "x" } }),
+      ctx(shared.id),
+    );
+    expect(bad.status).toBe(400);
+
+    // Relay: only the canvas in front of you, and only for a few seconds at a time.
+    const cy = await user("Cy");
+    const relay = await createRoom(cy, { mode: "relay" });
+    await joinRoom(ada, relay.code);
+    const r = await started(cy, relay.id);
+    const mine = r.participants.find((p) => p.userId === cy.id)!.canvasId!;
+    const theirs = r.participants.find((p) => p.userId === ada.id)!.canvasId!;
+    const ok = await grant(cy, relay.id, mine);
+    expect(ok.status).toBe(200);
+    expect(((await ok.json()) as { ttlMs: number }).ttlMs).toBeLessThanOrEqual(3_000);
+    expect((await grant(cy, relay.id, theirs)).status).toBe(403);
+  });
 });
 
 describe("live slices: short permission cache, cancel", () => {

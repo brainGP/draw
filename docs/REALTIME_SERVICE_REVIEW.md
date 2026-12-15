@@ -2,7 +2,7 @@
 
 Related: [Redis architecture](REDIS_ARCHITECTURE.md) · [Performance](PERFORMANCE.md) · [Security](SECURITY_PLAN.md) · [Deployment](DEPLOYMENT.md)
 
-> **Status (2026-12-15): spike built, waiting for a run on Fly.**
+> **Status (2026-12-15): spike passed on Fly.** App `drawtogether`, 2 Machines in Tokyo (`nrt`), Redis prefix `spike:`. `npm run spike:check` from a laptop in Mongolia: routing PASS (6 rooms × 8 sockets, none split across machines, none refused), spread PASS (2 machines used), relay PASS, security PASS (no ticket → 401, foreign origin → 403, reused ticket → 401), latency: ping p50 185 ms, max 216 ms, measured from that laptop (its own network accounts for much of it: connecting to Vercel's Hong Kong edge alone took 120–430 ms). `fly-replay` worked on upgrades with the default status. **Stage B, part 1 is built** (§9): strokes in progress go over the service's socket when `REALTIME_URL` is set; nothing is switched on until the settings in §9 are made.
 >
 > Stack chosen:
 > - Cloudflare: domain, DNS and TLS;
@@ -118,3 +118,35 @@ Room state and canvas updates must still reach the sockets. There are two ways:
 2. `apps/realtime`, the ticket endpoint in Next.js, and moving the room rules into a shared package.
 3. The client: `RoomConnection` over WebSocket with the same events, removing the SSE route and `POST /live` once e2e passes. One realtime system remains (no permanent SSE plus WebSocket).
 4. Load tests against the service, and an outage test per row of §6.
+
+## 9. Stage B, part 1: strokes in progress over the socket
+
+The first step of §8.3, done so that it can be turned on and off with two settings and nothing else changes. Only the busiest path moves: a person drawing sent `POST /live` about 11 times a second, each one a Vercel invocation with a session lookup and a user query. Now it is one long-lived socket. Everything else (receiving strokes, presence, room changes, canvas saves) stays on the room stream and `POST` routes.
+
+**How it works**
+
+1. The browser asks Next.js for a socket ticket (`POST /api/rooms/:id/realtime`: members only, 30 a minute). It connects to `REALTIME_URL/rooms/:id` with it (§5).
+2. Before drawing on a canvas it asks for a **draw grant** (`POST /api/rooms/:id/live-grant`, `{projectId}`, 120 a minute). Next.js checks it with the same rules as `POST /live` (`liveGrantFor` in `lib/rooms/live.ts`: lobby, relay turn, game phase, side-by-side owner). It signs `{room, user, canvas, expiry}` with a key derived from `REALTIME_TICKET_SECRET` for grants only, so a ticket never passes as a grant, nor a grant as a ticket. A grant lasts 20 s in started shared and side-by-side rooms, where the right can't change. It lasts 3 s in relay and games, where turns end on the clock; relay already allows 5 s of drawing past a turn. The browser renews a grant while drawing.
+3. The service keeps each socket's grants. It accepts a slice only if:
+   - the socket holds a grant for that canvas that hasn't expired, and the grant names this room and the ticket's user;
+   - the slice is well formed, with the same bounds as `LiveSliceInput`.
+   It publishes the slice on the room's channel `<prefix>room:<id>:events` in the web app's bus format (`{v:1, src:"rt:<id>", n, t:"live", d}`), with `userId` from the ticket. Every room stream on Vercel receives it as if `POST /live` had published it. The service no longer relays between its own sockets.
+4. Anything the socket can't take goes by `POST /live` as before: the service is off or unreachable, the socket is reconnecting, a grant is missing or refused, or the service answers `refused`. Drawing never depends on the service.
+
+**Turning it on** (all yours; nothing here is set by the code):
+
+- Fly: `REDIS_PREFIX` in `apps/realtime/fly.toml` must equal Production's `REDIS_PREFIX`. Production sets `REDIS_PREFIX=dt-prod:`, so `fly.toml` uses `dt-prod:` (it was `spike:` during the spike). Preview must keep a different prefix. Fly's `REDIS_URL` secret must be **the same Upstash database** as Production's. Then `fly deploy` from `apps/realtime`.
+- Vercel (Production): `REALTIME_URL=wss://drawtogether.fly.dev` and `REALTIME_TICKET_SECRET` (the Fly secret's value), then redeploy (the CSP is built from `REALTIME_URL`).
+- To turn it off, remove `REALTIME_URL` and redeploy: the app goes back to `POST /live`.
+
+**Tested**
+
+- Service: 15 tests against a real `redis-server`. They cover grant checks (another person's, another room's, forged, expired, too long-lived, a ticket used as a grant), slice validation, bus-format publishing, flood limits and routing.
+- Web unit and API tests: tickets and grants through the real routes (members only, relay turn rules, a short life for timed modes, off without both settings, never plain `ws://`). They also cover the browser socket (backoff, new tickets, grant renewal, fallback), CSP, and a full-stack test: the web app signs, the real service runs, and the web app's own bus receives.
+- e2e (production build, Chromium):
+  - with `E2E_REALTIME=1` (the service running next to the app): live-handoff 5/5, including a test that the strokes went over the socket with no `POST /live`, and rooms + games 14/14;
+  - without it: 18/18, the same path as today.
+- Not yet measured: latency and load through Fly with real people. Measure after turning it on, before part 2.
+
+**Next (part 2):** move receiving onto the socket too (the service subscribes to the room channel and sends to its sockets). Then retire the SSE route and `POST /live` (§8.3).
+

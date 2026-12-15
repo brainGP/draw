@@ -1,8 +1,12 @@
 import type { NextConfig } from "next";
-import { securityHeaders } from "./lib/security/headers";
+import { realtimeOrigin, securityHeaders } from "./lib/security/headers";
 
-// Helmet-style security headers, CSP included (lib/security/headers.ts).
-const headers = securityHeaders({ dev: process.env.NODE_ENV === "development" });
+// Helmet-style security headers, CSP included (lib/security/headers.ts). The realtime
+// service (REALTIME_URL, set at build time) is the one other host the page may connect to.
+const headers = securityHeaders({
+  dev: process.env.NODE_ENV === "development",
+  realtime: realtimeOrigin(process.env.REALTIME_URL),
+});
 
 const nextConfig: NextConfig = {
   cacheComponents: true,

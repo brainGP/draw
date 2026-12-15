@@ -5,6 +5,7 @@ import type { ProjectDTO } from "@/lib/projects/schemas";
 import type { RoomConnection } from "@/lib/rooms/connection";
 import { CanvasSync } from "./canvas-sync";
 import { LiveSender, RemoteLiveLayer } from "./live-strokes";
+import { acquireRealtime } from "@/lib/realtime/socket";
 import { comboFromEvent, matchShortcut, shortcutStore, type ShortcutId } from "./shortcuts";
 import { decodeImageInBrowser, ImageImportError, placement, prepareImage } from "./image-import";
 import * as Sel from "./selection";
@@ -424,9 +425,16 @@ export class Studio {
         this.state.eraseAll ? (this.store?.layers() ?? []).map((l) => l.id) : [];
       tool.color = this.state.color;
       tool.color2 = this.state.secondaryColor;
-      // Live strokes: yours go to the room as you draw; theirs appear on the live overlay.
+      // Live strokes: yours go to the room as you draw (over the realtime service's socket
+      // when it is on, else POST); theirs appear on the live overlay.
+      const rt = room?.connection ? acquireRealtime(room.roomId) : null;
+      if (rt) {
+        this.cleanups.push(rt.release);
+        if (!this.state.readOnly) rt.socket.warm(project.id);
+      }
       const liveOut = room?.connection
         ? new LiveSender({
+            realtime: rt?.socket,
             roomId: room.roomId,
             projectId: project.id,
             enabled: () => !this.state.readOnly,

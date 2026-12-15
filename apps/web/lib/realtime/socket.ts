@@ -1,0 +1,231 @@
+"use client";
+
+/**
+ * The browser's socket to the realtime service (apps/realtime on Fly.io), one per room, for
+ * sending strokes in progress. Everything else (and receiving strokes) stays on the room
+ * stream. When the service is off, unreachable or refuses, `trySend` says no and the sender
+ * uses POST /live, so drawing never depends on it.
+ *
+ * - Ticket: POST /api/rooms/:id/realtime (404: the service is off; don't ask again).
+ * - Draw grants: POST /api/rooms/:id/live-grant per canvas, renewed before they expire;
+ *   the service accepts slices only for a canvas with a valid grant.
+ */
+
+const PROTOCOL = "dt.v1";
+/** A grant counts as expired this long before its end (clock skew, the trip there). */
+const GRANT_MARGIN_MS = 500;
+/** Ask for the next grant when the current one has less than this left. */
+const GRANT_RENEW_MS = 1_000;
+/** After a refused grant (not your turn, not your canvas), wait before asking again. */
+const REFUSED_WAIT_MS = 2_000;
+const BACKOFF_MS = [1_000, 2_000, 5_000, 10_000, 30_000];
+
+export type RealtimeSender = {
+  /** Sends the slice over the socket if it can (open, valid grant); false: send it yourself. */
+  trySend(projectId: string, slice: object): boolean;
+};
+
+type Grant = { g: string; until: number };
+
+/** The service isn't configured (a 404 for an unknown room is something else). */
+async function isOff(res: Response) {
+  if (res.status !== 404) return false;
+  const body = (await res.json().catch(() => null)) as { error?: { code?: string } } | null;
+  return body?.error?.code === "REALTIME_OFF";
+}
+
+export class RealtimeSocket implements RealtimeSender {
+  private ws: WebSocket | null = null;
+  private ready = false;
+  private off = false;
+  private disposed = false;
+  private attempt = 0;
+  private timer: ReturnType<typeof setTimeout> | null = null;
+  private readonly grants = new Map<string, Grant>();
+  private readonly asking = new Set<string>();
+  private readonly refusedUntil = new Map<string, number>();
+  /** For tests and diagnostics. */
+  readonly stats = { sent: 0, fallback: 0, refused: 0, connects: 0 };
+
+  constructor(
+    private readonly roomId: string,
+    private readonly opts: {
+      fetchImpl?: typeof fetch;
+      WebSocketImpl?: typeof WebSocket;
+      now?: () => number;
+    } = {},
+  ) {}
+
+  private now() {
+    return this.opts.now ? this.opts.now() : Date.now();
+  }
+  private fetch(path: string, body?: object) {
+    const f = this.opts.fetchImpl ?? fetch.bind(globalThis);
+    return f(path, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body ?? {}),
+      credentials: "same-origin",
+    });
+  }
+
+  get isReady() {
+    return this.ready;
+  }
+  get isOff() {
+    return this.off;
+  }
+
+  start() {
+    if (this.disposed || this.off || this.ws || this.timer) return;
+    void this.connect();
+  }
+
+  private async connect() {
+    let url: string;
+    let ticket: string;
+    try {
+      const res = await this.fetch(`/api/rooms/${this.roomId}/realtime`);
+      if (await isOff(res)) {
+        this.off = true; // not configured: POST /live from now on
+        return;
+      }
+      if (!res.ok) throw new Error(String(res.status));
+      ({ url, ticket } = (await res.json()) as { url: string; ticket: string });
+    } catch {
+      return this.retry();
+    }
+    if (this.disposed) return;
+    let ws: WebSocket;
+    try {
+      const WS = this.opts.WebSocketImpl ?? WebSocket;
+      ws = new WS(url, [PROTOCOL, `t.${ticket}`]);
+    } catch {
+      return this.retry(); // blocked (CSP) or a bad URL
+    }
+    this.ws = ws;
+    this.stats.connects++;
+    ws.onmessage = (ev) => this.onMessage(ev.data);
+    ws.onclose = () => {
+      if (this.ws !== ws) return;
+      this.ws = null;
+      this.ready = false;
+      this.retry();
+    };
+    ws.onerror = () => {};
+  }
+
+  private retry(inMs?: number) {
+    if (this.disposed || this.off || this.timer) return;
+    const wait = inMs ?? BACKOFF_MS[Math.min(this.attempt++, BACKOFF_MS.length - 1)];
+    this.timer = setTimeout(() => {
+      this.timer = null;
+      void this.connect();
+    }, wait);
+  }
+
+  private onMessage(data: unknown) {
+    let m: { t?: string; reason?: string; projectId?: string; inMs?: number };
+    try {
+      m = JSON.parse(String(data));
+    } catch {
+      return;
+    }
+    if (m.t === "hello") {
+      this.ready = true;
+      this.attempt = 0;
+      // A new socket holds no grants yet: send the ones still valid.
+      for (const [, g] of this.grants)
+        if (g.until > this.now()) this.ws?.send(JSON.stringify({ t: "grant", g: g.g }));
+    } else if (m.t === "refused") {
+      this.stats.refused++;
+      if (m.reason === "grant" && m.projectId) this.grants.delete(m.projectId);
+    } else if (m.t === "reconnect") {
+      // The service is restarting: go to another instance in a moment.
+      const ws = this.ws;
+      this.ws = null;
+      this.ready = false;
+      ws?.close();
+      this.retry(m.inMs ?? 1_000);
+    }
+  }
+
+  private async askGrant(projectId: string) {
+    if (this.off || this.asking.has(projectId)) return;
+    if ((this.refusedUntil.get(projectId) ?? 0) > this.now()) return;
+    this.asking.add(projectId);
+    try {
+      const res = await this.fetch(`/api/rooms/${this.roomId}/live-grant`, { projectId });
+      if (await isOff(res)) {
+        this.off = true;
+        return;
+      }
+      if (!res.ok) {
+        this.refusedUntil.set(projectId, this.now() + REFUSED_WAIT_MS);
+        return;
+      }
+      const { grant, ttlMs } = (await res.json()) as { grant: string; ttlMs: number };
+      this.grants.set(projectId, { g: grant, until: this.now() + ttlMs - GRANT_MARGIN_MS });
+      if (this.ready) this.ws?.send(JSON.stringify({ t: "grant", g: grant }));
+    } catch {
+      this.refusedUntil.set(projectId, this.now() + REFUSED_WAIT_MS);
+    } finally {
+      this.asking.delete(projectId);
+    }
+  }
+
+  /** Gets a grant for `projectId` ready before the first stroke (no-op when off). */
+  warm(projectId: string) {
+    this.start();
+    const g = this.grants.get(projectId);
+    if (!g || g.until - this.now() < GRANT_RENEW_MS) void this.askGrant(projectId);
+  }
+
+  trySend(projectId: string, slice: object): boolean {
+    if (this.off || this.disposed) return false;
+    this.start();
+    const g = this.grants.get(projectId);
+    const now = this.now();
+    // Renew early, so the next slices find a fresh grant.
+    if (!g || g.until - now < GRANT_RENEW_MS) void this.askGrant(projectId);
+    if (!this.ready || !this.ws || !g || g.until <= now) {
+      this.stats.fallback++;
+      return false;
+    }
+    this.ws.send(JSON.stringify({ t: "live", d: slice }));
+    this.stats.sent++;
+    return true;
+  }
+
+  dispose() {
+    this.disposed = true;
+    if (this.timer) clearTimeout(this.timer);
+    this.timer = null;
+    const ws = this.ws;
+    this.ws = null;
+    this.ready = false;
+    ws?.close();
+  }
+}
+
+const shared = new Map<string, { socket: RealtimeSocket; refs: number }>();
+
+/** The room's socket, shared by every canvas on the page; `release` when done with it. */
+export function acquireRealtime(roomId: string): { socket: RealtimeSocket; release: () => void } {
+  let e = shared.get(roomId);
+  if (!e) shared.set(roomId, (e = { socket: new RealtimeSocket(roomId), refs: 0 }));
+  e.refs++;
+  e.socket.start();
+  let released = false;
+  return {
+    socket: e.socket,
+    release: () => {
+      if (released) return;
+      released = true;
+      const cur = shared.get(roomId);
+      if (!cur || --cur.refs > 0) return;
+      shared.delete(roomId);
+      cur.socket.dispose();
+    },
+  };
+}

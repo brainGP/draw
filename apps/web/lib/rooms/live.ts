@@ -7,7 +7,7 @@ import { mayDrawInGame } from "@/lib/games/game";
 import { gameCtxOf, gameStateOf } from "@/lib/games/stored";
 import { isGameMode } from "./constants";
 import { mayDrawOnRelayCanvas } from "./schedule";
-import { cachedLiveRoom, rememberLiveRoom } from "./live-room-cache";
+import { cacheableForLive, cachedLiveRoom, rememberLiveRoom } from "./live-room-cache";
 import { getRoomForParticipant, scheduleOf, type LeanRoom } from "./service";
 
 /** A slice of a stroke in progress: canvas px and pressure, x, y, p, x, y, p… */
@@ -39,20 +39,50 @@ export type LiveSliceInput = z.infer<typeof LiveSliceInput>;
  * stroke arrives as a canvas update, which is durable (MongoDB).
  */
 export async function postLiveSlice(userId: string, roomId: string, slice: LiveSliceInput) {
-  // A recent copy of the room (started shared / side-by-side rooms only) may allow the slice;
-  // a refusal is never taken from a copy: the room is read again and checked again.
-  const cached = cachedLiveRoom(userId, roomId);
-  if (cached && mayPostLive(userId, cached, slice) === null)
-    return relaySlice(cached._id.toString(), userId, slice);
-  const room = await getRoomForParticipant(userId, roomId);
-  const refused = mayPostLive(userId, room, slice);
-  if (refused) throw refused;
-  rememberLiveRoom(userId, roomId, room);
+  const room = await roomForLive(userId, roomId, slice.projectId);
   await relaySlice(room._id.toString(), userId, slice);
 }
 
+/**
+ * The room, once `userId` may send strokes in progress to `projectId` in it now (else the
+ * refusal is thrown). A recent copy of the room (started shared / side-by-side rooms only)
+ * may allow it; a refusal is never taken from a copy: the room is read again and checked.
+ */
+async function roomForLive(userId: string, roomId: string, projectId: string): Promise<LeanRoom> {
+  const cached = cachedLiveRoom(userId, roomId);
+  if (cached && mayPostLive(userId, cached, { projectId }) === null) return cached;
+  const room = await getRoomForParticipant(userId, roomId);
+  const refused = mayPostLive(userId, room, { projectId });
+  if (refused) throw refused;
+  rememberLiveRoom(userId, roomId, room);
+  return room;
+}
+
+/**
+ * How long a draw grant for the realtime service lasts. In started shared and side-by-side
+ * rooms the right depends only on membership, which can't change once a room has started;
+ * the grant still ends soon after "Play again" makes it a lobby. Relay turns and game phases
+ * change with the clock, so their grants are short (relay already allows ROUND_GRACE_MS of
+ * drawing past a turn) and the browser renews them while drawing.
+ */
+export const LIVE_GRANT_MS = 20_000;
+export const LIVE_GRANT_TIMED_MS = 3_000;
+
+/** Checks that `userId` may draw on `projectId` in the room now: the room id and grant life. */
+export async function liveGrantFor(userId: string, roomId: string, projectId: string) {
+  const room = await roomForLive(userId, roomId, projectId);
+  return {
+    roomId: room._id.toString(),
+    ttlMs: cacheableForLive(room) ? LIVE_GRANT_MS : LIVE_GRANT_TIMED_MS,
+  };
+}
+
 /** Null when `userId` may send this slice in `room`, else the error to answer with. */
-function mayPostLive(userId: string, room: LeanRoom, slice: LiveSliceInput): ApiError | null {
+function mayPostLive(
+  userId: string,
+  room: LeanRoom,
+  slice: { projectId: string },
+): ApiError | null {
   if (room.status === "lobby") return ApiError.conflict("The room hasn't started");
   const notYourTurn = () => new ApiError(403, "NOT_YOUR_TURN", "You can't draw on this canvas now");
   if (isGameMode(room.mode)) {

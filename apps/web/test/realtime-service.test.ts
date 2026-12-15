@@ -1,0 +1,126 @@
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { randomBytes } from "node:crypto";
+import WebSocket from "ws";
+import { RoomBus, type BusEvent } from "@/lib/realtime/bus";
+import { RedisTransport } from "@/lib/realtime/transport";
+import { signGrant, signTicket } from "@/lib/realtime/tickets";
+import { startTestRedis, type TestRedis } from "./helpers/redis";
+
+/**
+ * The two halves together, with nothing faked: the realtime service (apps/realtime) on a
+ * real redis-server, passes signed by this app's own code, and this app's room bus
+ * receiving what the service publishes, as every room stream does.
+ */
+
+type Server = { port: number; shutdown: () => Promise<void> };
+type ServerModule = {
+  startServer: (cfg: Record<string, unknown>) => Promise<Server>;
+  PROTOCOL: string;
+};
+// Loaded by path at run time: the service is its own package (Node type stripping, `.ts`
+// imports), outside this app's type check.
+const SERVICE = new URL("../../realtime/src/server.ts", import.meta.url).href;
+
+const SECRET = randomBytes(32).toString("hex");
+const ORIGIN = "http://localhost:3000";
+const PREFIX = `rt${randomBytes(4).toString("hex")}:`;
+const hex = () => randomBytes(12).toString("hex");
+
+let redis: TestRedis;
+let service: Server;
+let bus: RoomBus;
+let PROTOCOL: string;
+
+beforeAll(async () => {
+  redis = await startTestRedis();
+  const mod = (await import(/* @vite-ignore */ SERVICE)) as ServerModule;
+  PROTOCOL = mod.PROTOCOL;
+  service = await mod.startServer({
+    port: 0,
+    redisUrl: redis.url,
+    redisPrefix: PREFIX,
+    ticketSecret: SECRET,
+    allowedOrigins: new Set([ORIGIN]),
+    machineId: "m-it",
+    onFly: false,
+    replayStatus: 307,
+  });
+  bus = new RoomBus(new RedisTransport(redis.url), PREFIX);
+}, 60_000);
+afterAll(async () => {
+  await bus?.close();
+  await service?.shutdown();
+  await redis?.dispose();
+});
+
+function connect(room: string, user: string) {
+  const ws = new WebSocket(
+    `ws://127.0.0.1:${service.port}/rooms/${room}`,
+    [PROTOCOL, `t.${signTicket(SECRET, room, user)}`],
+    { origin: ORIGIN },
+  );
+  const inbox: { t: string; reason?: string }[] = [];
+  return new Promise<{ ws: WebSocket; inbox: typeof inbox }>((resolve, reject) => {
+    ws.on("error", reject);
+    ws.on("unexpected-response", (_q, res) => reject(new Error(`refused ${res.statusCode}`)));
+    ws.on("message", (raw) => {
+      const m = JSON.parse(raw.toString());
+      if (m.t === "hello") resolve({ ws, inbox });
+      else inbox.push(m);
+    });
+  });
+}
+
+describe("realtime service → room bus", () => {
+  it("a granted slice reaches the room's listeners as a live event from the ticket's user", async () => {
+    const [room, other, canvas, ada] = [hex(), hex(), hex(), hex()];
+    const heard: BusEvent[] = [];
+    const elsewhere: BusEvent[] = [];
+    const sub = bus.subscribe(room, (e) => heard.push(e));
+    const sub2 = bus.subscribe(other, (e) => elsewhere.push(e));
+    expect(await sub.ready).toBe(true);
+    expect(await sub2.ready).toBe(true);
+
+    const c = await connect(room, ada);
+    c.ws.send(JSON.stringify({ t: "grant", g: signGrant(SECRET, room, ada, canvas, 20_000) }));
+    await vi.waitFor(() => expect(c.inbox[0]?.t).toBe("granted"));
+    const style = { color: 0x336699, size: 6, opacity: 0.8, erase: false };
+    for (let seq = 0; seq < 3; seq++)
+      c.ws.send(
+        JSON.stringify({
+          t: "live",
+          d: { projectId: canvas, strokeId: "st", seq, pts: [seq, 1, 1], style, done: seq === 2 },
+        }),
+      );
+    await vi.waitFor(() => expect(heard.filter((e) => e.type === "live")).toHaveLength(3));
+    const live = heard.filter((e) => e.type === "live");
+    expect(live.map((e) => e.type === "live" && e.seq)).toEqual([0, 1, 2]);
+    expect(live[0]).toMatchObject({
+      type: "live",
+      roomId: room,
+      projectId: canvas,
+      userId: ada,
+      strokeId: "st",
+      pts: [0, 1, 1],
+      style,
+      done: false,
+    });
+    expect(elsewhere).toHaveLength(0);
+
+    // Without a grant for it: refused, nothing published.
+    const before = heard.length;
+    c.ws.send(
+      JSON.stringify({
+        t: "live",
+        d: { projectId: hex(), strokeId: "x", seq: 0, pts: [], style, done: true },
+      }),
+    );
+    await vi.waitFor(() => expect(c.inbox.at(-1)).toMatchObject({ t: "refused", reason: "grant" }));
+    await new Promise((r) => setTimeout(r, 100));
+    expect(heard).toHaveLength(before);
+
+    c.ws.close();
+    sub.close();
+    sub2.close();
+  });
+});

@@ -2,7 +2,7 @@
  * Stage 2 spike check, run against the deployed realtime service (2+ Fly Machines):
  *   1. routing: every socket for a room lands on one machine (fly-replay works on upgrades);
  *   2. spread: different rooms land on different machines;
- *   3. relay: a message reaches every other socket in the room, once;
+ *   3. strokes: a slice with a valid draw grant is accepted; one without is refused;
  *   4. security: no ticket, a foreign Origin, a reused ticket are all refused;
  *   5. latency: ping round trips.
  *
@@ -10,11 +10,12 @@
  *   REALTIME_URL=wss://<app>.fly.dev REALTIME_TICKET_SECRET=... ORIGIN=https://<your site> \
  *     npm run spike:check -w @drawtogether/realtime
  *
- * Uses random room and user ids: no real rooms or people are touched.
+ * Uses random room, user and canvas ids: no real rooms or people are touched. The accepted
+ * probe slices go to those random rooms' channels, which nobody listens to.
  */
 import { randomBytes } from "node:crypto";
 import WebSocket from "ws";
-import { signTicket } from "../src/ticket.ts";
+import { signGrant, signTicket } from "../src/ticket.ts";
 
 const base = process.env.REALTIME_URL ?? "";
 const secret = process.env.REALTIME_TICKET_SECRET ?? "";
@@ -27,13 +28,19 @@ const ROOMS = Number(process.env.ROOMS ?? 6);
 const PER_ROOM = Number(process.env.PER_ROOM ?? 8);
 const hex = () => randomBytes(12).toString("hex");
 
-type Sock = { ws: WebSocket; machine: string; got: number };
+type Sock = {
+  ws: WebSocket;
+  machine: string;
+  user: string;
+  inbox: { t: string; reason?: string }[];
+};
 
 function connect(
   room: string,
   o: { ticket?: string; origin?: string } = {},
 ): Promise<Sock | number> {
-  const ticket = o.ticket ?? signTicket(secret, room, hex());
+  const user = hex();
+  const ticket = o.ticket ?? signTicket(secret, room, user);
   const ws = new WebSocket(`${base}/rooms/${room}`, ["dt.v1", `t.${ticket}`], {
     origin: o.origin ?? origin,
   });
@@ -41,14 +48,14 @@ function connect(
     const timer = setTimeout(() => (ws.terminate(), resolve(0)), 10_000);
     ws.on("unexpected-response", (_q, res) => (clearTimeout(timer), resolve(res.statusCode ?? 0)));
     ws.on("error", () => (clearTimeout(timer), resolve(-1)));
-    const s: Sock = { ws, machine: "", got: 0 };
+    const s: Sock = { ws, machine: "", user, inbox: [] };
     ws.on("message", (raw) => {
       const m = JSON.parse(raw.toString());
       if (m.t === "hello") {
         clearTimeout(timer);
         s.machine = m.machine;
         resolve(s);
-      } else if (m.t === "live") s.got++;
+      } else s.inbox.push(m);
     });
   });
 }
@@ -86,12 +93,37 @@ report(
   `${machines.size} machine(s) used (needs 2+ running for routing to mean anything)`,
 );
 
-// 3. Relay: one message from the first socket of each room.
-for (const r of rooms) r.socks[0]?.ws.send(JSON.stringify({ t: "live", d: { probe: 1 } }));
+// 3. Strokes: in each room, the first socket gets a grant for a canvas, sends a slice for it
+// (accepted: no answer) and one for another canvas (refused).
+const probeSlice = (canvas: string) => ({
+  projectId: canvas,
+  strokeId: "probe",
+  seq: 0,
+  pts: [1, 2, 1],
+  style: { color: 0, size: 4, opacity: 1, erase: false },
+  done: true,
+});
+for (const r of rooms) {
+  const s = r.socks[0];
+  if (!s) continue;
+  const canvas = hex();
+  s.ws.send(JSON.stringify({ t: "grant", g: signGrant(secret, r.id, s.user, canvas, 20_000) }));
+  s.ws.send(JSON.stringify({ t: "live", d: probeSlice(canvas) }));
+  s.ws.send(JSON.stringify({ t: "live", d: probeSlice(hex()) }));
+}
 await new Promise((res) => setTimeout(res, 1500));
 let wrong = 0;
-for (const r of rooms) r.socks.forEach((s, i) => (wrong += s.got === (i === 0 ? 0 : 1) ? 0 : 1));
-report("relay", wrong === 0, `${wrong} sockets got the wrong number of messages`);
+for (const r of rooms) {
+  const got = (r.socks[0]?.inbox ?? []).map((m) =>
+    m.t === "refused" ? `refused:${m.reason}` : m.t,
+  );
+  if (got.join(",") !== "granted,refused:grant") wrong++;
+}
+report(
+  "strokes",
+  wrong === 0,
+  `${wrong} rooms answered differently from: granted, then one refused`,
+);
 
 // 4. Security.
 const room = hex();

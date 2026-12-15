@@ -1,4 +1,4 @@
-import { spawn } from "node:child_process";
+import { spawn, type ChildProcess } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { existsSync, writeFileSync } from "node:fs";
 import path from "node:path";
@@ -10,6 +10,12 @@ const { MongoClient } = mongo;
 
 export const STATE_FILE = path.join(__dirname, ".e2e-state.json");
 const PORT = 3211;
+/**
+ * E2E_REALTIME=1: the realtime service (apps/realtime) runs too, and the app uses it for
+ * strokes in progress. The build must have been made with REALTIME_URL set to it (the
+ * page's CSP names it): `REALTIME_URL=ws://localhost:3299 npm run build`.
+ */
+export const REALTIME_PORT = 3299;
 
 export default async function globalSetup() {
   const appDir = path.join(__dirname, "..");
@@ -41,6 +47,34 @@ export default async function globalSetup() {
   // A throw-away local Redis: never a real one, whatever the developer's .env files say.
   const redis = await startTestRedis();
   const base = `http://localhost:${PORT}`;
+  let realtime: ChildProcess | null = null;
+  const realtimeEnv: Record<string, string> = {};
+  if (process.env.E2E_REALTIME === "1") {
+    const secret = randomBytes(32).toString("hex");
+    realtime = spawn("node", ["src/server.ts"], {
+      cwd: path.join(appDir, "..", "realtime"),
+      env: {
+        PATH: process.env.PATH ?? "",
+        NODE_ENV: "production",
+        PORT: String(REALTIME_PORT),
+        REDIS_URL: redis.url,
+        REDIS_PREFIX: "e2e:",
+        REALTIME_TICKET_SECRET: secret,
+        ALLOWED_ORIGINS: base,
+      },
+      stdio: ["ignore", "ignore", "inherit"],
+    });
+    for (let i = 0; i < 60; i++) {
+      try {
+        if ((await fetch(`http://localhost:${REALTIME_PORT}/healthz`)).ok) break;
+      } catch {
+        /* not up yet */
+      }
+      await new Promise((r) => setTimeout(r, 250));
+    }
+    realtimeEnv.REALTIME_URL = `ws://localhost:${REALTIME_PORT}`;
+    realtimeEnv.REALTIME_TICKET_SECRET = secret;
+  }
   const server = spawn("npx", ["next", "start", "-p", String(PORT)], {
     cwd: appDir,
     env: {
@@ -63,6 +97,7 @@ export default async function globalSetup() {
       AUTH_APPLE_SECRET: "e2e-placeholder",
       // Expose developer-only pages (Phase 3 capability probe) to the E2E server only.
       DRAWTOGETHER_DEV_PAGES: "1",
+      ...realtimeEnv,
     },
     stdio: ["ignore", "ignore", "inherit"],
     detached: false,
@@ -76,6 +111,9 @@ export default async function globalSetup() {
     }
     await new Promise((r) => setTimeout(r, 500));
   }
-  writeFileSync(STATE_FILE, JSON.stringify({ uri, dbName, base, serverPid: server.pid }));
-  (globalThis as Record<string, unknown>).__E2E__ = { rs, server, redis };
+  writeFileSync(
+    STATE_FILE,
+    JSON.stringify({ uri, dbName, base, serverPid: server.pid, realtime: !!realtime }),
+  );
+  (globalThis as Record<string, unknown>).__E2E__ = { rs, server, redis, realtime };
 }

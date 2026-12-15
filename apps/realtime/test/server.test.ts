@@ -6,7 +6,7 @@ import WebSocket from "ws";
 import { createClient } from "@redis/client";
 import { startTestRedis, type TestRedis } from "../../web/test/helpers/redis.ts";
 import { startServer, PROTOCOL, type Server } from "../src/server.ts";
-import { signTicket } from "../src/ticket.ts";
+import { signGrant, signTicket } from "../src/ticket.ts";
 import type { Config } from "../src/config.ts";
 
 const SECRET = randomBytes(32).toString("hex");
@@ -133,25 +133,124 @@ describe("who may connect", () => {
   });
 });
 
-describe("rooms", () => {
-  it("relays to the room only, from the ticket's user, never to the sender", async () => {
-    const s = await server("m-relay");
-    const [roomA, roomB] = [hex(), hex()];
-    const ada = hex();
-    const a = opened(await open(s, roomA, { user: ada }));
-    const b = opened(await open(s, roomA));
-    const other = opened(await open(s, roomB));
-    a.ws.send(JSON.stringify({ t: "live", d: { strokeId: "s1", from: "someone-else" } }));
-    await until(() => b.inbox.length === 1);
-    await new Promise((r) => setTimeout(r, 100));
-    assert.deepEqual(b.inbox[0], {
+/** A valid slice of a stroke in progress for `canvas`. */
+const slice = (canvas: string, seq = 0, extra: Record<string, unknown> = {}) => ({
+  projectId: canvas,
+  strokeId: "s1",
+  seq,
+  pts: [10.04, 20, 1, 30, 40.06, 0.5],
+  style: { color: 0x112233, size: 8, opacity: 1, erase: false },
+  done: false,
+  ...extra,
+});
+
+/** Messages published on a room's channel (what the web app's instances receive). */
+async function listen(room: string) {
+  const sub = createClient({ url: redis.url });
+  await sub.connect();
+  const got: Record<string, unknown>[] = [];
+  await sub.subscribe(`${prefix}room:${room}:events`, (m) => got.push(JSON.parse(m)));
+  return { got, close: () => sub.quit() };
+}
+
+/** Sends a grant and waits for the server's answer. */
+async function grant(o: Opened, g: string) {
+  const before = o.inbox.length;
+  o.ws.send(JSON.stringify({ t: "grant", g }));
+  await until(() => o.inbox.length > before);
+  return o.inbox[o.inbox.length - 1] as { t: string; reason?: string };
+}
+
+describe("strokes in progress", () => {
+  it("publishes a granted slice in the web app's bus format, from the ticket's user", async () => {
+    const s = await server("m-pub");
+    const [room, canvas, ada] = [hex(), hex(), hex()];
+    const ch = await listen(room);
+    const a = opened(await open(s, room, { user: ada }));
+    assert.equal((await grant(a, signGrant(SECRET, room, ada, canvas, 20_000))).t, "granted");
+    a.ws.send(JSON.stringify({ t: "live", d: slice(canvas, 0, { cancel: true, done: true }) }));
+    await until(() => ch.got.length === 1);
+    assert.deepEqual(ch.got[0], {
+      v: 1,
+      src: ch.got[0].src,
+      n: 1,
       t: "live",
-      from: ada,
-      d: { strokeId: "s1", from: "someone-else" },
+      d: {
+        projectId: canvas,
+        strokeId: "s1",
+        seq: 0,
+        pts: [10, 20, 1, 30, 40.1, 0.5],
+        style: { color: 0x112233, size: 8, opacity: 1, erase: false },
+        done: true,
+        cancel: true,
+        userId: ada,
+      },
     });
-    assert.equal(a.inbox.length, 0);
-    assert.equal(other.inbox.length, 0, "no leak into another room");
-    for (const o of [a, b, other]) o.ws.close();
+    assert.match(String(ch.got[0].src), /^rt:/);
+    assert.equal(a.inbox.filter((m) => (m as { t: string }).t === "live").length, 0);
+    a.ws.close();
+    await ch.close();
+  });
+
+  it("refuses slices without a valid grant for that canvas, room and person", async () => {
+    const s = await server("m-grant");
+    const [room, otherRoom, canvas, otherCanvas, ada, bo] = [
+      hex(),
+      hex(),
+      hex(),
+      hex(),
+      hex(),
+      hex(),
+    ];
+    const ch = await listen(room);
+    const a = opened(await open(s, room, { user: ada }));
+    const refusedLive = async (d: object) => {
+      const before = a.inbox.length;
+      a.ws.send(JSON.stringify({ t: "live", d }));
+      await until(() => a.inbox.length > before);
+      return a.inbox[a.inbox.length - 1] as { t: string; reason: string };
+    };
+    // No grant yet.
+    assert.deepEqual(await refusedLive(slice(canvas)), {
+      t: "refused",
+      reason: "grant",
+      projectId: canvas,
+      seq: 0,
+    });
+    // Grants that aren't this socket's: another person's, another room's, forged, expired.
+    for (const g of [
+      signGrant(SECRET, room, bo, canvas, 20_000),
+      signGrant(SECRET, otherRoom, ada, canvas, 20_000),
+      signGrant("x".repeat(64), room, ada, canvas, 20_000),
+      signGrant(SECRET, room, ada, canvas, -1),
+      signGrant(SECRET, room, ada, canvas, 10 * 60_000),
+      signTicket(SECRET, room, ada), // a ticket is not a grant
+    ])
+      assert.deepEqual(await grant(a, g), { t: "refused", reason: "grant" });
+    assert.equal((await refusedLive(slice(canvas))).reason, "grant");
+    // A grant for one canvas doesn't cover another.
+    assert.equal((await grant(a, signGrant(SECRET, room, ada, canvas, 20_000))).t, "granted");
+    assert.equal((await refusedLive(slice(otherCanvas))).reason, "grant");
+    // Malformed slices, including one naming its own sender.
+    for (const d of [
+      slice(canvas, 0, { userId: bo }),
+      slice(canvas, 0, { pts: [1, 2] }),
+      slice(canvas, 0, { style: { color: 1, size: 8, opacity: 1, erase: false, x: 1 } }),
+      slice(canvas, -1),
+      slice(canvas, 0, { cancel: false }),
+    ])
+      assert.equal((await refusedLive(d)).reason, "slice");
+    await new Promise((r) => setTimeout(r, 100));
+    assert.equal(ch.got.length, 0, "nothing refused was published");
+    // A grant that runs out stops covering the canvas.
+    assert.equal((await grant(a, signGrant(SECRET, room, ada, canvas, 150))).t, "granted");
+    a.ws.send(JSON.stringify({ t: "live", d: slice(canvas, 1) }));
+    await until(() => ch.got.length === 1);
+    await new Promise((r) => setTimeout(r, 200));
+    assert.equal((await refusedLive(slice(canvas, 2))).reason, "grant");
+    assert.equal(ch.got.length, 1);
+    a.ws.close();
+    await ch.close();
   });
 
   it("closes sockets that send junk, binary, or too much", async () => {
@@ -174,29 +273,38 @@ describe("rooms", () => {
 
   it("drops a flood beyond the burst allowance, then closes it", async () => {
     const s = await server("m-flood");
-    const room = hex();
-    const flood = opened(await open(s, room));
-    const listener = opened(await open(s, room));
+    const [room, canvas, ada] = [hex(), hex(), hex()];
+    const ch = await listen(room);
+    const flood = opened(await open(s, room, { user: ada }));
+    await grant(flood, signGrant(SECRET, room, ada, canvas, 20_000));
     const closed = new Promise<number>((r) => flood.ws.on("close", (c) => r(c)));
-    for (let i = 0; i < 400; i++) flood.ws.send(JSON.stringify({ t: "live", d: { i } }));
+    for (let i = 0; i < 400; i++) flood.ws.send(JSON.stringify({ t: "live", d: slice(canvas, i) }));
     assert.equal(await closed, 1008);
-    await until(() => listener.inbox.length >= 55);
-    assert.ok(listener.inbox.length <= 70, `burst allowance only, got ${listener.inbox.length}`);
-    listener.ws.close();
+    await until(() => ch.got.length >= 55);
+    await new Promise((r) => setTimeout(r, 100));
+    assert.ok(ch.got.length <= 70, `burst allowance only, got ${ch.got.length}`);
+    await ch.close();
   });
 
-  it("delivers across instances when a room is split (no routing)", async () => {
+  it("two instances in one room publish under their own ids (the web bus keeps both)", async () => {
     const [s1, s2] = [await server("m-x1"), await server("m-x2")];
-    const room = hex();
-    const a = opened(await open(s1, room));
-    const b = opened(await open(s2, room));
-    a.ws.send(JSON.stringify({ t: "live", d: { k: 1 } }));
-    b.ws.send(JSON.stringify({ t: "live", d: { k: 2 } }));
-    await until(() => a.inbox.length === 1 && b.inbox.length === 1);
-    await new Promise((r) => setTimeout(r, 100));
-    assert.equal(a.inbox.length, 1, "no duplicate of its own message");
+    const [room, canvas, ada, bo] = [hex(), hex(), hex(), hex()];
+    const ch = await listen(room);
+    const a = opened(await open(s1, room, { user: ada }));
+    const b = opened(await open(s2, room, { user: bo }));
+    await grant(a, signGrant(SECRET, room, ada, canvas, 20_000));
+    await grant(b, signGrant(SECRET, room, bo, canvas, 20_000));
+    a.ws.send(JSON.stringify({ t: "live", d: slice(canvas, 0) }));
+    b.ws.send(JSON.stringify({ t: "live", d: slice(canvas, 0) }));
+    await until(() => ch.got.length === 2);
+    assert.notEqual(ch.got[0].src, ch.got[1].src);
+    assert.deepEqual(
+      ch.got.map((m) => (m.d as { userId: string }).userId).sort(),
+      [ada, bo].sort(),
+    );
     a.ws.close();
     b.ws.close();
+    await ch.close();
   });
 });
 

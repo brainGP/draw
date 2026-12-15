@@ -64,6 +64,10 @@ export const roomJoinLimiter = createRateLimiter({ limit: 20, windowMs: 60_000 }
 export const roomActionLimiter = createRateLimiter({ limit: 60, windowMs: 60_000 });
 /** Live stroke slices: about 8 a second while drawing. */
 export const roomLiveLimiter = createRateLimiter({ limit: 220, windowMs: 10_000 });
+// Realtime service: a socket ticket per (re)connect; draw grants renew every ~3 s while
+// drawing in a relay or game, every ~20 s otherwise.
+export const realtimeTicketLimiter = createRateLimiter({ limit: 30, windowMs: 60_000 });
+export const liveGrantLimiter = createRateLimiter({ limit: 120, windowMs: 60_000 });
 export const canvasUpdateLimiter = createRateLimiter({ limit: 900, windowMs: 60_000 });
 export const canvasSyncLimiter = createRateLimiter({ limit: 120, windowMs: 60_000 });
 

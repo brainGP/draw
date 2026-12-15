@@ -3,6 +3,7 @@
 import { isTouchFirst, overlayDpr, TOUCH_OVERLAY_FRAME_MS } from "./pixel-ratio";
 import type * as Engine from "@drawtogether/engine";
 import type { LiveSlice } from "@/lib/rooms/connection";
+import type { RealtimeSender } from "@/lib/realtime/socket";
 
 /** How often a stroke in progress is sent (a slice per interval while drawing). */
 export const LIVE_INTERVAL_MS = 90;
@@ -14,8 +15,11 @@ export type LiveStyle = { color: number; size: number; opacity: number; erase: b
 /**
  * Sends the stroke you are drawing to the room as you draw: the brush's own samples (after
  * its smoothing, so the preview follows the line the brush draws; BrushTool.onLive) are
- * thinned, batched and posted every ~90 ms. The stroke id is the id its first op gets when
- * committed, so others can tell when the saved stroke has arrived. Fire-and-forget: a lost
+ * thinned, batched and sent every ~90 ms: over the realtime service's socket when it is on
+ * and holds a draw grant for this canvas (lib/realtime/socket.ts), else posted to
+ * /api/rooms/:id/live. Either way the others get it on their room stream. The stroke id is
+ * the id its first op gets when committed, so others can tell when the saved stroke has
+ * arrived. Fire-and-forget: a lost
  * slice only makes the others' preview coarser; the finished stroke always arrives as a
  * canvas update.
  */
@@ -35,6 +39,7 @@ export class LiveSender {
       style: () => LiveStyle;
       enabled: () => boolean;
       fetchImpl?: typeof fetch;
+      realtime?: RealtimeSender;
     },
   ) {}
 
@@ -102,6 +107,7 @@ export class LiveSender {
       ...(cancel ? { cancel: true as const } : {}),
     };
     if (done) this.strokeId = null;
+    if (this.opts.realtime?.trySend(body.projectId, body)) return;
     const f = this.opts.fetchImpl ?? fetch.bind(globalThis);
     void f(`/api/rooms/${this.opts.roomId}/live`, {
       method: "POST",

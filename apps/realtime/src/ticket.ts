@@ -65,3 +65,62 @@ export function verifyTicket(secret: string, raw: string, now = Date.now()): Tic
   if (p.e > now + TICKET_TTL_MS + 5_000) return { ok: false, reason: "lifetime" };
   return { ok: true, ticket: { room: p.r, user: p.u, exp: p.e, jti: p.j } };
 }
+
+/**
+ * Draw grants: Next.js checked that `user` may send strokes in progress to canvas `canvas`
+ * of `room` (the same rules as POST /live) and says until when. Signed with a key derived
+ * for grants only, so a ticket never passes as a grant or the reverse. Not spent: a socket
+ * keeps using its grant until it expires, then the browser fetches a new one.
+ */
+export type Grant = { room: string; user: string; canvas: string; exp: number };
+/** Longest grant accepted (Next.js gives 20 s at most); a longer one is refused. */
+export const GRANT_MAX_MS = 60_000;
+
+export function grantKey(secret: string): Buffer {
+  return createHmac("sha256", secret).update("dt-grant-v1").digest();
+}
+
+export type GrantCheck = { ok: true; grant: Grant } | { ok: false; reason: string };
+
+export function verifyGrant(secret: string, raw: unknown, now = Date.now()): GrantCheck {
+  if (typeof raw !== "string" || raw.length > 512) return { ok: false, reason: "malformed" };
+  const dot = raw.indexOf(".");
+  if (dot < 1 || dot !== raw.lastIndexOf(".")) return { ok: false, reason: "malformed" };
+  const body = raw.slice(0, dot);
+  const mac = Buffer.from(raw.slice(dot + 1), "base64url");
+  const want = createHmac("sha256", grantKey(secret)).update(body).digest();
+  if (mac.length !== want.length || !timingSafeEqual(mac, want))
+    return { ok: false, reason: "signature" };
+  let p: { r?: unknown; u?: unknown; c?: unknown; e?: unknown };
+  try {
+    p = JSON.parse(Buffer.from(body, "base64url").toString("utf8"));
+  } catch {
+    return { ok: false, reason: "malformed" };
+  }
+  if (
+    typeof p.r !== "string" ||
+    !ID.test(p.r) ||
+    typeof p.u !== "string" ||
+    !ID.test(p.u) ||
+    typeof p.c !== "string" ||
+    !ID.test(p.c) ||
+    typeof p.e !== "number"
+  )
+    return { ok: false, reason: "malformed" };
+  if (p.e <= now) return { ok: false, reason: "expired" };
+  if (p.e > now + GRANT_MAX_MS + 5_000) return { ok: false, reason: "lifetime" };
+  return { ok: true, grant: { room: p.r, user: p.u, canvas: p.c, exp: p.e } };
+}
+
+/** Signs a grant the way Next.js does (apps/web/lib/realtime/tickets.ts); for tests. */
+export function signGrant(
+  secret: string,
+  room: string,
+  user: string,
+  canvas: string,
+  ttlMs: number,
+  now = Date.now(),
+): string {
+  const body = b64u(Buffer.from(JSON.stringify({ r: room, u: user, c: canvas, e: now + ttlMs })));
+  return `${body}.${b64u(createHmac("sha256", grantKey(secret)).update(body).digest())}`;
+}

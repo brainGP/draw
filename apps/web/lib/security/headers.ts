@@ -26,7 +26,27 @@ const SIGN_IN_ORIGINS = [
  * sending data anywhere else (`connect-src 'self'`), plugins, `<base>` hijacking, being
  * framed, and forms posting off-site.
  */
-export function contentSecurityPolicy({ dev = false } = {}): string {
+/**
+ * The realtime service's origin (REALTIME_URL), the one other host the browser may open a
+ * connection to: `wss://` only (plain `ws://` to this machine in development). Anything else,
+ * or nothing, adds nothing.
+ */
+export function realtimeOrigin(url: string | undefined): string | null {
+  if (!url) return null;
+  try {
+    const u = new URL(url.trim());
+    const local = u.hostname === "localhost" || u.hostname === "127.0.0.1";
+    if (u.protocol !== "wss:" && !(local && u.protocol === "ws:")) return null;
+    return `${u.protocol}//${u.host}`;
+  } catch {
+    return null;
+  }
+}
+
+export function contentSecurityPolicy({
+  dev = false,
+  realtime = null as string | null,
+} = {}): string {
   const directives: Record<string, string[]> = {
     "default-src": ["'self'"],
     // Development only: React's dev tools need eval; production never does.
@@ -35,7 +55,13 @@ export function contentSecurityPolicy({ dev = false } = {}): string {
     "img-src": ["'self'", "blob:", "data:", ...AVATAR_HOSTS],
     "font-src": ["'self'", "data:"],
     // Development only: the hot-reload websocket.
-    "connect-src": ["'self'", "blob:", "data:", ...(dev ? ["ws:", "wss:"] : [])],
+    "connect-src": [
+      "'self'",
+      "blob:",
+      "data:",
+      ...(realtime ? [realtime] : []),
+      ...(dev ? ["ws:", "wss:"] : []),
+    ],
     "worker-src": ["'self'", "blob:"],
     "media-src": ["'self'", "blob:", "data:"],
     "manifest-src": ["'self'"],
@@ -50,9 +76,12 @@ export function contentSecurityPolicy({ dev = false } = {}): string {
     .join("; ");
 }
 
-export function securityHeaders({ dev = false } = {}): { key: string; value: string }[] {
+export function securityHeaders({ dev = false, realtime = null as string | null } = {}): {
+  key: string;
+  value: string;
+}[] {
   return [
-    { key: "Content-Security-Policy", value: contentSecurityPolicy({ dev }) },
+    { key: "Content-Security-Policy", value: contentSecurityPolicy({ dev, realtime }) },
     { key: "X-Content-Type-Options", value: "nosniff" },
     { key: "Referrer-Policy", value: "strict-origin-when-cross-origin" },
     // Older browsers' version of frame-ancestors 'none'.

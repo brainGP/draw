@@ -1,5 +1,7 @@
+import { readFileSync } from "node:fs";
 import type { Browser, Page } from "@playwright/test";
 import { expect, test, type Seeded } from "./fixtures";
+import { STATE_FILE } from "./global-setup";
 
 /**
  * Live strokes between two people, frame by frame: the preview of a friend's stroke in
@@ -400,6 +402,52 @@ test("a discarded stroke's preview goes at once, not after the 6 s timeout", asy
     expect(t1 - t0).toBeLessThan(2_000);
     expect(await opCount(ada.page)).toBe(0);
     expect(await opCount(bo.page)).toBe(0);
+  } finally {
+    await ada.close();
+    await bo.close();
+  }
+});
+
+test("with the realtime service on, strokes in progress go over its socket, not POST /live", async ({
+  browser,
+  makeUser,
+  signIn,
+}) => {
+  const { realtime } = JSON.parse(readFileSync(STATE_FILE, "utf8")) as { realtime?: boolean };
+  test.skip(!realtime, "needs E2E_REALTIME=1 (and a build with REALTIME_URL)");
+  const ada = await person(browser, await makeUser("Ada"), signIn);
+  const bo = await person(browser, await makeUser("Bo"), signIn);
+  try {
+    const posts: string[] = [];
+    ada.page.on("request", (r) => {
+      if (r.method() === "POST" && /\/api\/rooms\/[^/]+\/live$/.test(r.url())) posts.push(r.url());
+    });
+    const sent: { t: string }[] = [];
+    ada.page.on("websocket", (ws) =>
+      ws.on("framesent", (f) => {
+        try {
+          sent.push(JSON.parse(String(f.payload)));
+        } catch {
+          /* not ours */
+        }
+      }),
+    );
+    await togetherRoom(ada.page, bo.page);
+    const art = (await ada.page.getByTestId("artboard").boundingBox())!;
+    const ys = [0.3, 0.5].map((f) => art.y + art.height * f);
+    await sample(bo.page, await Promise.all(ys.map((y) => band(bo.page, y - 20, 45))));
+    for (const y of ys) await zigzag(ada.page, art.x + art.width * 0.2, y, 6, 30, 40, 4);
+    await expect.poll(() => opCount(bo.page), { timeout: 15_000 }).toBe(2);
+    await bo.page.waitForTimeout(1_200);
+    const fr = await frames(bo.page);
+    for (let k = 0; k < 2; k++) handoff(fr, k);
+    expect(sent.some((m) => m.t === "grant")).toBe(true);
+    expect(sent.filter((m) => m.t === "live").length).toBeGreaterThanOrEqual(4);
+    expect(posts, "no slice fell back to POST /live").toHaveLength(0);
+    const heard = await bo.page.evaluate(
+      () => (window as unknown as { __live: { strokeId: string }[] }).__live.length,
+    );
+    expect(heard).toBeGreaterThanOrEqual(4);
   } finally {
     await ada.close();
     await bo.close();

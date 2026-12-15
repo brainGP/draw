@@ -3,7 +3,8 @@ import { randomUUID } from "node:crypto";
 import { WebSocketServer, type WebSocket, type RawData } from "ws";
 import { loadConfig, type Config } from "./config.ts";
 import { connectRedis, errInfo, log, type Redis } from "./redis.ts";
-import { verifyTicket, type Ticket } from "./ticket.ts";
+import { verifyGrant, verifyTicket, type Ticket } from "./ticket.ts";
+import { parseSlice } from "./slice.ts";
 
 /**
  * The realtime service (stage 2 spike): one WebSocket per person per room.
@@ -15,8 +16,16 @@ import { verifyTicket, type Ticket } from "./ticket.ts";
  *   use). On Fly, a connection that reaches another instance is sent to the owner with
  *   `fly-replay`. Off Fly (or if replay fails) rooms still work across instances through
  *   the Redis room channel, as in stage 1.
- * - What: JSON messages, validated; 16 KB a frame; a token bucket per socket; slow
- *   readers lose previews, then the socket.
+ * - What: JSON messages, validated; 16 KB a frame; a token bucket per socket.
+ *   - `{t: "grant", g}`: a draw grant from Next.js (who may draw on which canvas, until
+ *     when; the same rules as POST /live). Kept per socket until it expires.
+ *   - `{t: "live", d}`: a slice of a stroke in progress. Accepted only for a canvas the
+ *     socket holds a valid grant for, and published on the room's channel in the web app's
+ *     bus format (apps/web/lib/realtime/bus.ts), so everyone in the room gets it through
+ *     their existing room stream. The sender is the ticket's user, never a message field.
+ *   - `{t: "ping", n}` → `{t: "pong", n}`.
+ *   Refused slices and grants are answered with `{t: "refused", …}`; the browser then
+ *   fetches a new grant or sends with POST /live.
  */
 
 export const PROTOCOL = "dt.v1";
@@ -28,11 +37,11 @@ const RATE_PER_S = 30;
 const RATE_BURST = 60;
 const MAX_DROPPED = 200;
 const MAX_SOCKETS_PER_USER = 5;
-const SLOW_BYTES = 1024 * 1024;
-const SLOW_CLOSE_MS = 10_000;
 const DRAIN_MS = 10_000;
 /** Below Cloudflare's 100 s idle cut; also how dead clients are found. */
 const HEARTBEAT_MS = 30_000;
+/** Canvases a socket may hold grants for at once (side by side: one; games: a few). */
+const MAX_GRANTS = 16;
 
 const RELEASE = `if redis.call("GET", KEYS[1]) == ARGV[1] then return redis.call("DEL", KEYS[1]) end return 0`;
 const RENEW = `if redis.call("GET", KEYS[1]) == ARGV[1] then return redis.call("PEXPIRE", KEYS[1], ARGV[2]) end return 0`;
@@ -44,7 +53,8 @@ type Client = {
   tokens: number;
   last: number;
   dropped: number;
-  slowSince: number;
+  /** Canvas id -> when its draw grant expires (ms). */
+  grants: Map<string, number>;
 };
 type Room = { clients: Set<Client>; owned: boolean };
 
@@ -52,9 +62,11 @@ export type Stats = {
   accepted: number;
   refused: Record<string, number>;
   replayed: number;
+  /** Slices published to the room channel. */
   relayed: number;
   dropped: number;
-  remote: number;
+  /** Slices or grants refused (no grant, expired, malformed…), by reason. */
+  rejected: Record<string, number>;
 };
 
 export type Server = {
@@ -87,42 +99,25 @@ function refuse(
 export async function startServer(cfg: Config, redis?: Redis): Promise<Server> {
   const r = redis ?? (await connectRedis(cfg.redisUrl));
   const instance = randomUUID();
+  /** This process on the room channels (the web app's instances have their own ids). */
+  const source = `rt:${instance}`;
   const ownerKey = (room: string) => `${cfg.redisPrefix}room:${room}:owner`;
   const channel = (room: string) => `${cfg.redisPrefix}room:${room}:events`;
   const rooms = new Map<string, Room>();
   const perUser = new Map<string, number>();
-  const stats: Stats = { accepted: 0, refused: {}, replayed: 0, relayed: 0, dropped: 0, remote: 0 };
+  const stats: Stats = {
+    accepted: 0,
+    refused: {},
+    replayed: 0,
+    relayed: 0,
+    dropped: 0,
+    rejected: {},
+  };
   let draining = false;
   let seq = 0;
 
   const refused = (reason: string) => (stats.refused[reason] = (stats.refused[reason] ?? 0) + 1);
-
-  /** Messages from other instances for a room this instance serves. */
-  const onChannel = (raw: string, ch: string) => {
-    const room = ch.slice(cfg.redisPrefix.length + 5, cfg.redisPrefix.length + 29);
-    let m: { src?: string; from?: string; d?: unknown };
-    try {
-      m = JSON.parse(raw);
-    } catch {
-      return;
-    }
-    if (m.src === instance || typeof m.from !== "string") return;
-    stats.remote++;
-    const frame = JSON.stringify({ t: "live", from: m.from, d: m.d });
-    for (const c of rooms.get(room)?.clients ?? []) deliver(c, frame);
-  };
-
-  const deliver = (c: Client, frame: string) => {
-    if (c.ws.bufferedAmount > SLOW_BYTES) {
-      // A slow reader: previews are dropped, never queued; if it stays slow, it goes.
-      stats.dropped++;
-      if (!c.slowSince) c.slowSince = Date.now();
-      else if (Date.now() - c.slowSince > SLOW_CLOSE_MS) c.ws.close(1013, "Too slow");
-      return;
-    }
-    c.slowSince = 0;
-    c.ws.send(frame);
-  };
+  const rejected = (reason: string) => (stats.rejected[reason] = (stats.rejected[reason] ?? 0) + 1);
 
   /** Owner check for a connection to `room`. Returns where it should go. */
   async function owner(room: string): Promise<"here" | { replay: string }> {
@@ -139,7 +134,6 @@ export async function startServer(cfg: Config, redis?: Redis): Promise<Server> {
     if (!room) {
       room = { clients: new Set(), owned: false };
       rooms.set(roomId, room);
-      await r.sub.subscribe(channel(roomId), onChannel);
     }
     room.clients.add(c);
     room.owned = (await r.cmd.get(ownerKey(roomId))) === cfg.machineId;
@@ -152,10 +146,9 @@ export async function startServer(cfg: Config, redis?: Redis): Promise<Server> {
     room.clients.delete(c);
     if (room.clients.size) return;
     rooms.delete(roomId);
-    await Promise.allSettled([
-      r.sub.unsubscribe(channel(roomId), onChannel),
-      r.cmd.eval(RELEASE, { keys: [ownerKey(roomId)], arguments: [cfg.machineId] }),
-    ]);
+    await r.cmd
+      .eval(RELEASE, { keys: [ownerKey(roomId)], arguments: [cfg.machineId] })
+      .catch(() => {});
   }
 
   const renew = setInterval(() => {
@@ -262,7 +255,7 @@ export async function startServer(cfg: Config, redis?: Redis): Promise<Server> {
           tokens: RATE_BURST,
           last: Date.now(),
           dropped: 0,
-          slowSince: 0,
+          grants: new Map(),
         };
         let joined: Promise<Room> | null = join(roomId, c).then((room) => {
           send(ws, { t: "hello", machine: cfg.machineId, room: roomId, owner: room.owned });
@@ -302,20 +295,65 @@ export async function startServer(cfg: Config, redis?: Redis): Promise<Server> {
       return void c.ws.close(1007, "Not JSON");
     }
     if (msg.t === "ping") return send(c.ws, { t: "pong", n: msg.n, machine: cfg.machineId });
-    if (msg.t !== "live" || typeof msg.d !== "object" || msg.d === null || Array.isArray(msg.d))
-      return void c.ws.close(1008, "Unknown message");
-    // The sender is the ticket's user, never a field of the message.
-    const frame = JSON.stringify({ t: "live", from: c.ticket.user, d: msg.d });
-    const room = rooms.get(roomId);
-    for (const other of room?.clients ?? []) if (other !== c) deliver(other, frame);
+    if (msg.t === "grant") return onGrant(c, roomId, (msg as { g?: unknown }).g, now);
+    if (msg.t === "live") return onLive(c, roomId, msg.d, now);
+    c.ws.close(1008, "Unknown message");
+  }
+
+  function onGrant(c: Client, roomId: string, raw: unknown, now: number) {
+    const check = verifyGrant(cfg.ticketSecret, raw, now);
+    const bad = !check.ok
+      ? `grant:${check.reason}`
+      : check.grant.room !== roomId || check.grant.user !== c.ticket.user
+        ? "grant:other"
+        : null;
+    if (bad || !check.ok) {
+      rejected(bad ?? "grant");
+      return send(c.ws, { t: "refused", reason: "grant" });
+    }
+    const { canvas, exp } = check.grant;
+    c.grants.delete(canvas);
+    while (c.grants.size >= MAX_GRANTS) c.grants.delete(c.grants.keys().next().value!);
+    c.grants.set(canvas, exp);
+    send(c.ws, { t: "granted", projectId: canvas, exp });
+  }
+
+  function onLive(c: Client, roomId: string, d: unknown, now: number) {
+    const slice = parseSlice(d);
+    if (!slice) {
+      rejected("slice");
+      return send(c.ws, { t: "refused", reason: "slice" });
+    }
+    const until = c.grants.get(slice.projectId);
+    if (!until || until <= now) {
+      if (until) c.grants.delete(slice.projectId);
+      rejected(until ? "grant:expired" : "grant:none");
+      return send(c.ws, {
+        t: "refused",
+        reason: "grant",
+        projectId: slice.projectId,
+        seq: slice.seq,
+      });
+    }
+    // The web app's bus format (apps/web/lib/realtime/bus.ts Wire): the room comes from the
+    // channel, the sender from the ticket.
+    const wire = {
+      v: 1,
+      src: source,
+      n: ++seq,
+      t: "live",
+      d: { ...slice, userId: c.ticket.user },
+    };
     stats.relayed++;
-    // Other instances serving this room (no routing, or during a hand-over) get it too.
-    r.cmd
-      .publish(
-        channel(roomId),
-        JSON.stringify({ src: instance, n: ++seq, from: c.ticket.user, d: msg.d }),
-      )
-      .catch(() => {});
+    r.cmd.publish(channel(roomId), JSON.stringify(wire)).catch(() => {
+      rejected("publish");
+      send(c.ws, {
+        t: "refused",
+        reason: "unavailable",
+        projectId: slice.projectId,
+        seq: slice.seq,
+      });
+    });
   }
 
   await new Promise<void>((resolve) => server.listen(cfg.port, resolve));

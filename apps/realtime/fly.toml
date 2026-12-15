@@ -9,7 +9,7 @@ kill_timeout = 30                  # time to send `reconnect` and drain before t
 
 [env]
   PORT = "8080"
-  REDIS_PREFIX = "spike:"           # the spike stays apart from the site's keys (dt:)
+  REDIS_PREFIX = "dt-prod:"         # must equal Vercel Production's REDIS_PREFIX (same Upstash database)
   ALLOWED_ORIGINS = "https://draw-henna-one.vercel.app"
 
 [http_service]

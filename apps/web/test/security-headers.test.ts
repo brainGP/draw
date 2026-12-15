@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { contentSecurityPolicy, securityHeaders } from "@/lib/security/headers";
+import { contentSecurityPolicy, realtimeOrigin, securityHeaders } from "@/lib/security/headers";
 
 const directives = (csp: string) =>
   Object.fromEntries(
@@ -39,6 +39,21 @@ describe("security headers", () => {
     expect(d["base-uri"]).toEqual(["'self'"]);
     expect(d["form-action"]).toContain("https://accounts.google.com");
     expect(d["form-action"]).toContain("https://appleid.apple.com");
+  });
+
+  it("adds only the realtime service's wss:// origin to connect-src", () => {
+    expect(realtimeOrigin("wss://drawtogether.fly.dev")).toBe("wss://drawtogether.fly.dev");
+    expect(realtimeOrigin("wss://rt.example.com:8443/x?y")).toBe("wss://rt.example.com:8443");
+    expect(realtimeOrigin("ws://localhost:8080")).toBe("ws://localhost:8080");
+    for (const bad of ["ws://drawtogether.fly.dev", "https://x.dev", "javascript:x", "", undefined])
+      expect(realtimeOrigin(bad)).toBeNull();
+    const d = directives(contentSecurityPolicy({ realtime: "wss://drawtogether.fly.dev" }));
+    expect(d["connect-src"]).toEqual(["'self'", "blob:", "data:", "wss://drawtogether.fly.dev"]);
+    expect(directives(contentSecurityPolicy())["connect-src"]).toEqual([
+      "'self'",
+      "blob:",
+      "data:",
+    ]);
   });
 
   it("allows eval and the hot-reload socket only in development", () => {

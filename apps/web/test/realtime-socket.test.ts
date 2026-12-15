@@ -1,0 +1,223 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type * as Engine from "@drawtogether/engine";
+import { RealtimeSocket } from "@/lib/realtime/socket";
+import { LiveSender } from "@/lib/drawing/live-strokes";
+
+/**
+ * The browser side of the realtime service: tickets, draw grants, reconnects, and the
+ * fallback to POST /live whenever the socket can't take a slice.
+ */
+
+const ROOM = "a".repeat(24);
+const CANVAS = "b".repeat(24);
+
+class FakeSocket {
+  static all: FakeSocket[] = [];
+  sent: Record<string, unknown>[] = [];
+  closed = false;
+  onmessage: ((ev: { data: string }) => void) | null = null;
+  onclose: (() => void) | null = null;
+  onerror: (() => void) | null = null;
+  constructor(
+    readonly url: string,
+    readonly protocols: string[],
+  ) {
+    FakeSocket.all.push(this);
+  }
+  send(s: string) {
+    this.sent.push(JSON.parse(s));
+  }
+  close() {
+    this.closed = true;
+  }
+  /** The service talks. */
+  say(m: object) {
+    this.onmessage?.({ data: JSON.stringify(m) });
+  }
+  /** The connection drops. */
+  drop() {
+    this.onclose?.();
+  }
+}
+const last = () => FakeSocket.all[FakeSocket.all.length - 1];
+
+type Call = { path: string; body: unknown };
+function server(opts: { off?: boolean; grant?: number | "refuse" } = {}) {
+  const calls: Call[] = [];
+  let n = 0;
+  const fetchImpl = vi.fn(async (path: string, init?: RequestInit) => {
+    calls.push({ path, body: JSON.parse(String(init?.body ?? "{}")) });
+    if (opts.off) return Response.json({ error: { code: "REALTIME_OFF" } }, { status: 404 });
+    if (path.endsWith("/realtime"))
+      return Response.json({ url: `wss://rt.test/rooms/${ROOM}`, ticket: `tk${++n}` });
+    if (path.endsWith("/live-grant")) {
+      if (opts.grant === "refuse")
+        return Response.json({ error: { code: "NOT_YOUR_TURN" } }, { status: 403 });
+      return Response.json({ grant: `g${++n}`, ttlMs: opts.grant ?? 20_000 });
+    }
+    return new Response(null, { status: 204 });
+  });
+  return { calls, fetchImpl: fetchImpl as unknown as typeof fetch };
+}
+const slice = (seq = 0) => ({ projectId: CANVAS, strokeId: "s", seq, pts: [], done: false });
+const flush = async () => {
+  for (let i = 0; i < 5; i++) await Promise.resolve();
+  await vi.advanceTimersByTimeAsync(0);
+};
+
+let clock = 0;
+function socket(srv: ReturnType<typeof server>) {
+  return new RealtimeSocket(ROOM, {
+    fetchImpl: srv.fetchImpl,
+    WebSocketImpl: FakeSocket as unknown as typeof WebSocket,
+    now: () => clock,
+  });
+}
+
+beforeEach(() => {
+  vi.useFakeTimers();
+  FakeSocket.all = [];
+  clock = 1_000_000;
+});
+afterEach(() => vi.useRealTimers());
+
+describe("RealtimeSocket", () => {
+  it("stays out of the way when the service is off: POST /live, and no more asking", async () => {
+    const srv = server({ off: true });
+    const rt = socket(srv);
+    rt.warm(CANVAS);
+    await flush();
+    expect(rt.isOff).toBe(true);
+    expect(rt.trySend(CANVAS, slice())).toBe(false);
+    await flush();
+    expect(srv.calls.filter((c) => c.path.endsWith("/realtime"))).toHaveLength(1);
+    expect(FakeSocket.all).toHaveLength(0);
+  });
+
+  it("connects with its ticket, sends its grant, then takes slices", async () => {
+    const srv = server();
+    const rt = socket(srv);
+    rt.warm(CANVAS);
+    await flush();
+    const ws = last();
+    expect(ws.url).toBe(`wss://rt.test/rooms/${ROOM}`);
+    expect(ws.protocols).toEqual(["dt.v1", "t.tk1"]);
+    expect(srv.calls.find((c) => c.path.endsWith("/live-grant"))?.body).toEqual({
+      projectId: CANVAS,
+    });
+    // Not open yet: the slice goes by POST.
+    expect(rt.trySend(CANVAS, slice(0))).toBe(false);
+    ws.say({ t: "hello", machine: "m", owner: true });
+    expect(ws.sent[0]).toMatchObject({ t: "grant" });
+    expect(rt.trySend(CANVAS, slice(1))).toBe(true);
+    expect(ws.sent[1]).toEqual({ t: "live", d: slice(1) });
+    // A canvas it holds no grant for: POST, and a grant is fetched for next time.
+    const other = "c".repeat(24);
+    expect(rt.trySend(other, { ...slice(2), projectId: other })).toBe(false);
+    await flush();
+    expect(srv.calls.filter((c) => c.path.endsWith("/live-grant"))).toHaveLength(2);
+  });
+
+  it("drops a grant the service refuses, and waits before asking again after a 403", async () => {
+    const srv = server();
+    const rt = socket(srv);
+    rt.warm(CANVAS);
+    await flush();
+    last().say({ t: "hello" });
+    expect(rt.trySend(CANVAS, slice())).toBe(true);
+    last().say({ t: "refused", reason: "grant", projectId: CANVAS, seq: 0 });
+    expect(rt.trySend(CANVAS, slice(1))).toBe(false);
+
+    const refusing = server({ grant: "refuse" });
+    const rt2 = socket(refusing);
+    rt2.warm(CANVAS);
+    await flush();
+    last().say({ t: "hello" });
+    for (let i = 0; i < 5; i++) expect(rt2.trySend(CANVAS, slice(i))).toBe(false);
+    await flush();
+    const asks = () => refusing.calls.filter((c) => c.path.endsWith("/live-grant")).length;
+    expect(asks()).toBe(1);
+    clock += 2_500;
+    rt2.trySend(CANVAS, slice(9));
+    await flush();
+    expect(asks()).toBe(2);
+  });
+
+  it("renews a short grant before it runs out, and never sends on an expired one", async () => {
+    const srv = server({ grant: 3_000 });
+    const rt = socket(srv);
+    rt.warm(CANVAS);
+    await flush();
+    last().say({ t: "hello" });
+    const asks = () => srv.calls.filter((c) => c.path.endsWith("/live-grant")).length;
+    expect(rt.trySend(CANVAS, slice())).toBe(true);
+    expect(asks()).toBe(1);
+    clock += 1_600; // under a second left
+    expect(rt.trySend(CANVAS, slice(1))).toBe(true);
+    await flush();
+    expect(asks()).toBe(2);
+    clock += 10_000; // long past: the grant counts as gone
+    expect(rt.trySend(CANVAS, slice(2))).toBe(false);
+  });
+
+  it("reconnects with backoff and a new ticket, and sends its grants again", async () => {
+    const srv = server();
+    const rt = socket(srv);
+    rt.warm(CANVAS);
+    await flush();
+    last().say({ t: "hello" });
+    last().drop();
+    expect(rt.trySend(CANVAS, slice())).toBe(false); // POST while it's away
+    await vi.advanceTimersByTimeAsync(1_000);
+    await flush();
+    expect(FakeSocket.all).toHaveLength(2);
+    expect(last().protocols[1]).toBe("t.tk3"); // a fresh ticket (tickets are spent once)
+    last().say({ t: "hello" });
+    expect(last().sent[0]).toMatchObject({ t: "grant" });
+    expect(rt.trySend(CANVAS, slice(1))).toBe(true);
+    // The service restarting asks for a reconnect.
+    last().say({ t: "reconnect", inMs: 50 });
+    expect(rt.trySend(CANVAS, slice(2))).toBe(false);
+    await vi.advanceTimersByTimeAsync(60);
+    await flush();
+    expect(FakeSocket.all).toHaveLength(3);
+    rt.dispose();
+    expect(last().closed).toBe(true);
+  });
+});
+
+describe("LiveSender with the realtime socket", () => {
+  const samples = (n: number) =>
+    ({
+      n,
+      x: Float64Array.from({ length: n }, (_, i) => i * 10),
+      y: Float64Array.from({ length: n }, () => 0),
+    }) as unknown as Engine.SampleBuffer;
+
+  it("sends over the socket when it can, and posts when it can't", async () => {
+    const posts: unknown[] = [];
+    const fetchImpl = vi.fn(async (_p: string, init?: RequestInit) => {
+      posts.push(JSON.parse(String(init?.body)));
+      return new Response(null, { status: 204 });
+    }) as unknown as typeof fetch;
+    let open = true;
+    const sent: unknown[] = [];
+    const sender = new LiveSender({
+      roomId: ROOM,
+      projectId: CANVAS,
+      enabled: () => true,
+      style: () => ({ color: 0, size: 4, opacity: 1, erase: false }),
+      fetchImpl,
+      realtime: { trySend: (_id, s) => (open ? (sent.push(s), true) : false) },
+    });
+    sender.samples("s1", samples(2), 0, null);
+    sender.samples("s1", samples(3), 2, "commit");
+    expect(sent).toHaveLength(1);
+    expect(posts).toHaveLength(0);
+    open = false;
+    sender.samples("s2", samples(2), 0, null);
+    sender.samples("s2", samples(3), 2, "commit");
+    expect(posts).toHaveLength(1);
+    expect(posts[0]).toMatchObject({ projectId: CANVAS, strokeId: "s2", done: true });
+  });
+});

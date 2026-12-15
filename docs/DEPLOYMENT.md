@@ -106,6 +106,8 @@ Set these in Project Settings → Environment Variables. Mark the secret ones **
 | `MONGODB_DB`         | Production, Preview              | Production database name. Use a separate one (for example `draw_dev`) for Preview so previews never write production data. |
 | `REDIS_URL` | Production, Preview | Upstash Redis TCP URL (`rediss://default:<token>@<host>:6379`), Sensitive. Without it, or with an invalid value (the `https://` REST URL, `redis://`, `memory:`), live stroke previews and presence are off (rooms show "Reconnecting") and one error is logged; everything else works. See [REDIS_ARCHITECTURE.md](REDIS_ARCHITECTURE.md). |
 | `REDIS_PREFIX` | Preview (optional) | A different prefix (for example `dt-preview:`) if Preview shares the Upstash database with Production. |
+| `REALTIME_URL` | Production (optional) | The realtime service on Fly.io, `wss://drawtogether.fly.dev` (`wss://` only). With it and `REALTIME_TICKET_SECRET` set, strokes in progress are sent over the service's WebSocket; without them, by `POST /live` as before. Read at build time too (the page's CSP allows exactly this origin), so redeploy after changing it. The service must use the **same Upstash database and the same `REDIS_PREFIX`** as this environment, or nobody receives what it publishes. See [REALTIME_SERVICE_REVIEW.md](REALTIME_SERVICE_REVIEW.md) §9. |
+| `REALTIME_TICKET_SECRET` | Production (optional) | The same value as the Fly app's secret of that name (at least 32 characters, `openssl rand -hex 32`), Sensitive. It signs socket tickets and draw grants. |
 
 **Don't set these on Vercel:**
 
