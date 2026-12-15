@@ -389,6 +389,23 @@ describe("nobody else in the room", () => {
     await ch.close();
   });
 
+  it("after a quiet spell, an old 'alone' doesn't swallow the first slice of the next stroke", async () => {
+    const s = await server("m-stale");
+    const [room, canvas, ada, bo] = [hex(), hex(), hex(), hex()];
+    const ch = await tap(room);
+    const a = opened(await open(s, room, { user: ada }));
+    await grant(a, signGrant(SECRET, room, ada, canvas, 20_000));
+    await looked(s, room); // alone when the socket joined
+    const bo1 = await present(room, bo); // Bo comes in; nobody draws for a while
+    await new Promise((r) => setTimeout(r, 1_100));
+    send(a, canvas, 0); // a short stroke: one slice
+    await until(() => ch.got.length === 1, 1_000);
+    assert.equal(s.stats.skipped, 0);
+    await bo1.leave();
+    a.ws.close();
+    await ch.close();
+  });
+
   it("publishes when it can't read who is there (fails open)", async () => {
     const real = await connectRedis(redis.url);
     const cmd = new Proxy(real.cmd, {
@@ -413,6 +430,66 @@ describe("nobody else in the room", () => {
       await s.shutdown();
       await real.close();
     }
+  });
+});
+
+describe("waking up", () => {
+  it("listens before Redis is up: a connection that arrives meanwhile waits, then opens", async () => {
+    const real = await connectRedis(redis.url);
+    let up = false;
+    let markUp!: () => void;
+    const ready = new Promise<void>((r) => (markUp = r));
+    const s = await startServer(cfg("m-wake"), {
+      ...real,
+      ready,
+      healthy: () => up && real.healthy(),
+    });
+    try {
+      const health = await fetch(`http://127.0.0.1:${s.port}/healthz`);
+      assert.equal(health.status, 503, "listening, not ready");
+      const opening = open(s, hex());
+      let settled = false;
+      void opening.then(() => (settled = true));
+      await new Promise((r) => setTimeout(r, 300));
+      assert.equal(settled, false, "waits for Redis instead of refusing");
+      up = true;
+      markUp();
+      const a = opened(await opening);
+      assert.equal(a.hello.machine, "m-wake");
+      a.ws.close();
+    } finally {
+      await s.shutdown();
+      await real.close();
+    }
+  });
+
+  it("logs a line of counts when it stops (published, skipped), and no URL or secret", async () => {
+    const lines: string[] = [];
+    const orig = console.log;
+    console.log = (...a: unknown[]) => void lines.push(a.map(String).join(" "));
+    try {
+      const s = await startServer(cfg("m-stats"));
+      const [room, canvas, ada] = [hex(), hex(), hex()];
+      const ch = await listen(room);
+      const a = opened(await open(s, room, { user: ada }));
+      await grant(a, signGrant(SECRET, room, ada, canvas, 20_000));
+      for (let i = 0; i < 2; i++) a.ws.send(JSON.stringify({ t: "live", d: slice(canvas, i) }));
+      await until(() => ch.got.length === 2);
+      a.ws.close();
+      await ch.close();
+      await until(() => s.open === 0);
+      await s.shutdown();
+    } finally {
+      console.log = orig;
+    }
+    const stats = lines.map((l) => JSON.parse(l)).find((l) => l.msg === "stats");
+    assert.ok(stats, "a stats line");
+    assert.equal(stats.final, true);
+    assert.equal(stats.accepted, 1);
+    assert.equal(stats.relayed, 2);
+    assert.equal(stats.skipped, 0);
+    const all = lines.join("\n");
+    assert.ok(!all.includes(SECRET) && !all.includes(redis.url), "no secret or URL in the logs");
   });
 });
 

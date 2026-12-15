@@ -59,6 +59,9 @@ Six lines, all `PASS`: routing, spread, strokes, security, latency, config. It u
 - Fly's own `auto_stop_machines` stays off: it decides by load and could stop a machine that has sockets open. The service never exits while one is open.
 - Usually one machine is enough: the proxy starts the second only when the first is full (`soft_limit`).
 - `fly status` showing machines `stopped` is normal when nobody is playing.
+- A woken machine listens at once and connects to Redis meanwhile; a socket that arrives first waits for Redis (up to 5 s). Its log shows `realtime listening` with `bootMs`, then `redis ready` with `ms`.
+- The waiting room keeps the socket while something happens there (people join, settings change, the game starts), so the machine is up when drawing begins.
+- What it did: a `stats` line every 5 minutes while in use, and one (`"final":true`) when it stops: sockets `accepted`, slices `relayed` (published) and `skipped`, `rejected`, `refused`. `fly logs -a drawtogether | grep '"stats"'`.
 - Redis: a slice is published only while someone else has the room open (the site's presence set, read at most once a second per room while someone draws). Someone drawing alone costs no `PUBLISH`; a newcomer gets previews within about a second. Finished strokes don't use Redis at all.
 
 ## When something's wrong

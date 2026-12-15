@@ -2,7 +2,7 @@ import http from "node:http";
 import { randomUUID } from "node:crypto";
 import { WebSocketServer, type WebSocket, type RawData } from "ws";
 import { loadConfig, type Config } from "./config.ts";
-import { connectRedis, errInfo, log, type Redis } from "./redis.ts";
+import { createRedis, errInfo, log, type Redis } from "./redis.ts";
 import { redisFingerprint, verifyGrant, verifyTicket, type Ticket } from "./ticket.ts";
 import { parseSlice } from "./slice.ts";
 
@@ -42,6 +42,10 @@ const MAX_SOCKETS_PER_USER = 5;
 const DRAIN_MS = 10_000;
 /** Below Cloudflare's 100 s idle cut; also how dead clients are found. */
 const HEARTBEAT_MS = 30_000;
+/** A connection that arrives while Redis is still connecting (just woken) waits this long. */
+const REDIS_WAIT_MS = 5_000;
+/** A line of counts this often while the instance is in use (and one when it stops). */
+const STATS_EVERY_MS = 5 * 60_000;
 /** Canvases a socket may hold grants for at once (side by side: one; games: a few). */
 const MAX_GRANTS = 16;
 /**
@@ -117,7 +121,9 @@ export async function startServer(
   /** Called once when no socket has been open for cfg.idleStopMs (if set). */
   onIdle?: () => void,
 ): Promise<Server> {
-  const r = redis ?? (await connectRedis(cfg.redisUrl));
+  // Listen while Redis connects: a just-woken machine takes connections sooner, and they
+  // wait for Redis (REDIS_WAIT_MS) instead of being refused by the proxy.
+  const r = redis ?? createRedis(cfg.redisUrl);
   const instance = randomUUID();
   /** Matches the web app's /api/health `realtime.redis` when both use the same Redis and secret. */
   const fingerprint = redisFingerprint(cfg.ticketSecret, cfg.redisUrl, cfg.redisPrefix);
@@ -138,8 +144,12 @@ export async function startServer(
    */
   function anyoneElse(roomId: string, room: Room, sender: string): boolean {
     const w = room.watchers;
-    const others = w.users === null || [...w.users].some((u) => u !== sender);
-    if (!w.checking && Date.now() - w.at >= (others ? WATCHERS_OTHERS_MS : WATCHERS_ALONE_MS)) {
+    const age = Date.now() - w.at;
+    const listed = w.users === null || [...w.users].some((u) => u !== sender);
+    // "Alone" is trusted only while fresh: an old answer (from before someone came in, or
+    // before a quiet spell) must not swallow the first slices of the next stroke.
+    const others = listed || age >= WATCHERS_ALONE_MS;
+    if (!w.checking && age >= (listed ? WATCHERS_OTHERS_MS : WATCHERS_ALONE_MS)) {
       w.checking = true;
       r.cmd
         .sendCommand(["ZRANGEBYSCORE", presenceKey(roomId), String(Date.now()), "+inf"])
@@ -309,6 +319,10 @@ export async function startServer(
       if (!check.ok) return (refused(`ticket:${check.reason}`), refuse(socket, 401));
       const ticket = check.ticket;
       if (ticket.room !== roomId) return (refused("ticket:room"), refuse(socket, 403));
+      if (!r.healthy())
+        await Promise.race([r.ready, new Promise((res) => setTimeout(res, REDIS_WAIT_MS))]).catch(
+          () => {},
+        );
       if (!r.healthy()) return (refused("redis"), refuse(socket, 503));
 
       // Routing first: a replayed request reaches the owner with the ticket unspent.
@@ -466,8 +480,36 @@ export async function startServer(
 
   await new Promise<void>((resolve) => server.listen(cfg.port, resolve));
   const port = (server.address() as import("node:net").AddressInfo).port;
-  log("info", "realtime listening", { port, machine: cfg.machineId, fly: cfg.onFly });
+  log("info", "realtime listening", {
+    port,
+    machine: cfg.machineId,
+    fly: cfg.onFly,
+    bootMs: Math.round(performance.now()),
+  });
   idleCheck();
+
+  // Counts since the last line (sockets, slices published and skipped, refusals), to see
+  // what the service costs: nothing when nothing happened.
+  let last = { accepted: 0, relayed: 0, skipped: 0, dropped: 0, rejected: 0, refused: 0 };
+  const sum = (o: Record<string, number>) => Object.values(o).reduce((a, b) => a + b, 0);
+  const logStats = (final = false) => {
+    const now = {
+      accepted: stats.accepted,
+      relayed: stats.relayed,
+      skipped: stats.skipped,
+      dropped: stats.dropped,
+      rejected: sum(stats.rejected),
+      refused: sum(stats.refused),
+    };
+    const delta = Object.fromEntries(
+      Object.entries(now).map(([k, v]) => [k, v - last[k as keyof typeof last]]),
+    );
+    last = now;
+    if (!final && open === 0 && Object.values(delta).every((v) => v === 0)) return;
+    log("info", "stats", { ...delta, open, rooms: rooms.size, final });
+  };
+  const statsTimer = setInterval(() => logStats(), STATS_EVERY_MS);
+  statsTimer.unref();
 
   return {
     port,
@@ -484,6 +526,8 @@ export async function startServer(
       idleTimer = null;
       clearInterval(renew);
       clearInterval(heartbeat);
+      clearInterval(statsTimer);
+      logStats(true);
       server.close();
       // Spread reconnects so a deploy doesn't arrive at the new instances all at once.
       for (const room of rooms.values())

@@ -115,10 +115,22 @@ export function RoomView({ initial, me }: { initial: RoomDTO; me: Me }) {
   // first stroke (it stops itself when no socket is open). The canvases share this socket;
   // it closes itself after a few idle minutes. Not for a finished room.
   const ended = room.status === "ended";
+  const realtime = useRef<ReturnType<typeof acquireRealtime> | null>(null);
   useEffect(() => {
     if (ended) return;
-    return acquireRealtime(initial.id).release;
+    const rt = acquireRealtime(initial.id);
+    realtime.current = rt;
+    return () => {
+      realtime.current = null;
+      rt.release();
+    };
   }, [ended, initial.id]);
+  // A waiting room where something happens (people join, the host changes a setting, the
+  // game starts) is about to draw: keep the socket, or open it again, so the machine is up.
+  // A waiting room where nothing happens lets it go after a few minutes.
+  useEffect(() => {
+    if (room.status === "lobby" || room.status === "live") realtime.current?.socket.start();
+  }, [room.rev, room.status]);
 
   // Stable lookup for name tags (the studio keeps the first function it gets).
   const people = useRef(new Map<string, { name: string; color: string }>());
