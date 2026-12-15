@@ -2,7 +2,7 @@
 
 The WebSocket service for rooms. It runs on Fly.io (app `drawtogether`, 2 Machines in Tokyo `nrt`), next to the Next.js app on Vercel (Seoul `icn1`), MongoDB Atlas (Seoul) and Upstash Redis. The design and its reasons are in [docs/REALTIME_SERVICE_REVIEW.md](../../docs/REALTIME_SERVICE_REVIEW.md) (§9 for what runs today).
 
-**What it does today (stage B, part 1):** strokes in progress go from the drawer's browser over this socket. The service checks each slice against a draw grant from Next.js and publishes it on the room's Redis channel. Everyone else receives it through the site's room stream (SSE), as before. MongoDB is never touched by this service. Anything the socket can't take goes by `POST /live`, so drawing never depends on it.
+**What it does today (stage B, part 1 and 2a):** strokes in progress go from the drawer's browser over this socket. The service checks each slice against a draw grant from Next.js and sends it straight to the other sockets in the room on this machine (every socket of a room is on one machine), to the people the grant names (in games, only those who may see that canvas now). It publishes on the room's Redis channel only for someone with the room open whom it didn't reach that way (an older tab, or no socket); they receive it through the site's room stream (SSE), as before. A browser that gets a slice both ways shows it once. MongoDB is never touched by this service. Anything the socket can't take goes by `POST /live`, so drawing never depends on it.
 
 ## The one rule: both sides share Redis and the secret
 
@@ -61,8 +61,8 @@ Six lines, all `PASS`: routing, spread, strokes, security, latency, config. It u
 - `fly status` showing machines `stopped` is normal when nobody is playing.
 - A woken machine listens at once and connects to Redis meanwhile; a socket that arrives first waits for Redis (up to 5 s). Its log shows `realtime listening` with `bootMs`, then `redis ready` with `ms`.
 - The waiting room keeps the socket while something happens there (people join, settings change, the game starts), so the machine is up when drawing begins.
-- What it did: a `stats` line every 5 minutes while in use, and one (`"final":true`) when it stops: sockets `accepted`, slices `relayed` (published) and `skipped`, `rejected`, `refused`. `fly logs -a drawtogether | grep '"stats"'`.
-- Redis: a slice is published only while someone else has the room open (the site's presence set, read at most once a second per room while someone draws). Someone drawing alone costs no `PUBLISH`; a newcomer gets previews within about a second. Finished strokes don't use Redis at all.
+- What it did: a `stats` line every 5 minutes while in use, and one (`"final":true`) when it stops: sockets `accepted`, slices `relayed` (published), sent `local` (one per socket reached here) and `skipped` (not published), `rejected`, `refused`. `fly logs -a drawtogether | grep '"stats"'`.
+- Redis: a slice is published only while someone else has the room open (the site's presence set, read about once a second per room while someone draws) and wasn't reached over their socket here. Someone drawing alone, or with everyone on current tabs, costs no `PUBLISH`; a newcomer gets previews within about 1.5 s. Finished strokes don't use Redis at all.
 
 ## When something's wrong
 
@@ -98,12 +98,12 @@ End to end with the site: `REALTIME_URL=ws://localhost:3299 npm run build` in `a
 
 ## Limits (per socket unless stated)
 
-|                  |                                                                                       |
-| ---------------- | ------------------------------------------------------------------------------------- |
-| Frame            | 16 KB (closes with 1009)                                                              |
-| Rate             | 30 messages/s, bursts to 60; over 200 dropped messages → closes with 1008             |
-| Sockets per user | 5 per instance                                                                        |
-| Draw grants      | 16 canvases per socket; 20 s (shared, side by side) or 3 s (relay, games)             |
-| Ticket           | 60 s, one socket, one room, spent once                                                |
-| Heartbeat        | ping every 30 s; no pong → terminated                                                 |
-| Publishing       | only while someone else has the room open (re-checked every 1 s alone, 5 s otherwise) |
+|                  |                                                                                                                             |
+| ---------------- | --------------------------------------------------------------------------------------------------------------------------- |
+| Frame            | 16 KB (closes with 1009)                                                                                                    |
+| Rate             | 30 messages/s, bursts to 60; over 200 dropped messages → closes with 1008                                                   |
+| Sockets per user | 5 per instance                                                                                                              |
+| Draw grants      | 16 canvases per socket; 20 s (shared, side by side) or 3 s (relay, games)                                                   |
+| Ticket           | 60 s, one socket, one room, spent once                                                                                      |
+| Heartbeat        | ping every 30 s; no pong → terminated                                                                                       |
+| Publishing       | only for someone with the room open not reached on this machine (re-checked every 1 s, trusted 1.5 s; 5 s while publishing) |

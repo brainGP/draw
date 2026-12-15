@@ -27,6 +27,7 @@ const sync = await import("@/app/api/projects/[id]/sync/route");
 const updates = await import("@/app/api/projects/[id]/updates/route");
 const engine = await import("@drawtogether/engine");
 const service = await import("@/lib/rooms/service");
+const { liveAudience } = await import("@/lib/rooms/live");
 
 const ORIGIN = "http://localhost:3000";
 const ctx = (id = "") => ({ params: Promise.resolve({ id }) });
@@ -285,6 +286,23 @@ describe("Draw Battle", () => {
     await move(host, room.id, { action: "start" });
     r = await view(cy, room.id);
     expect([r.status, r.game!.phase]).toEqual(["live", "word"]);
+  });
+});
+
+describe("strokes in progress: who the realtime service may send them to", () => {
+  it("Draw Battle: only the drawer while drawing; everyone from the vote (as the room stream)", async () => {
+    const { people, room } = await gameWith("battle", ["Ada", "Bo", "Cy"]);
+    const [ada] = people;
+    later(6_000);
+    let r = await view(ada, room.id);
+    expect(r.game!.phase).toBe("draw");
+    const canvas = r.participants.find((p) => p.userId === ada.id)!.canvasId!;
+    const lean = async () => (await Room.findById(room.id).lean()) as never;
+    expect(liveAudience(await lean(), canvas)).toEqual([ada.id]);
+    for (const u of people) await move(u, room.id, { action: "done" });
+    r = await view(ada, room.id);
+    expect(r.game!.phase).toBe("vote");
+    expect(new Set(liveAudience(await lean(), canvas))).toEqual(new Set(people.map((p) => p.id)));
   });
 });
 

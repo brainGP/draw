@@ -16,6 +16,8 @@
  */
 
 const PROTOCOL = "dt.v1";
+/** "I take strokes in progress over this socket": the service sends others' to it. */
+const RECEIVE_PROTOCOL = "rx.1";
 /** A grant counts as expired this long before its end (clock skew, the trip there). */
 const GRANT_MARGIN_MS = 500;
 /** Ask for the next grant when the current one has less than this left. */
@@ -32,6 +34,33 @@ export type RealtimeSender = {
 };
 
 type Grant = { g: string; until: number };
+
+/** A stroke in progress from someone else, as the service sends it (the room stream's shape). */
+export type SocketLiveSlice = {
+  projectId: string;
+  userId: string;
+  strokeId: string;
+  seq: number;
+  pts: number[];
+  style: { color: number; size: number; opacity: number; erase: boolean };
+  done: boolean;
+  cancel?: true;
+};
+
+const isLiveSlice = (d: unknown): d is SocketLiveSlice => {
+  const x = d as Partial<SocketLiveSlice> | null;
+  return (
+    !!x &&
+    typeof x.projectId === "string" &&
+    typeof x.userId === "string" &&
+    typeof x.strokeId === "string" &&
+    typeof x.seq === "number" &&
+    Array.isArray(x.pts) &&
+    !!x.style &&
+    typeof x.style.color === "number" &&
+    typeof x.done === "boolean"
+  );
+};
 
 /** The service isn't configured (a 404 for an unknown room is something else). */
 async function isOff(res: Response) {
@@ -52,8 +81,11 @@ export class RealtimeSocket implements RealtimeSender {
   private readonly grants = new Map<string, Grant>();
   private readonly asking = new Set<string>();
   private readonly refusedUntil = new Map<string, number>();
+  private readonly liveL = new Set<(s: SocketLiveSlice) => void>();
+  /** A ticket is being fetched for a new socket. */
+  private connecting = false;
   /** For tests and diagnostics. */
-  readonly stats = { sent: 0, fallback: 0, refused: 0, connects: 0, idleCloses: 0 };
+  readonly stats = { sent: 0, fallback: 0, refused: 0, connects: 0, idleCloses: 0, received: 0 };
 
   constructor(
     private readonly roomId: string,
@@ -88,7 +120,7 @@ export class RealtimeSocket implements RealtimeSender {
     if (this.disposed || this.off) return;
     this.lastUse = this.now();
     this.watchIdle();
-    if (this.ws || this.timer) return;
+    if (this.ws || this.timer || this.connecting) return;
     void this.connect();
   }
 
@@ -118,6 +150,17 @@ export class RealtimeSocket implements RealtimeSender {
   }
 
   private async connect() {
+    // One at a time: start() is called from several places (the room, each canvas, every
+    // stroke), and a second socket would get every slice twice.
+    this.connecting = true;
+    try {
+      await this.open();
+    } finally {
+      this.connecting = false;
+    }
+  }
+
+  private async open() {
     let url: string;
     let ticket: string;
     try {
@@ -135,7 +178,7 @@ export class RealtimeSocket implements RealtimeSender {
     let ws: WebSocket;
     try {
       const WS = this.opts.WebSocketImpl ?? WebSocket;
-      ws = new WS(url, [PROTOCOL, `t.${ticket}`]);
+      ws = new WS(url, [PROTOCOL, `t.${ticket}`, RECEIVE_PROTOCOL]);
     } catch {
       return this.retry(); // blocked (CSP) or a bad URL
     }
@@ -162,13 +205,17 @@ export class RealtimeSocket implements RealtimeSender {
   }
 
   private onMessage(data: unknown) {
-    let m: { t?: string; reason?: string; projectId?: string; inMs?: number };
+    let m: { t?: string; reason?: string; projectId?: string; inMs?: number; d?: unknown };
     try {
       m = JSON.parse(String(data));
     } catch {
       return;
     }
-    if (m.t === "hello") {
+    if (m.t === "live") {
+      if (!isLiveSlice(m.d)) return;
+      this.stats.received++;
+      for (const cb of [...this.liveL]) cb(m.d);
+    } else if (m.t === "hello") {
       this.ready = true;
       this.attempt = 0;
       // A new socket holds no grants yet: send the ones still valid.
@@ -209,6 +256,12 @@ export class RealtimeSocket implements RealtimeSender {
     } finally {
       this.asking.delete(projectId);
     }
+  }
+
+  /** Others' strokes in progress that arrive over this socket. */
+  onLive(cb: (s: SocketLiveSlice) => void): () => void {
+    this.liveL.add(cb);
+    return () => this.liveL.delete(cb);
   }
 
   /** Gets a grant for `projectId` ready before the first stroke (no-op when off). */

@@ -15,6 +15,9 @@ export type LiveSlice = {
   cancel?: true;
 };
 
+/** How many slice keys are remembered to drop the second copy (about 3 minutes of drawing). */
+const SEEN_LIVE_MAX = 2_000;
+
 export type ConnectionStatus =
   "idle" | "connecting" | "open" | "reconnecting" | "polling" | "closed" | "removed";
 
@@ -66,6 +69,8 @@ export class RoomConnection {
   private readonly removedL = new Set<() => void>();
   private readonly updateL = new Map<string, Set<(u: Uint8Array, by: string | null) => void>>();
   private readonly liveL = new Map<string, Set<Fn<LiveSlice>>>();
+  /** Slices already handed on (they may come over the socket and the stream both). */
+  private readonly seenLive = new Set<string>();
 
   private snap: RoomSnapshot;
   private readonly snapL = new Set<() => void>();
@@ -155,6 +160,20 @@ export class RoomConnection {
     };
   }
 
+  /**
+   * A stroke in progress from someone else, from the room stream or the realtime socket:
+   * handed to the canvas's listeners once, whichever path brings it first.
+   */
+  receiveLive(s: LiveSlice) {
+    const key = `${s.projectId}|${s.userId}|${s.strokeId}|${s.seq}`;
+    if (this.seenLive.has(key)) return;
+    this.seenLive.add(key);
+    if (this.seenLive.size > SEEN_LIVE_MAX)
+      this.seenLive.delete(this.seenLive.values().next().value!);
+    const set = this.liveL.get(s.projectId);
+    if (set) for (const cb of [...set]) cb(s);
+  }
+
   /* ------------------------------------------------------------------ state */
 
   /** Applies a room from the stream or an API reply (older revisions are ignored). */
@@ -223,11 +242,7 @@ export class RoomConnection {
       const bytes = b64ToBytes(u.data);
       for (const cb of [...set]) cb(bytes, u.by ?? null);
     });
-    on("live", (d) => {
-      const s = d as LiveSlice;
-      const set = this.liveL.get(s.projectId);
-      if (set) for (const cb of [...set]) cb(s);
-    });
+    on("live", (d) => this.receiveLive(d as LiveSlice));
     on("presence", (d) => {
       const p = d as { userId: string; key: string; online: boolean };
       if (p.online) this.online.set(p.key, p.userId);

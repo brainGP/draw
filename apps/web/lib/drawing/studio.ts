@@ -428,8 +428,14 @@ export class Studio {
       // Live strokes: yours go to the room as you draw (over the realtime service's socket
       // when it is on, else POST); theirs appear on the live overlay.
       const rt = room?.connection ? acquireRealtime(room.roomId) : null;
-      if (rt) {
-        this.cleanups.push(rt.release);
+      if (rt && room?.connection) {
+        const conn = room.connection;
+        // Others' strokes in progress also come over the socket (the service sends them to
+        // it instead of publishing): into the room connection, which drops second copies.
+        this.cleanups.push(
+          rt.socket.onLive((s) => conn.receiveLive(s)),
+          rt.release,
+        );
         if (!this.state.readOnly) rt.socket.warm(project.id);
       }
       const liveOut = room?.connection

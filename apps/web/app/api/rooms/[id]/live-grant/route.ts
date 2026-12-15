@@ -18,9 +18,12 @@ export const POST = withRoute<Params, typeof Body>(
     const rt = realtimeEnv();
     if (!rt) throw new ApiError(404, "REALTIME_OFF", "The realtime service is off");
     liveGrantLimiter.check(user!.id);
-    const { roomId, ttlMs } = await liveGrantFor(user!.id, params.id, body.projectId);
+    const { roomId, ttlMs, audience } = await liveGrantFor(user!.id, params.id, body.projectId);
     return Response.json(
-      { grant: signGrant(rt.secret, roomId, user!.id, body.projectId, ttlMs), ttlMs },
+      {
+        grant: signGrant(rt.secret, roomId, user!.id, body.projectId, ttlMs, Date.now(), audience),
+        ttlMs,
+      },
       { headers: { "Cache-Control": "no-store" } },
     );
   },

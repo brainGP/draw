@@ -7,7 +7,8 @@ import { createHmac, randomBytes } from "node:crypto";
  *
  * - Ticket: who may open a socket to which room. `{r, u, e, j}`, 60 s, spent once by the
  *   service. Same format as apps/realtime/src/ticket.ts.
- * - Draw grant: who may send strokes in progress to which canvas, until when. `{r, u, c, e}`,
+ * - Draw grant: who may send strokes in progress to which canvas, until when, and who may
+ *   see them (`a`, the audience: the service sends to these people's sockets). `{r, u, c, e, a}`,
  *   signed with a key derived for grants only, so a ticket is never a grant or the reverse.
  *   Its lifetime follows the room rules (LIVE_GRANT_* below).
  *
@@ -62,9 +63,19 @@ export function signGrant(
   canvas: string,
   ttlMs: number,
   now = Date.now(),
+  /** Who may see this canvas's strokes in progress: the service sends them only to these. */
+  audience?: readonly string[],
 ): string {
   if (!ID.test(room) || !ID.test(user) || !ID.test(canvas)) throw new Error("Invalid id");
-  return sign(grantKey(secret), { r: room, u: user, c: canvas, e: now + ttlMs });
+  if (audience && (audience.length > 32 || !audience.every((a) => ID.test(a))))
+    throw new Error("Invalid audience");
+  return sign(grantKey(secret), {
+    r: room,
+    u: user,
+    c: canvas,
+    e: now + ttlMs,
+    ...(audience ? { a: [...audience] } : {}),
+  });
 }
 
 /**

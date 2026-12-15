@@ -16,7 +16,11 @@ test.setTimeout(120_000);
 type Person = { page: Page; close: () => Promise<void> };
 type Frame = { t: number; ink: number[]; ops: number };
 
-/** Records live events received (with time) on every page; installed before the app loads. */
+/**
+ * Records live events received (with time) on every page, from the room stream and from the
+ * realtime socket (which sends others' strokes in progress straight to it); installed before
+ * the app loads. `via` says which.
+ */
 const RECORD = () => {
   const live: unknown[] = [];
   (window as unknown as { __live: unknown[] }).__live = live;
@@ -26,10 +30,30 @@ const RECORD = () => {
       super(u, o);
       this.addEventListener("live", (m) => {
         const d = JSON.parse((m as MessageEvent).data);
-        live.push({ t: performance.now(), strokeId: d.strokeId, seq: d.seq });
+        live.push({ t: performance.now(), strokeId: d.strokeId, seq: d.seq, via: "stream" });
       });
     }
   } as typeof EventSource;
+  const WS = window.WebSocket;
+  window.WebSocket = class extends WS {
+    constructor(u: string | URL, p?: string | string[]) {
+      super(u, p);
+      this.addEventListener("message", (m) => {
+        try {
+          const f = JSON.parse(String(m.data));
+          if (f.t === "live")
+            live.push({
+              t: performance.now(),
+              strokeId: f.d.strokeId,
+              seq: f.d.seq,
+              via: "socket",
+            });
+        } catch {
+          /* not ours */
+        }
+      });
+    }
+  } as typeof WebSocket;
 };
 
 async function person(
@@ -328,12 +352,16 @@ test("both drawing at once: each sees the other's strokes once, and a reload sho
     expect(fa.some((f) => f.ink[1] > 0)).toBe(true);
     expect(fa.every((f) => f.ink[0] === 0)).toBe(true);
     expect(fb.every((f) => f.ink[1] === 0)).toBe(true);
-    // Each slice arrived once; nothing is left on either overlay.
+    // Each slice arrived at most once on each path; nothing is left on either overlay. (With
+    // the realtime service on, a slice may come over the socket and the room stream both, while
+    // the service isn't sure who is where: the app shows it once, as the pixels above show.)
     for (const p of [ada.page, bo.page]) {
       const evs = await p.evaluate(() => (window as unknown as { __live: LiveEv[] }).__live);
-      type LiveEv = { t: number; strokeId: string; seq: number };
-      const keys = evs.map((e) => `${e.strokeId}:${e.seq}`);
-      expect(new Set(keys).size).toBe(keys.length);
+      type LiveEv = { t: number; strokeId: string; seq: number; via: string };
+      for (const via of ["stream", "socket"]) {
+        const keys = evs.filter((e) => e.via === via).map((e) => `${e.strokeId}:${e.seq}`);
+        expect(new Set(keys).size, `${via}: no slice twice`).toBe(keys.length);
+      }
       expect(new Set(evs.map((e) => e.strokeId)).size).toBe(3);
       expect(
         fa
@@ -445,9 +473,11 @@ test("with the realtime service on, strokes in progress go over its socket, not 
     expect(sent.filter((m) => m.t === "live").length).toBeGreaterThanOrEqual(4);
     expect(posts, "no slice fell back to POST /live").toHaveLength(0);
     const heard = await bo.page.evaluate(
-      () => (window as unknown as { __live: { strokeId: string }[] }).__live.length,
+      () => (window as unknown as { __live: { via: string }[] }).__live,
     );
-    expect(heard).toBeGreaterThanOrEqual(4);
+    expect(heard.length).toBeGreaterThanOrEqual(4);
+    // Bo's own socket brought them: the service sent them straight there.
+    expect(heard.filter((h) => h.via === "socket").length).toBeGreaterThanOrEqual(4);
   } finally {
     await ada.close();
     await bo.close();

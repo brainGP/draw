@@ -5,7 +5,7 @@ import { randomBytes } from "node:crypto";
 import WebSocket from "ws";
 import { createClient } from "@redis/client";
 import { startTestRedis, type TestRedis } from "../../web/test/helpers/redis.ts";
-import { startServer, PROTOCOL, type Server } from "../src/server.ts";
+import { startServer, PROTOCOL, RECEIVE_PROTOCOL, type Server } from "../src/server.ts";
 import { connectRedis } from "../src/redis.ts";
 import { redisFingerprint, signGrant, signTicket } from "../src/ticket.ts";
 import type { Config } from "../src/config.ts";
@@ -43,12 +43,19 @@ type Opened = { ws: WebSocket; hello: { machine: string; owner: boolean }; inbox
 function open(
   s: Server,
   room: string,
-  opts: { user?: string; ticket?: string; origin?: string; protocols?: string[] } = {},
+  opts: {
+    user?: string;
+    ticket?: string;
+    origin?: string;
+    protocols?: string[];
+    /** Offer RECEIVE_PROTOCOL: others' strokes in progress come over this socket. */
+    listen?: boolean;
+  } = {},
 ): Promise<Opened | { status: number; headers: http.IncomingHttpHeaders }> {
   const ticket = opts.ticket ?? signTicket(SECRET, room, opts.user ?? hex());
   const ws = new WebSocket(
     `ws://127.0.0.1:${s.port}/rooms/${room}`,
-    opts.protocols ?? [PROTOCOL, `t.${ticket}`],
+    opts.protocols ?? [PROTOCOL, `t.${ticket}`, ...(opts.listen ? [RECEIVE_PROTOCOL] : [])],
     {
       origin: opts.origin ?? ORIGIN,
     },
@@ -397,7 +404,7 @@ describe("nobody else in the room", () => {
     await grant(a, signGrant(SECRET, room, ada, canvas, 20_000));
     await looked(s, room); // alone when the socket joined
     const bo1 = await present(room, bo); // Bo comes in; nobody draws for a while
-    await new Promise((r) => setTimeout(r, 1_100));
+    await new Promise((r) => setTimeout(r, 1_600));
     send(a, canvas, 0); // a short stroke: one slice
     await until(() => ch.got.length === 1, 1_000);
     assert.equal(s.stats.skipped, 0);
@@ -430,6 +437,114 @@ describe("nobody else in the room", () => {
       await s.shutdown();
       await real.close();
     }
+  });
+});
+
+describe("receiving on the machine", () => {
+  /** Subscribed to the channel without being in the presence set: sees what is published. */
+  async function tap(room: string) {
+    const sub = createClient({ url: redis.url });
+    await sub.connect();
+    const got: Record<string, unknown>[] = [];
+    await sub.subscribe(`${prefix}room:${room}:events`, (m) => got.push(JSON.parse(m)));
+    return { got, close: () => sub.quit() };
+  }
+  const lives = (o: Opened) =>
+    o.inbox.filter((m) => (m as { t: string }).t === "live") as {
+      d: { userId: string; seq: number };
+    }[];
+  const ready = (s: Server, room: string) => until(() => (s.rooms.get(room)?.watchers.at ?? 0) > 0);
+
+  it("sends a slice straight to the others' sockets in the room, not back, and doesn't publish", async () => {
+    const s = await server("m-fan");
+    const [room, canvas, ada, bo] = [hex(), hex(), hex(), hex()];
+    await present(room, ada);
+    await present(room, bo); // Bo's room stream
+    const ch = await tap(room);
+    const a = opened(await open(s, room, { user: ada, listen: true }));
+    const a2 = opened(await open(s, room, { user: ada, listen: true })); // Ada's other tab
+    const b = opened(await open(s, room, { user: bo, listen: true }));
+    const g = signGrant(SECRET, room, ada, canvas, 20_000, Date.now(), [ada, bo]);
+    assert.equal((await grant(a, g)).t, "granted");
+    await ready(s, room);
+    for (let i = 0; i < 3; i++) a.ws.send(JSON.stringify({ t: "live", d: slice(canvas, i) }));
+    await until(() => lives(b).length === 3);
+    assert.deepEqual(
+      lives(b).map((m) => [m.d.userId, m.d.seq]),
+      [
+        [ada, 0],
+        [ada, 1],
+        [ada, 2],
+      ],
+    );
+    await new Promise((r) => setTimeout(r, 100));
+    assert.equal(lives(a).length + lives(a2).length, 0, "never back to the sender");
+    assert.equal(ch.got.length, 0, "everyone was reached here: no PUBLISH");
+    assert.equal(s.stats.local, 3);
+    for (const o of [a, a2, b]) o.ws.close();
+    await ch.close();
+  });
+
+  it("only to the grant's audience; anyone else in the room gets it through Redis", async () => {
+    const s = await server("m-aud");
+    const [room, canvas, ada, bo, cy] = [hex(), hex(), hex(), hex(), hex()];
+    await present(room, bo);
+    await present(room, cy);
+    const ch = await tap(room);
+    const a = opened(await open(s, room, { user: ada, listen: true }));
+    const b = opened(await open(s, room, { user: bo, listen: true }));
+    const c = opened(await open(s, room, { user: cy, listen: true })); // may not see this canvas
+    await grant(a, signGrant(SECRET, room, ada, canvas, 20_000, Date.now(), [ada, bo]));
+    await ready(s, room);
+    a.ws.send(JSON.stringify({ t: "live", d: slice(canvas, 0) }));
+    await until(() => lives(b).length === 1 && ch.got.length === 1);
+    await new Promise((r) => setTimeout(r, 100));
+    assert.equal(lives(c).length, 0, "not in the audience: nothing on its socket");
+    for (const o of [a, b, c]) o.ws.close();
+    await ch.close();
+  });
+
+  it("an older grant (no audience) or an older browser (no rx.1): published, not sent here", async () => {
+    const s = await server("m-old");
+    const [room, canvas, canvas2, ada, bo] = [hex(), hex(), hex(), hex(), hex()];
+    await present(room, bo);
+    const ch = await tap(room);
+    const a = opened(await open(s, room, { user: ada, listen: true }));
+    const b = opened(await open(s, room, { user: bo, listen: true }));
+    const oldB = opened(await open(s, room, { user: bo })); // a tab that doesn't take them
+    await grant(a, signGrant(SECRET, room, ada, canvas, 20_000)); // no audience
+    await ready(s, room);
+    a.ws.send(JSON.stringify({ t: "live", d: slice(canvas, 0) }));
+    await until(() => ch.got.length === 1);
+    assert.equal(lives(b).length, 0);
+    b.ws.close();
+    await until(() => s.open === 2);
+    // Bo has only the old tab now: reached nobody here, so Redis.
+    await grant(a, signGrant(SECRET, room, ada, canvas2, 20_000, Date.now(), [ada, bo]));
+    a.ws.send(JSON.stringify({ t: "live", d: slice(canvas2, 0) }));
+    await until(() => ch.got.length === 2);
+    assert.equal(lives(oldB).length, 0);
+    a.ws.close();
+    oldB.ws.close();
+    await ch.close();
+  });
+
+  it("skips a socket far behind (previews), and closes it once it stays behind", async () => {
+    const s = await server("m-slow");
+    const [room, canvas, ada, bo] = [hex(), hex(), hex(), hex()];
+    const a = opened(await open(s, room, { user: ada, listen: true }));
+    const b = opened(await open(s, room, { user: bo, listen: true }));
+    await grant(a, signGrant(SECRET, room, ada, canvas, 20_000, Date.now(), [ada, bo]));
+    const slowOne = [...s.rooms.get(room)!.clients].find((x) => x.ticket.user === bo)!;
+    Object.defineProperty(slowOne.ws, "bufferedAmount", { get: () => 2 << 20 });
+    a.ws.send(JSON.stringify({ t: "live", d: slice(canvas, 0) }));
+    await new Promise((r) => setTimeout(r, 100));
+    assert.equal(lives(b).length, 0, "skipped while far behind");
+    const closed = new Promise<number>((r) => b.ws.on("close", (code) => r(code)));
+    slowOne.slowSince = Date.now() - 11_000;
+    a.ws.send(JSON.stringify({ t: "live", d: slice(canvas, 1) }));
+    assert.equal(await closed, 1013);
+    a.ws.close();
   });
 });
 

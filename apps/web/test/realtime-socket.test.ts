@@ -1,6 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type * as Engine from "@drawtogether/engine";
 import { RealtimeSocket } from "@/lib/realtime/socket";
+import { RoomConnection, type LiveSlice } from "@/lib/rooms/connection";
+import type { RoomDTO } from "@/lib/rooms/schemas";
 import { LiveSender } from "@/lib/drawing/live-strokes";
 
 /**
@@ -94,6 +96,19 @@ describe("RealtimeSocket", () => {
     expect(FakeSocket.all).toHaveLength(0);
   });
 
+  it("opens one socket however often it is started while the ticket is on its way", async () => {
+    const srv = server();
+    const rt = socket(srv);
+    rt.start(); // the room
+    rt.start(); // the room again (something changed)
+    rt.warm(CANVAS); // the canvas
+    rt.trySend(CANVAS, slice()); // a stroke
+    await flush();
+    expect(srv.calls.filter((c) => c.path.endsWith("/realtime"))).toHaveLength(1);
+    expect(FakeSocket.all).toHaveLength(1);
+    rt.dispose();
+  });
+
   it("connects with its ticket, sends its grant, then takes slices", async () => {
     const srv = server();
     const rt = socket(srv);
@@ -101,7 +116,8 @@ describe("RealtimeSocket", () => {
     await flush();
     const ws = last();
     expect(ws.url).toBe(`wss://rt.test/rooms/${ROOM}`);
-    expect(ws.protocols).toEqual(["dt.v1", "t.tk1"]);
+    // rx.1: others' strokes in progress may come over this socket.
+    expect(ws.protocols).toEqual(["dt.v1", "t.tk1", "rx.1"]);
     expect(srv.calls.find((c) => c.path.endsWith("/live-grant"))?.body).toEqual({
       projectId: CANVAS,
     });
@@ -222,6 +238,33 @@ describe("RealtimeSocket", () => {
     rt.dispose();
   });
 
+  it("hands others' strokes in progress from the socket to its listeners, and drops junk", async () => {
+    const srv = server();
+    const rt = socket(srv);
+    rt.warm(CANVAS);
+    await flush();
+    last().say({ t: "hello" });
+    const got: unknown[] = [];
+    const off = rt.onLive((s) => got.push(s));
+    const d = {
+      projectId: CANVAS,
+      userId: "u".repeat(24),
+      strokeId: "s",
+      seq: 0,
+      pts: [1, 2, 1],
+      style: { color: 1, size: 4, opacity: 1, erase: false },
+      done: false,
+    };
+    last().say({ t: "live", d });
+    last().say({ t: "live", d: { ...d, pts: "nope" } });
+    last().say({ t: "live" });
+    expect(got).toEqual([d]);
+    off();
+    last().say({ t: "live", d: { ...d, seq: 1 } });
+    expect(got).toHaveLength(1);
+    rt.dispose();
+  });
+
   it("dispose clears its idle timer (and every other)", async () => {
     const srv = server();
     const rt = socket(srv);
@@ -271,5 +314,31 @@ describe("LiveSender with the realtime socket", () => {
     sender.samples("s2", samples(3), 2, "commit");
     expect(posts).toHaveLength(1);
     expect(posts[0]).toMatchObject({ projectId: CANVAS, strokeId: "s2", done: true });
+  });
+});
+
+describe("RoomConnection: a slice from the socket and the stream both", () => {
+  it("reaches the canvas's listeners once, whichever path brings it first", () => {
+    const conn = new RoomConnection({ serverNow: new Date().toISOString() } as unknown as RoomDTO);
+    const got: LiveSlice[] = [];
+    conn.onLive(CANVAS, (s) => got.push(s));
+    const s = (seq: number, userId = "u".repeat(24)): LiveSlice => ({
+      projectId: CANVAS,
+      userId,
+      strokeId: "st",
+      seq,
+      pts: [1, 1, 1],
+      style: { color: 1, size: 4, opacity: 1, erase: false },
+      done: false,
+    });
+    conn.receiveLive(s(0)); // over the socket
+    conn.receiveLive(s(0)); // and again through the room stream
+    conn.receiveLive(s(1));
+    conn.receiveLive(s(0, "v".repeat(24))); // someone else's stroke with the same id
+    expect(got.map((x) => [x.userId[0], x.seq])).toEqual([
+      ["u", 0],
+      ["u", 1],
+      ["v", 0],
+    ]);
   });
 });

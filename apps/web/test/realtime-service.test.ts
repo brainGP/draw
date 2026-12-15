@@ -63,16 +63,16 @@ afterAll(async () => {
  * by the app's build). Node's client takes extra headers, so it can send the Origin the
  * service checks, as a browser would.
  */
-function connect(room: string, user: string) {
+function connect(room: string, user: string, listen = false) {
   const NodeWebSocket = WebSocket as unknown as new (
     url: string,
     init: { protocols: string[]; headers: Record<string, string> },
   ) => WebSocket;
   const ws = new NodeWebSocket(`ws://127.0.0.1:${service.port}/rooms/${room}`, {
-    protocols: [PROTOCOL, `t.${signTicket(SECRET, room, user)}`],
+    protocols: [PROTOCOL, `t.${signTicket(SECRET, room, user)}`, ...(listen ? ["rx.1"] : [])],
     headers: { origin: ORIGIN },
   });
-  const inbox: { t: string; reason?: string }[] = [];
+  const inbox: { t: string; reason?: string; d?: { userId: string; seq: number } }[] = [];
   return new Promise<{ ws: WebSocket; inbox: typeof inbox }>((resolve, reject) => {
     ws.onerror = () => reject(new Error("the socket was refused or failed"));
     ws.onmessage = (ev: MessageEvent) => {
@@ -137,6 +137,50 @@ describe("realtime service → room bus", () => {
     await bo.leave();
     sub.close();
     sub2.close();
+  });
+
+  it("with the site's grant: straight to a socket on the machine; Redis only for a stream-only viewer", async () => {
+    const [room, canvas, ada, bo, cy] = [hex(), hex(), hex(), hex(), hex()];
+    const heard: BusEvent[] = [];
+    const sub = bus.subscribe(room, (e) => heard.push(e));
+    expect(await sub.ready).toBe(true);
+    const boStream = await joinPresence(room, bo, bus); // Bo: stream and socket
+    const a = await connect(room, ada, true);
+    const b = await connect(room, bo, true);
+    const g = signGrant(SECRET, room, ada, canvas, 20_000, Date.now(), [ada, bo, cy]);
+    a.ws.send(JSON.stringify({ t: "grant", g }));
+    await vi.waitFor(() => expect(a.inbox[0]?.t).toBe("granted"));
+    await new Promise((r) => setTimeout(r, 100)); // the service's first look at who is there
+    const style = { color: 1, size: 4, opacity: 1, erase: false };
+    let seq = 0;
+    const slice = () =>
+      a.ws.send(
+        JSON.stringify({
+          t: "live",
+          d: { projectId: canvas, strokeId: "st", seq: seq++, pts: [1, 1, 1], style, done: false },
+        }),
+      );
+    slice();
+    slice();
+    await vi.waitFor(() => expect(b.inbox.filter((m) => m.t === "live")).toHaveLength(2));
+    expect(b.inbox.find((m) => m.t === "live")!.d).toMatchObject({ userId: ada, seq: 0 });
+    await new Promise((r) => setTimeout(r, 100));
+    expect(heard.filter((e) => e.type === "live")).toHaveLength(0);
+
+    // Cy has only the room stream: once the service sees Cy, slices go through Redis too.
+    const cyStream = await joinPresence(room, cy, bus);
+    await vi.waitFor(
+      () => {
+        slice();
+        expect(heard.filter((e) => e.type === "live").length).toBeGreaterThan(0);
+      },
+      { timeout: 2_500, interval: 90 },
+    );
+    a.ws.close();
+    b.ws.close();
+    await boStream.leave();
+    await cyStream.leave();
+    sub.close();
   });
 
   it("reads the site's presence: nothing published while the drawer is alone, then live once someone joins", async () => {

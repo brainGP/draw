@@ -3,7 +3,7 @@ import { z } from "zod";
 import "@/lib/zod-browser";
 import { ApiError } from "@/lib/api/errors";
 import { roomBus, RealtimeUnavailable } from "@/lib/realtime/bus";
-import { mayDrawInGame } from "@/lib/games/game";
+import { canSeeCanvas, mayDrawInGame } from "@/lib/games/game";
 import { gameCtxOf, gameStateOf } from "@/lib/games/stored";
 import { isGameMode } from "./constants";
 import { mayDrawOnRelayCanvas } from "./schedule";
@@ -68,12 +68,31 @@ async function roomForLive(userId: string, roomId: string, projectId: string): P
 export const LIVE_GRANT_MS = 20_000;
 export const LIVE_GRANT_TIMED_MS = 3_000;
 
-/** Checks that `userId` may draw on `projectId` in the room now: the room id and grant life. */
+/**
+ * Who may see strokes in progress on `projectId`: the same rule as the room stream's
+ * (`hidden` in app/api/rooms/[id]/stream): everyone in the room, except in games, where
+ * only those who may see the canvas now. Ids, from the room as just read.
+ */
+export function liveAudience(room: LeanRoom, projectId: string): string[] {
+  const ctx = gameCtxOf(room);
+  const state = ctx ? gameStateOf(room) : null;
+  return room.participants
+    .map((p) => String(p.userId))
+    .filter((u) => !ctx || !state || canSeeCanvas(state, ctx, u, projectId));
+}
+
+/**
+ * Checks that `userId` may draw on `projectId` in the room now: the room id, grant life, and
+ * the audience the realtime service may send the strokes to. The audience is at most a grant
+ * old (20 s; 3 s in games): someone who came in since gets them through the room stream, and
+ * someone removed since may still get previews until it ends (finished strokes stop at once).
+ */
 export async function liveGrantFor(userId: string, roomId: string, projectId: string) {
   const room = await roomForLive(userId, roomId, projectId);
   return {
     roomId: room._id.toString(),
     ttlMs: cacheableForLive(room) ? LIVE_GRANT_MS : LIVE_GRANT_TIMED_MS,
+    audience: liveAudience(room, projectId),
   };
 }
 

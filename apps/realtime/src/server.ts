@@ -23,14 +23,20 @@ import { parseSlice } from "./slice.ts";
  *     socket holds a valid grant for, and published on the room's channel in the web app's
  *     bus format (apps/web/lib/realtime/bus.ts), so everyone in the room gets it through
  *     their existing room stream. The sender is the ticket's user, never a message field.
- *     Not published while nobody else has the room open (the site's presence set; see
- *     `anyoneElse`): no Redis command for someone drawing alone.
+ *     Sent straight to the other sockets in the room on this machine that offered
+ *     RECEIVE_PROTOCOL, to the people the grant's audience names; published only for
+ *     someone else who has the room open and wasn't reached that way (`needsPublish`).
  *   - `{t: "ping", n}` → `{t: "pong", n}`.
  *   Refused slices and grants are answered with `{t: "refused", …}`; the browser then
  *   fetches a new grant or sends with POST /live.
  */
 
 export const PROTOCOL = "dt.v1";
+/**
+ * Offered alongside PROTOCOL by a browser that takes strokes in progress over this socket
+ * (`{t: "live", d}`). Older browsers don't offer it and get them through the room stream.
+ */
+export const RECEIVE_PROTOCOL = "rx.1";
 const ROOM_PATH = /^\/rooms\/([a-f0-9]{24})$/;
 const OWNER_TTL_MS = 15_000;
 const OWNER_RENEW_MS = 5_000;
@@ -49,12 +55,17 @@ const STATS_EVERY_MS = 5 * 60_000;
 /** Canvases a socket may hold grants for at once (side by side: one; games: a few). */
 const MAX_GRANTS = 16;
 /**
- * Who else has the room open (the site's presence set): re-read this often while the
- * drawer looks alone (a newcomer gets previews within about this long), and this often
- * while others are there (they stay; publishing to them is never wrong).
+ * Who else has the room open (the site's presence set). While nobody needs a publish, it is
+ * re-read every WATCHERS_REFRESH_MS and trusted for WATCHERS_TRUST_MS (a newcomer gets
+ * previews within about that); while someone does, every WATCHERS_OTHERS_MS (publishing to
+ * them is never wrong).
  */
-const WATCHERS_ALONE_MS = 1_000;
+const WATCHERS_REFRESH_MS = 1_000;
+const WATCHERS_TRUST_MS = 1_500;
 const WATCHERS_OTHERS_MS = 5_000;
+/** A socket this far behind gets no previews (they're previews); this long behind, closed. */
+const SLOW_BYTES = 1 << 20;
+const SLOW_CLOSE_MS = 10_000;
 
 const RELEASE = `if redis.call("GET", KEYS[1]) == ARGV[1] then return redis.call("DEL", KEYS[1]) end return 0`;
 const RENEW = `if redis.call("GET", KEYS[1]) == ARGV[1] then return redis.call("PEXPIRE", KEYS[1], ARGV[2]) end return 0`;
@@ -66,8 +77,12 @@ type Client = {
   tokens: number;
   last: number;
   dropped: number;
-  /** Canvas id -> when its draw grant expires (ms). */
-  grants: Map<string, number>;
+  /** Canvas id -> its draw grant: until when (ms), and who may see the strokes (null: unknown). */
+  grants: Map<string, { exp: number; audience: Set<string> | null }>;
+  /** Takes strokes in progress over this socket (offered RECEIVE_PROTOCOL). */
+  listens: boolean;
+  /** Since when it has been more than SLOW_BYTES behind (0: it isn't). */
+  slowSince: number;
 };
 /** Users with the room open (null: not known yet or unreadable, so publish), read at `at`. */
 type Watchers = { users: Set<string> | null; at: number; checking: boolean };
@@ -79,8 +94,10 @@ export type Stats = {
   replayed: number;
   /** Slices published to the room channel. */
   relayed: number;
-  /** Slices accepted but not published: nobody else had the room open. */
+  /** Slices accepted but not published: nobody else had the room open, or all were here. */
   skipped: number;
+  /** Slices sent to other sockets on this machine (one per socket reached). */
+  local: number;
   dropped: number;
   /** Slices or grants refused (no grant, expired, malformed…), by reason. */
   rejected: Record<string, number>;
@@ -135,21 +152,18 @@ export async function startServer(
   const presenceKey = (room: string) => `${cfg.redisPrefix}room:${room}:presence`;
 
   /**
-   * Whether anyone but `sender` has the room open, so a slice is worth publishing. Fails
-   * open: unknown or unreadable counts as yes. A room stream subscribes to the channel
-   * before it joins the presence set, so anyone listed is already listening. Re-read in
-   * the background (one command a second at most per room, while someone draws); the
-   * answer in hand is used meanwhile. Only previews are at stake: finished strokes reach
-   * everyone through the site (MongoDB), whatever this says.
+   * Whether the slice must be published: someone other than `sender` has the room open (the
+   * site's presence set) and wasn't reached on this machine (`reached`). Fails open: unknown,
+   * unreadable or not fresh counts as yes. A room stream subscribes to the channel before it
+   * joins the presence set, so anyone listed is already listening. Re-read in the background
+   * (about once a second at most per room, while someone draws); the answer in hand is used
+   * meanwhile. Only previews are at stake: finished strokes reach everyone through the site.
    */
-  function anyoneElse(roomId: string, room: Room, sender: string): boolean {
+  function needsPublish(roomId: string, room: Room, sender: string, reached: Set<string>) {
     const w = room.watchers;
     const age = Date.now() - w.at;
-    const listed = w.users === null || [...w.users].some((u) => u !== sender);
-    // "Alone" is trusted only while fresh: an old answer (from before someone came in, or
-    // before a quiet spell) must not swallow the first slices of the next stroke.
-    const others = listed || age >= WATCHERS_ALONE_MS;
-    if (!w.checking && age >= (listed ? WATCHERS_OTHERS_MS : WATCHERS_ALONE_MS)) {
+    const remote = w.users === null || [...w.users].some((u) => u !== sender && !reached.has(u));
+    if (!w.checking && age >= (remote ? WATCHERS_OTHERS_MS : WATCHERS_REFRESH_MS)) {
       w.checking = true;
       r.cmd
         .sendCommand(["ZRANGEBYSCORE", presenceKey(roomId), String(Date.now()), "+inf"])
@@ -169,8 +183,11 @@ export async function startServer(
           w.checking = false;
         });
     }
-    return others;
+    // "Nobody needs it" is trusted only while fresh: an old answer (from before someone came
+    // in, or before a quiet spell) must not swallow the first slices of the next stroke.
+    return remote || age >= WATCHERS_TRUST_MS;
   }
+
   const rooms = new Map<string, Room>();
   const perUser = new Map<string, number>();
   const stats: Stats = {
@@ -179,6 +196,7 @@ export async function startServer(
     replayed: 0,
     relayed: 0,
     skipped: 0,
+    local: 0,
     dropped: 0,
     rejected: {},
   };
@@ -233,7 +251,7 @@ export async function startServer(
     }
     room.clients.add(c);
     // Learn who else is there before the first stroke (in the background).
-    anyoneElse(roomId, room, c.ticket.user);
+    needsPublish(roomId, room, c.ticket.user, new Set());
     room.owned = (await r.cmd.get(ownerKey(roomId))) === cfg.machineId;
     return room;
   }
@@ -315,6 +333,7 @@ export async function startServer(
         .map((s) => s.trim());
       if (!offered.includes(PROTOCOL)) return (refused("protocol"), refuse(socket, 400));
       const raw = offered.find((p) => p.startsWith("t."))?.slice(2) ?? "";
+      const listens = offered.includes(RECEIVE_PROTOCOL);
       const check = verifyTicket(cfg.ticketSecret, raw);
       if (!check.ok) return (refused(`ticket:${check.reason}`), refuse(socket, 401));
       const ticket = check.ticket;
@@ -364,6 +383,8 @@ export async function startServer(
           last: Date.now(),
           dropped: 0,
           grants: new Map(),
+          listens,
+          slowSince: 0,
         };
         let joined: Promise<Room> | null = join(roomId, c).then((room) => {
           send(ws, { t: "hello", machine: cfg.machineId, room: roomId, owner: room.owned });
@@ -427,10 +448,10 @@ export async function startServer(
       rejected(bad ?? "grant");
       return send(c.ws, { t: "refused", reason: "grant" });
     }
-    const { canvas, exp } = check.grant;
+    const { canvas, exp, audience } = check.grant;
     c.grants.delete(canvas);
     while (c.grants.size >= MAX_GRANTS) c.grants.delete(c.grants.keys().next().value!);
-    c.grants.set(canvas, exp);
+    c.grants.set(canvas, { exp, audience });
     send(c.ws, { t: "granted", projectId: canvas, exp });
   }
 
@@ -440,10 +461,10 @@ export async function startServer(
       rejected("slice");
       return send(c.ws, { t: "refused", reason: "slice" });
     }
-    const until = c.grants.get(slice.projectId);
-    if (!until || until <= now) {
-      if (until) c.grants.delete(slice.projectId);
-      rejected(until ? "grant:expired" : "grant:none");
+    const g = c.grants.get(slice.projectId);
+    if (!g || g.exp <= now) {
+      if (g) c.grants.delete(slice.projectId);
+      rejected(g ? "grant:expired" : "grant:none");
       return send(c.ws, {
         t: "refused",
         reason: "grant",
@@ -451,21 +472,36 @@ export async function startServer(
         seq: slice.seq,
       });
     }
-    // Nobody else has the room open: accepted, not published (no Redis command).
+    const out = { ...slice, userId: c.ticket.user };
     const room = rooms.get(roomId);
-    if (room && !anyoneElse(roomId, room, c.ticket.user)) {
+    // Straight to the others' sockets on this machine (every socket of a room is on its
+    // owner), only to people the grant says may see this canvas, never back to the sender.
+    const reached = new Set<string>();
+    if (room && g.audience) {
+      let frame: string | null = null;
+      for (const o of room.clients) {
+        const u = o.ticket.user;
+        if (o === c || !o.listens || u === c.ticket.user || !g.audience.has(u)) continue;
+        reached.add(u);
+        if (o.ws.bufferedAmount > SLOW_BYTES) {
+          o.slowSince ||= now;
+          if (now - o.slowSince > SLOW_CLOSE_MS) o.ws.close(1013, "Too far behind");
+          continue; // a preview it can do without
+        }
+        o.slowSince = 0;
+        frame ??= JSON.stringify({ t: "live", d: out });
+        o.ws.send(frame);
+        stats.local++;
+      }
+    }
+    // Everyone else who has the room open was reached here (or nobody else has): no Redis.
+    if (room && !needsPublish(roomId, room, c.ticket.user, reached)) {
       stats.skipped++;
       return;
     }
     // The web app's bus format (apps/web/lib/realtime/bus.ts Wire): the room comes from the
     // channel, the sender from the ticket.
-    const wire = {
-      v: 1,
-      src: source,
-      n: ++seq,
-      t: "live",
-      d: { ...slice, userId: c.ticket.user },
-    };
+    const wire = { v: 1, src: source, n: ++seq, t: "live", d: out };
     stats.relayed++;
     r.cmd.publish(channel(roomId), JSON.stringify(wire)).catch(() => {
       rejected("publish");
@@ -490,12 +526,13 @@ export async function startServer(
 
   // Counts since the last line (sockets, slices published and skipped, refusals), to see
   // what the service costs: nothing when nothing happened.
-  let last = { accepted: 0, relayed: 0, skipped: 0, dropped: 0, rejected: 0, refused: 0 };
+  let last = { accepted: 0, relayed: 0, local: 0, skipped: 0, dropped: 0, rejected: 0, refused: 0 };
   const sum = (o: Record<string, number>) => Object.values(o).reduce((a, b) => a + b, 0);
   const logStats = (final = false) => {
     const now = {
       accepted: stats.accepted,
       relayed: stats.relayed,
+      local: stats.local,
       skipped: stats.skipped,
       dropped: stats.dropped,
       rejected: sum(stats.rejected),

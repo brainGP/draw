@@ -72,7 +72,19 @@ export function verifyTicket(secret: string, raw: string, now = Date.now()): Tic
  * for grants only, so a ticket never passes as a grant or the reverse. Not spent: a socket
  * keeps using its grant until it expires, then the browser fetches a new one.
  */
-export type Grant = { room: string; user: string; canvas: string; exp: number };
+export type Grant = {
+  room: string;
+  user: string;
+  canvas: string;
+  exp: number;
+  /**
+   * Who may see this canvas's strokes in progress (Next.js decides: the room's people, or in
+   * games those who may see the canvas now). Null in an older grant: publish only.
+   */
+  audience: Set<string> | null;
+};
+/** Rooms hold 16 people at most (apps/web ROOM_MAX_PARTICIPANTS); room to spare. */
+export const AUDIENCE_MAX = 32;
 /** Longest grant accepted (Next.js gives 20 s at most); a longer one is refused. */
 export const GRANT_MAX_MS = 60_000;
 
@@ -83,7 +95,7 @@ export function grantKey(secret: string): Buffer {
 export type GrantCheck = { ok: true; grant: Grant } | { ok: false; reason: string };
 
 export function verifyGrant(secret: string, raw: unknown, now = Date.now()): GrantCheck {
-  if (typeof raw !== "string" || raw.length > 512) return { ok: false, reason: "malformed" };
+  if (typeof raw !== "string" || raw.length > 2048) return { ok: false, reason: "malformed" };
   const dot = raw.indexOf(".");
   if (dot < 1 || dot !== raw.lastIndexOf(".")) return { ok: false, reason: "malformed" };
   const body = raw.slice(0, dot);
@@ -91,7 +103,7 @@ export function verifyGrant(secret: string, raw: unknown, now = Date.now()): Gra
   const want = createHmac("sha256", grantKey(secret)).update(body).digest();
   if (mac.length !== want.length || !timingSafeEqual(mac, want))
     return { ok: false, reason: "signature" };
-  let p: { r?: unknown; u?: unknown; c?: unknown; e?: unknown };
+  let p: { r?: unknown; u?: unknown; c?: unknown; e?: unknown; a?: unknown };
   try {
     p = JSON.parse(Buffer.from(body, "base64url").toString("utf8"));
   } catch {
@@ -107,9 +119,19 @@ export function verifyGrant(secret: string, raw: unknown, now = Date.now()): Gra
     typeof p.e !== "number"
   )
     return { ok: false, reason: "malformed" };
+  let audience: Set<string> | null = null;
+  if (p.a !== undefined) {
+    if (
+      !Array.isArray(p.a) ||
+      p.a.length > AUDIENCE_MAX ||
+      !p.a.every((x) => typeof x === "string" && ID.test(x))
+    )
+      return { ok: false, reason: "malformed" };
+    audience = new Set(p.a as string[]);
+  }
   if (p.e <= now) return { ok: false, reason: "expired" };
   if (p.e > now + GRANT_MAX_MS + 5_000) return { ok: false, reason: "lifetime" };
-  return { ok: true, grant: { room: p.r, user: p.u, canvas: p.c, exp: p.e } };
+  return { ok: true, grant: { room: p.r, user: p.u, canvas: p.c, exp: p.e, audience } };
 }
 
 /** Signs a grant the way Next.js does (apps/web/lib/realtime/tickets.ts); for tests. */
@@ -120,8 +142,16 @@ export function signGrant(
   canvas: string,
   ttlMs: number,
   now = Date.now(),
+  audience?: readonly string[],
 ): string {
-  const body = b64u(Buffer.from(JSON.stringify({ r: room, u: user, c: canvas, e: now + ttlMs })));
+  const payload = {
+    r: room,
+    u: user,
+    c: canvas,
+    e: now + ttlMs,
+    ...(audience ? { a: audience } : {}),
+  };
+  const body = b64u(Buffer.from(JSON.stringify(payload)));
   return `${body}.${b64u(createHmac("sha256", grantKey(secret)).update(body).digest())}`;
 }
 

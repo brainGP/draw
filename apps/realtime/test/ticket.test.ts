@@ -1,6 +1,7 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { signTicket, verifyTicket } from "../src/ticket.ts";
+import { AUDIENCE_MAX, signGrant, signTicket, verifyGrant, verifyTicket } from "../src/ticket.ts";
+import { createHmac } from "node:crypto";
 import { loadConfig } from "../src/config.ts";
 
 const SECRET = "s".repeat(40);
@@ -33,6 +34,45 @@ describe("tickets", () => {
   });
   it("won't sign ids that aren't ids", () => {
     assert.throws(() => signTicket(SECRET, "room1", USER));
+  });
+});
+
+describe("grant audience", () => {
+  const id = (n: number) => n.toString(16).padStart(24, "0");
+  const [room, user, canvas] = [id(1), id(2), id(3)];
+  /** Signs any payload as a grant (to try what Next.js would never sign). */
+  const forge = (payload: object) => {
+    const body = Buffer.from(JSON.stringify(payload)).toString("base64url");
+    const key = createHmac("sha256", SECRET).update("dt-grant-v1").digest();
+    return `${body}.${createHmac("sha256", key).update(body).digest("base64url")}`;
+  };
+  it("carries who may see the strokes; an older grant has none", () => {
+    const g = verifyGrant(
+      SECRET,
+      signGrant(SECRET, room, user, canvas, 20_000, Date.now(), [user, id(4)]),
+    );
+    assert.ok(g.ok);
+    assert.deepEqual([...g.grant.audience!].sort(), [user, id(4)].sort());
+    const old = verifyGrant(SECRET, signGrant(SECRET, room, user, canvas, 20_000));
+    assert.ok(old.ok);
+    assert.equal(old.grant.audience, null);
+  });
+  it("refuses a malformed or oversized audience, even when signed", () => {
+    const e = Date.now() + 10_000;
+    for (const a of [
+      "everyone",
+      [1, 2],
+      ["not-an-id"],
+      Array.from({ length: AUDIENCE_MAX + 1 }, (_, i) => id(100 + i)),
+    ])
+      assert.deepEqual(verifyGrant(SECRET, forge({ r: room, u: user, c: canvas, e, a })), {
+        ok: false,
+        reason: "malformed",
+      });
+    const sixteen = Array.from({ length: 16 }, (_, i) => id(100 + i));
+    assert.ok(
+      verifyGrant(SECRET, signGrant(SECRET, room, user, canvas, 20_000, Date.now(), sixteen)).ok,
+    );
   });
 });
 

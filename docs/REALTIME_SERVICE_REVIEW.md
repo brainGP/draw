@@ -148,5 +148,5 @@ The first step of §8.3, done so that it can be turned on and off with two setti
   - without it: 18/18, the same path as today.
 - Not yet measured: latency and load through Fly with real people. Measure after turning it on, before part 2.
 
-**Next (part 2):** move receiving onto the socket too (the service subscribes to the room channel and sends to its sockets). Then retire the SSE route and `POST /live` (§8.3).
+**Next (part 2):** move receiving onto the socket too, then retire the SSE route and `POST /live` (§8.3). Plan: [REALTIME_PART2_PLAN.md](REALTIME_PART2_PLAN.md).
 

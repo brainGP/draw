@@ -625,6 +625,8 @@ describe("realtime service passes (tickets and draw grants)", () => {
     expect(ttlMs).toBe(20_000);
     const check = rtTicket.verifyGrant(SECRET, g);
     expect(check.ok && check.grant).toMatchObject({ room: shared.id, user: bo.id, canvas });
+    // Who the service may send Bo's strokes in progress to: everyone in the room.
+    expect(check.ok && [...check.grant.audience!].sort()).toEqual([ada.id, bo.id].sort());
     expect(rtTicket.verifyTicket(SECRET, g).ok).toBe(false); // a grant is not a ticket
     expect((await grant(eve, shared.id, canvas)).status).toBe(404); // the room stays hidden
     expect((await grant(bo, shared.id, "b".repeat(24))).status).toBe(404); // not this room's
