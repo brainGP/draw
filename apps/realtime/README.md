@@ -43,12 +43,22 @@ You run these. Secrets are typed into your own terminal, never into chat, files 
 
 ```sh
 cd apps/realtime
+fly machine start --wait $(fly machine list -q -a drawtogether)   # both up, for `spread`
 read -rs "REALTIME_TICKET_SECRET?Secret: "; echo; export REALTIME_TICKET_SECRET
 REALTIME_URL=wss://drawtogether.fly.dev ORIGIN=https://draw-henna-one.vercel.app npm run spike:check
 unset REALTIME_TICKET_SECRET
 ```
 
 Six lines, all `PASS`: routing, spread, strokes, security, latency, config. It uses random room ids, so real rooms aren't touched. Then the real test: two accounts in one room. The other person sees your line while you draw, about 0.2–0.3 s behind. In DevTools, Network → WS shows `drawtogether.fly.dev` with `granted` and `live` frames, and no `POST …/live` requests while drawing.
+
+## Cost: machines run only while someone is in a room
+
+- The service exits after `IDLE_STOP_MS` (fly.toml: 1 min) with no socket open. Exit code 0 leaves the machine stopped (`[[restart]] policy = "on-failure"`); a crash is still restarted.
+- The next connection starts a machine again (Fly's proxy, `auto_start_machines`): about 3 s. Strokes go by `POST /live` meanwhile, so others still see them live.
+- The browser opens the room's socket from the waiting room on, so the machine is usually up before the first stroke. It closes the socket after 5 minutes without drawing (`IDLE_CLOSE_MS` in `apps/web/lib/realtime/socket.ts`) and doesn't retry until someone draws again.
+- Fly's own `auto_stop_machines` stays off: it decides by load and could stop a machine that has sockets open. The service never exits while one is open.
+- Usually one machine is enough: the proxy starts the second only when the first is full (`soft_limit`).
+- `fly status` showing machines `stopped` is normal when nobody is playing.
 
 ## When something's wrong
 

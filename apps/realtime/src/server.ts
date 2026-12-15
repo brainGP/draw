@@ -71,6 +71,8 @@ export type Stats = {
 
 export type Server = {
   port: number;
+  /** Sockets open now. */
+  readonly open: number;
   machineId: string;
   stats: Stats;
   rooms: Map<string, Room>;
@@ -96,7 +98,12 @@ function refuse(
   );
 }
 
-export async function startServer(cfg: Config, redis?: Redis): Promise<Server> {
+export async function startServer(
+  cfg: Config,
+  redis?: Redis,
+  /** Called once when no socket has been open for cfg.idleStopMs (if set). */
+  onIdle?: () => void,
+): Promise<Server> {
   const r = redis ?? (await connectRedis(cfg.redisUrl));
   const instance = randomUUID();
   /** Matches the web app's /api/health `realtime.redis` when both use the same Redis and secret. */
@@ -117,6 +124,29 @@ export async function startServer(cfg: Config, redis?: Redis): Promise<Server> {
   };
   let draining = false;
   let seq = 0;
+  let open = 0;
+  /** Upgrades past the first checks, not yet a socket or refused (one may claim a room). */
+  let pending = 0;
+  let idled = false;
+  let idleTimer: ReturnType<typeof setTimeout> | null = null;
+  const busy = () => open > 0 || pending > 0 || draining || idled;
+  /** Nothing open or in flight: start the idle countdown; anything else: stop it. */
+  const idleCheck = () => {
+    if (!cfg.idleStopMs || !onIdle) return;
+    if (busy()) {
+      if (idleTimer) clearTimeout(idleTimer);
+      idleTimer = null;
+      return;
+    }
+    if (idleTimer) return;
+    idleTimer = setTimeout(() => {
+      idleTimer = null;
+      // Something started meanwhile: its end (close, refusal) starts a new countdown.
+      if (busy()) return;
+      idled = true; // once per process
+      onIdle();
+    }, cfg.idleStopMs);
+  };
 
   const refused = (reason: string) => (stats.refused[reason] = (stats.refused[reason] ?? 0) + 1);
   const rejected = (reason: string) => (stats.rejected[reason] = (stats.rejected[reason] ?? 0) + 1);
@@ -203,6 +233,8 @@ export async function startServer(cfg: Config, redis?: Redis): Promise<Server> {
   });
 
   server.on("upgrade", (req, socket, head) => {
+    pending++;
+    idleCheck();
     void (async () => {
       const path = (req.url ?? "").split("?")[0];
       const m = ROOM_PATH.exec(path);
@@ -252,6 +284,8 @@ export async function startServer(cfg: Config, redis?: Redis): Promise<Server> {
       wss.handleUpgrade(req, socket, head, (ws) => {
         perUser.set(ticket.user, mine + 1);
         stats.accepted++;
+        open++;
+        idleCheck();
         const c: Client = {
           ws,
           alive: true,
@@ -267,6 +301,8 @@ export async function startServer(cfg: Config, redis?: Redis): Promise<Server> {
         });
         ws.on("message", (data: RawData, isBinary) => onMessage(c, roomId, data, isBinary));
         ws.on("close", () => {
+          open--;
+          idleCheck();
           perUser.set(ticket.user, (perUser.get(ticket.user) ?? 1) - 1);
           if (!perUser.get(ticket.user)) perUser.delete(ticket.user);
           void joined?.then(() => leave(roomId, c));
@@ -275,10 +311,16 @@ export async function startServer(cfg: Config, redis?: Redis): Promise<Server> {
         ws.on("pong", () => (c.alive = true));
         ws.on("error", () => {});
       });
-    })().catch((e) => {
-      log("error", "upgrade failed", errInfo(e));
-      refuse(socket, 500);
-    });
+    })()
+      .catch((e) => {
+        log("error", "upgrade failed", errInfo(e));
+        refuse(socket, 500);
+      })
+      .finally(() => {
+        // A socket that opened is counted in `open` by now (handleUpgrade calls back first).
+        pending--;
+        idleCheck();
+      });
   });
 
   function onMessage(c: Client, roomId: string, data: RawData, isBinary: boolean) {
@@ -363,15 +405,21 @@ export async function startServer(cfg: Config, redis?: Redis): Promise<Server> {
   await new Promise<void>((resolve) => server.listen(cfg.port, resolve));
   const port = (server.address() as import("node:net").AddressInfo).port;
   log("info", "realtime listening", { port, machine: cfg.machineId, fly: cfg.onFly });
+  idleCheck();
 
   return {
     port,
+    get open() {
+      return open;
+    },
     machineId: cfg.machineId,
     stats,
     rooms,
     async shutdown() {
       if (draining) return;
       draining = true;
+      if (idleTimer) clearTimeout(idleTimer);
+      idleTimer = null;
       clearInterval(renew);
       clearInterval(heartbeat);
       server.close();
@@ -401,11 +449,12 @@ if (import.meta.main) {
     console.error((e as Error).message);
     process.exit(1);
   }
-  const s = await startServer(cfg);
-  const stop = () => {
-    log("info", "draining");
+  const stop = (why: string) => {
+    log("info", "draining", { why });
     void s.shutdown().then(() => process.exit(0));
   };
-  process.on("SIGTERM", stop);
-  process.on("SIGINT", stop);
+  // Idle: exit 0, so Fly stops the machine (and starts it again on the next connection).
+  const s = await startServer(cfg, undefined, () => stop("idle"));
+  process.on("SIGTERM", () => stop("SIGTERM"));
+  process.on("SIGINT", () => stop("SIGINT"));
 }

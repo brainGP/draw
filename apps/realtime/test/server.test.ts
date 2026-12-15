@@ -6,6 +6,7 @@ import WebSocket from "ws";
 import { createClient } from "@redis/client";
 import { startTestRedis, type TestRedis } from "../../web/test/helpers/redis.ts";
 import { startServer, PROTOCOL, type Server } from "../src/server.ts";
+import { connectRedis } from "../src/redis.ts";
 import { redisFingerprint, signGrant, signTicket } from "../src/ticket.ts";
 import type { Config } from "../src/config.ts";
 
@@ -27,6 +28,7 @@ function cfg(machineId: string, onFly = false): Config {
     machineId,
     onFly,
     replayStatus: 307,
+    idleStopMs: 0,
   };
 }
 async function server(machineId: string, onFly = false) {
@@ -367,6 +369,84 @@ describe("routing (Fly)", () => {
     const health = await fetch(`http://127.0.0.1:${s.port}/healthz`).catch(() => null);
     assert.equal(health, null, "no longer listening");
     await peek.close();
+  });
+
+  it("stops itself only after no socket has been open for the idle time", async () => {
+    let idle = 0;
+    const s = await startServer({ ...cfg("m-idle"), idleStopMs: 1000 }, undefined, () => idle++);
+    servers.push(s);
+    const room = hex();
+    const a = opened(await open(s, room)); // before the countdown from start ends
+    await new Promise((r) => setTimeout(r, 1200));
+    assert.equal(idle, 0, "a socket is open: keep running");
+    a.ws.close();
+    await until(() => s.open === 0);
+    const b = opened(await open(s, room)); // a new socket during the countdown cancels it
+    await new Promise((r) => setTimeout(r, 700));
+    assert.equal(idle, 0);
+    b.ws.close();
+    await until(() => idle === 1, 3000);
+    await new Promise((r) => setTimeout(r, 1200));
+    assert.equal(idle, 1, "called once");
+    // Even if the process went on (here it does), it never asks twice.
+    const c = opened(await open(s, room));
+    c.ws.close();
+    await until(() => s.open === 0);
+    await new Promise((r) => setTimeout(r, 1300));
+    assert.equal(idle, 1, "still once");
+  });
+
+  it("an upgrade still in flight (room claimed, no socket yet) keeps it running", async () => {
+    const real = await connectRedis(redis.url);
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    // The owner claim (SET NX) waits at the gate: the upgrade is in flight, no socket yet.
+    const cmd = new Proxy(real.cmd, {
+      get(t, k) {
+        const v = Reflect.get(t, k) as unknown;
+        if (k === "set")
+          return async (...a: unknown[]) => {
+            await gate;
+            return (v as (...x: unknown[]) => unknown).apply(t, a);
+          };
+        return typeof v === "function" ? (v as (...x: unknown[]) => unknown).bind(t) : v;
+      },
+    });
+    let idle = 0;
+    const s = await startServer(
+      { ...cfg("m-pending"), idleStopMs: 1000 },
+      { ...real, cmd },
+      () => idle++,
+    );
+    const room = hex();
+    try {
+      const opening = open(s, room);
+      await new Promise((r) => setTimeout(r, 1500));
+      assert.equal(idle, 0, "the in-flight upgrade counts as busy");
+      assert.equal(s.open, 0, "and it isn't a socket yet");
+      release();
+      const a = opened(await opening);
+      await new Promise((r) => setTimeout(r, 300));
+      assert.equal(idle, 0);
+      a.ws.close();
+      await until(() => idle === 1, 3000);
+    } finally {
+      release();
+      await s.shutdown();
+      await real.close();
+    }
+  });
+
+  it("never stops for idleness while draining", async () => {
+    let idle = 0;
+    const s = await startServer(
+      { ...cfg("m-drain-idle"), idleStopMs: 300 },
+      undefined,
+      () => idle++,
+    );
+    await s.shutdown();
+    await new Promise((r) => setTimeout(r, 700));
+    assert.equal(idle, 0);
   });
 
   it("refuses new sockets while Redis is away, and takes them again after", async () => {

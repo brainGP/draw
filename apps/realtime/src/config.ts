@@ -13,6 +13,12 @@ export type Config = {
   onFly: boolean;
   /** Spike knob: the status sent with fly-replay on a WebSocket upgrade. */
   replayStatus: number;
+  /**
+   * Stop the process after this long with no socket open (0: never). On Fly the machine
+   * then stops (restart policy on-failure) and Fly's proxy starts it again on the next
+   * connection: you pay for machines only while someone is in a room.
+   */
+  idleStopMs: number;
 };
 
 function isLocal(url: string) {
@@ -53,6 +59,9 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   }
   const port = Number(env.PORT ?? 8080);
   if (!Number.isInteger(port) || port < 1 || port > 65535) problems.push("PORT is not a port");
+  const idleStopMs = Number(env.IDLE_STOP_MS ?? 0);
+  if (!Number.isInteger(idleStopMs) || idleStopMs < 0 || (idleStopMs > 0 && idleStopMs < 10_000))
+    problems.push("IDLE_STOP_MS is 0 (never) or at least 10000 ms");
   if (problems.length) throw new Error(`Invalid realtime environment:\n  ${problems.join("\n  ")}`);
   return {
     port,
@@ -63,5 +72,6 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     machineId: env.FLY_MACHINE_ID ?? `local-${process.pid}`,
     onFly: !!env.FLY_MACHINE_ID,
     replayStatus: Number(env.REPLAY_STATUS ?? 307),
+    idleStopMs,
   };
 }

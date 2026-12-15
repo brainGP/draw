@@ -64,4 +64,10 @@ describe("config", () => {
     assert.match(msg, /ALLOWED_ORIGINS must be https/);
     assert.doesNotMatch(msg, /hunter2|short/);
   });
+  it("idle stop: off by default; 0 or at least 10 s", () => {
+    assert.equal(loadConfig(good).idleStopMs, 0);
+    assert.equal(loadConfig({ ...good, IDLE_STOP_MS: "60000" }).idleStopMs, 60_000);
+    for (const bad of ["500", "-1", "soon"])
+      assert.throws(() => loadConfig({ ...good, IDLE_STOP_MS: bad }), /IDLE_STOP_MS/);
+  });
 });

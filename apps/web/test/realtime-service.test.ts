@@ -43,6 +43,7 @@ beforeAll(async () => {
     machineId: "m-it",
     onFly: false,
     replayStatus: 307,
+    idleStopMs: 0,
   });
   bus = new RoomBus(new RedisTransport(redis.url), PREFIX);
 }, 60_000);

@@ -11,13 +11,19 @@ kill_timeout = 30                  # time to send `reconnect` and drain before t
   PORT = "8080"
   REDIS_PREFIX = "dt-prod:"         # must equal Vercel Production's REDIS_PREFIX (same Upstash database)
   ALLOWED_ORIGINS = "https://draw-henna-one.vercel.app"
+  IDLE_STOP_MS = "60000"           # no socket open for 1 min: exit, and the machine stops
 
 [http_service]
   internal_port = 8080
   force_https = true
-  auto_stop_machines = "off"       # sockets are long-lived: don't stop machines under them
+  # Pay only while someone is in a room: the service exits after IDLE_STOP_MS with no socket
+  # (the browser opens one from the waiting room and closes it after 5 idle minutes), and
+  # Fly's proxy starts a machine again on the next connection (a few seconds; strokes go by
+  # POST /live meanwhile). The proxy's own auto stop stays off: it judges by load and could
+  # stop a machine with sockets open; the service never exits while one is open.
+  auto_stop_machines = "off"
   auto_start_machines = true
-  min_machines_running = 2         # two, so routing can be tested and a crash isn't an outage
+  min_machines_running = 0
 
   [http_service.concurrency]
     type = "connections"
@@ -30,6 +36,11 @@ kill_timeout = 30                  # time to send `reconnect` and drain before t
     interval = "10s"
     timeout = "2s"
     grace_period = "10s"
+
+# Exit 0 (idle) leaves the machine stopped; a crash is restarted.
+[[restart]]
+  policy = "on-failure"
+  retries = 10
 
 [[vm]]
   size = "shared-cpu-1x"

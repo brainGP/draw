@@ -184,6 +184,58 @@ describe("RealtimeSocket", () => {
     rt.dispose();
     expect(last().closed).toBe(true);
   });
+
+  it("lets go when idle (so the service's machines can stop), and comes back on the next stroke", async () => {
+    const srv = server();
+    const rt = socket(srv);
+    const pass = async (ms: number) => {
+      clock += ms;
+      await vi.advanceTimersByTimeAsync(ms);
+    };
+    rt.warm(CANVAS);
+    await flush();
+    last().say({ t: "hello" });
+    await pass(4 * 60_000);
+    rt.trySend(CANVAS, slice()); // drawing (its grant had run out: renewed)
+    await flush();
+    expect(rt.trySend(CANVAS, slice())).toBe(true); // the idle clock starts again
+    await pass(4 * 60_000);
+    expect(last().closed).toBe(false);
+    await pass(61_000); // five minutes since the last stroke
+    expect(last().closed).toBe(true);
+    expect(rt.stats.idleCloses).toBe(1);
+    await pass(5 * 60_000);
+    expect(FakeSocket.all).toHaveLength(1); // no reconnecting for nobody
+
+    // The next stroke goes by POST while a new socket (new ticket) opens.
+    expect(rt.trySend(CANVAS, slice(1))).toBe(false);
+    await flush();
+    expect(FakeSocket.all).toHaveLength(2);
+    last().say({ t: "hello" });
+    expect(rt.trySend(CANVAS, slice(2))).toBe(true);
+
+    // Dropped after a long quiet spell: no retries until someone draws again.
+    clock += 6 * 60_000;
+    last().drop();
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(FakeSocket.all).toHaveLength(2);
+    rt.dispose();
+  });
+
+  it("dispose clears its idle timer (and every other)", async () => {
+    const srv = server();
+    const rt = socket(srv);
+    rt.warm(CANVAS);
+    await flush();
+    last().say({ t: "hello" });
+    expect(vi.getTimerCount()).toBeGreaterThan(0); // the idle watch
+    rt.dispose();
+    expect(vi.getTimerCount()).toBe(0);
+    clock += 10 * 60_000;
+    await vi.advanceTimersByTimeAsync(10 * 60_000);
+    expect(rt.stats.idleCloses).toBe(0);
+    expect(FakeSocket.all).toHaveLength(1);
+  });
 });
 
 describe("LiveSender with the realtime socket", () => {

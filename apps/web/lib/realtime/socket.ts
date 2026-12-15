@@ -9,6 +9,10 @@
  * - Ticket: POST /api/rooms/:id/realtime (404: the service is off; don't ask again).
  * - Draw grants: POST /api/rooms/:id/live-grant per canvas, renewed before they expire;
  *   the service accepts slices only for a canvas with a valid grant.
+ * - Cost: the service's machines stop when no socket is open (apps/realtime IDLE_STOP_MS),
+ *   so an idle page lets go: no drawing for IDLE_CLOSE_MS closes the socket and stops
+ *   retries; the next stroke or `warm` opens it again (its first slices go by POST /live
+ *   meanwhile, so nobody misses them).
  */
 
 const PROTOCOL = "dt.v1";
@@ -19,6 +23,8 @@ const GRANT_RENEW_MS = 1_000;
 /** After a refused grant (not your turn, not your canvas), wait before asking again. */
 const REFUSED_WAIT_MS = 2_000;
 const BACKOFF_MS = [1_000, 2_000, 5_000, 10_000, 30_000];
+/** No stroke and no `warm` for this long: close the socket and stop retrying. */
+export const IDLE_CLOSE_MS = 5 * 60_000;
 
 export type RealtimeSender = {
   /** Sends the slice over the socket if it can (open, valid grant); false: send it yourself. */
@@ -41,11 +47,13 @@ export class RealtimeSocket implements RealtimeSender {
   private disposed = false;
   private attempt = 0;
   private timer: ReturnType<typeof setTimeout> | null = null;
+  private idleTimer: ReturnType<typeof setTimeout> | null = null;
+  private lastUse = 0;
   private readonly grants = new Map<string, Grant>();
   private readonly asking = new Set<string>();
   private readonly refusedUntil = new Map<string, number>();
   /** For tests and diagnostics. */
-  readonly stats = { sent: 0, fallback: 0, refused: 0, connects: 0 };
+  readonly stats = { sent: 0, fallback: 0, refused: 0, connects: 0, idleCloses: 0 };
 
   constructor(
     private readonly roomId: string,
@@ -77,8 +85,36 @@ export class RealtimeSocket implements RealtimeSender {
   }
 
   start() {
-    if (this.disposed || this.off || this.ws || this.timer) return;
+    if (this.disposed || this.off) return;
+    this.lastUse = this.now();
+    this.watchIdle();
+    if (this.ws || this.timer) return;
     void this.connect();
+  }
+
+  private idle() {
+    return this.now() - this.lastUse >= IDLE_CLOSE_MS;
+  }
+
+  /** Closes the socket once nobody has drawn for IDLE_CLOSE_MS (checked at that pace). */
+  private watchIdle() {
+    if (this.idleTimer) return;
+    this.idleTimer = setTimeout(
+      () => {
+        this.idleTimer = null;
+        if (this.disposed || this.off) return;
+        if (!this.idle()) return this.watchIdle();
+        this.stats.idleCloses++;
+        if (this.timer) clearTimeout(this.timer);
+        this.timer = null;
+        this.attempt = 0;
+        const ws = this.ws;
+        this.ws = null; // its onclose then does nothing: no reconnect
+        this.ready = false;
+        ws?.close();
+      },
+      Math.max(1_000, IDLE_CLOSE_MS - (this.now() - this.lastUse)),
+    );
   }
 
   private async connect() {
@@ -116,7 +152,8 @@ export class RealtimeSocket implements RealtimeSender {
   }
 
   private retry(inMs?: number) {
-    if (this.disposed || this.off || this.timer) return;
+    // Idle: don't keep waking the service (and asking for tickets) for nobody.
+    if (this.disposed || this.off || this.timer || this.idle()) return;
     const wait = inMs ?? BACKOFF_MS[Math.min(this.attempt++, BACKOFF_MS.length - 1)];
     this.timer = setTimeout(() => {
       this.timer = null;
@@ -200,7 +237,9 @@ export class RealtimeSocket implements RealtimeSender {
   dispose() {
     this.disposed = true;
     if (this.timer) clearTimeout(this.timer);
+    if (this.idleTimer) clearTimeout(this.idleTimer);
     this.timer = null;
+    this.idleTimer = null;
     const ws = this.ws;
     this.ws = null;
     this.ready = false;

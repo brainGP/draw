@@ -33,6 +33,7 @@ import type { ProjectDTO } from "@/lib/projects/schemas";
 import { formatRoomCode } from "@/lib/rooms/codes";
 import { roomsApi } from "@/lib/rooms/client";
 import { RoomConnection, type RoomSnapshot } from "@/lib/rooms/connection";
+import { acquireRealtime } from "@/lib/realtime/socket";
 import { assignedCanvas, canvasIndexFor } from "@/lib/rooms/schedule";
 import type { RoomDTO, RoomParticipantDTO } from "@/lib/rooms/schemas";
 import { cn } from "@/lib/utils";
@@ -109,6 +110,15 @@ export function RoomView({ initial, me }: { initial: RoomDTO; me: Me }) {
   }, [conn]);
   const snap = useRoom(conn);
   const { room } = snap;
+
+  // Wake the realtime service from the waiting room on, so its machine is up before the
+  // first stroke (it stops itself when no socket is open). The canvases share this socket;
+  // it closes itself after a few idle minutes. Not for a finished room.
+  const ended = room.status === "ended";
+  useEffect(() => {
+    if (ended) return;
+    return acquireRealtime(initial.id).release;
+  }, [ended, initial.id]);
 
   // Stable lookup for name tags (the studio keeps the first function it gets).
   const people = useRef(new Map<string, { name: string; color: string }>());
