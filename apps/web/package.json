@@ -12,12 +12,14 @@
     "lint": "eslint",
     "typecheck": "next typegen && tsc --noEmit",
     "test": "vitest run",
+    "test:load": "vitest run --config load/vitest.config.ts",
     "db:check": "node --env-file-if-exists=.env --env-file-if-exists=.env.local scripts/db-check.mjs",
     "db:indexes": "node --env-file-if-exists=.env --env-file-if-exists=.env.local scripts/db-indexes.mjs",
     "test:e2e": "playwright test"
   },
   "dependencies": {
     "@drawtogether/engine": "0.0.0",
+    "@redis/client": "^6.4.0",
     "@tanstack/react-query": "^5.108.7",
     "clsx": "^2.1.1",
     "lucide-react": "^1.90.0",

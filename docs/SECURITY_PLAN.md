@@ -96,6 +96,15 @@ Attacker profiles: an anonymous internet user, an authenticated user without acc
 
 The MVP implementation is a fixed-window limiter stored in Mongo (TTL collection), so no new infrastructure is needed. It can move to Upstash or Redis when scaling. Vercel WAF and Firewall rules are added in Phase 10.
 
+### Realtime over Redis (2026-12-15)
+
+- `REDIS_URL` is server-only (validated in `lib/env.ts`, never `NEXT_PUBLIC_`); `rediss://` (TLS) is required for any host but this machine. Logs carry the error name and code only, never the URL, token or error text.
+- Browsers never see channel names or keys. Channels are built only from a validated room id and subscribed only by the stream route after the participant check; messages carry no room id (the receiver takes it from the channel), so a message can't cross rooms. The sender's user id comes from the session, never the browser.
+- Every live slice passes the same checks as before (session, same origin, zod, participant, may-draw-now, rate limit) before it is published. Hidden game canvases are still filtered per connection.
+- Repeated messages are dropped by (sending instance, sequence); malformed ones are dropped and counted.
+- Redis away: live slices are refused (503), never queued or sent through MongoDB instead.
+- Still to do (stages 2–4 in REDIS_ARCHITECTURE.md): WebSocket origin checks and message limits, the session/membership cache with invalidation on revocation, and shared rate limits.
+
 ## 7.8 Protecting artwork
 
 - Every GridFS read goes through `/api/files/[id]`, which checks membership of `metadata.projectId`. Responses are `Cache-Control: private` and are never public or CDN-cached.

@@ -104,6 +104,8 @@ Set these in Project Settings → Environment Variables. Mark the secret ones **
 | `CONTACT_EMAIL` | Production (optional) | Public support address shown on /privacy, /terms and /data-deletion |
 | `MONGODB_URI`        | Production, Preview              | Atlas connection string (`mongodb+srv://…`)                                                                                |
 | `MONGODB_DB`         | Production, Preview              | Production database name. Use a separate one (for example `draw_dev`) for Preview so previews never write production data. |
+| `REDIS_URL` | Production, Preview | Upstash Redis TCP URL (`rediss://default:<token>@<host>:6379`), Sensitive. Without it, or with an invalid value (the `https://` REST URL, `redis://`, `memory:`), live stroke previews and presence are off (rooms show "Reconnecting") and one error is logged; everything else works. See [REDIS_ARCHITECTURE.md](REDIS_ARCHITECTURE.md). |
+| `REDIS_PREFIX` | Preview (optional) | A different prefix (for example `dt-preview:`) if Preview shares the Upstash database with Production. |
 
 **Don't set these on Vercel:**
 

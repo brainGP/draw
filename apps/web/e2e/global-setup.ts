@@ -4,6 +4,7 @@ import { existsSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { MongoMemoryReplSet } from "mongodb-memory-server";
 import { mongo } from "mongoose";
+import { startTestRedis } from "../test/helpers/redis";
 
 const { MongoClient } = mongo;
 
@@ -37,6 +38,8 @@ export default async function globalSetup() {
   } finally {
     await client.close();
   }
+  // A throw-away local Redis: never a real one, whatever the developer's .env files say.
+  const redis = await startTestRedis();
   const base = `http://localhost:${PORT}`;
   const server = spawn("npx", ["next", "start", "-p", String(PORT)], {
     cwd: appDir,
@@ -45,6 +48,8 @@ export default async function globalSetup() {
       NODE_ENV: "production",
       MONGODB_URI: uri,
       MONGODB_DB: dbName,
+      REDIS_URL: redis.url,
+      REDIS_PREFIX: "e2e:",
       AUTH_SECRET: randomBytes(32).toString("base64"),
       AUTH_URL: base,
       // Placeholders: Google is never contacted in these tests (sessions are seeded).
@@ -72,5 +77,5 @@ export default async function globalSetup() {
     await new Promise((r) => setTimeout(r, 500));
   }
   writeFileSync(STATE_FILE, JSON.stringify({ uri, dbName, base, serverPid: server.pid }));
-  (globalThis as Record<string, unknown>).__E2E__ = { rs, server };
+  (globalThis as Record<string, unknown>).__E2E__ = { rs, server, redis };
 }

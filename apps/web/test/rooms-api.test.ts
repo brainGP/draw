@@ -31,6 +31,8 @@ const sync = await import("@/app/api/projects/[id]/sync/route");
 const updates = await import("@/app/api/projects/[id]/updates/route");
 const engine = await import("@drawtogether/engine");
 const { roomHub } = await import("@/lib/sync/hub");
+const { roomBus } = await import("@/lib/realtime/bus");
+type BusEvent = import("@/lib/realtime/bus").BusEvent;
 
 const ORIGIN = "http://localhost:3000";
 const ctx = (id = "") => ({ params: Promise.resolve({ id }) });
@@ -471,6 +473,10 @@ describe("relay game", () => {
       style: { color: 0x112233, size: 12, opacity: 1, erase: false },
       done: false,
     });
+    // A listener in the room (as another instance's stream would be) hears it over Redis.
+    const heard: BusEvent[] = [];
+    const sub = roomBus().subscribe(room.id, (e) => heard.push(e));
+    expect(await sub.ready).toBe(true);
     as(ada);
     const ok = await live.POST(
       req(`/api/rooms/${room.id}/live`, { method: "POST", json: slice(canvases[0]) }),
@@ -483,8 +489,49 @@ describe("relay game", () => {
       ctx(room.id),
     );
     expect(no.status).toBe(403);
-    expect(await RoomLive.countDocuments({})).toBe(1);
+    await vi.waitFor(() => expect(heard.filter((e) => e.type === "live")).toHaveLength(1));
+    await new Promise((r) => setTimeout(r, 100));
+    const got = heard.filter((e) => e.type === "live");
+    expect(got).toHaveLength(1);
+    expect(got[0]).toMatchObject({ userId: ada.id, projectId: canvases[0], strokeId: "s1" });
+    sub.close();
+    // Nothing of it is written to MongoDB.
+    expect(await RoomLive.countDocuments({})).toBe(0);
   });
+
+  it("while Redis is away, live strokes are refused (not queued) and come back with it", async () => {
+    if (!db.redis) return; // TEST_REDIS=memory: there is no Redis to stop
+    const { ada, room, canvases } = await relay();
+    const slice = {
+      projectId: canvases[0],
+      strokeId: "s2",
+      seq: 0,
+      pts: [1, 2, 0.5],
+      style: { color: 0x112233, size: 12, opacity: 1, erase: false },
+      done: false,
+    };
+    const post = () => {
+      as(ada);
+      return live.POST(
+        req(`/api/rooms/${room.id}/live`, { method: "POST", json: slice }),
+        ctx(room.id),
+      );
+    };
+    expect((await post()).status).toBe(204);
+    await db.redis.stop();
+    await vi.waitFor(() => expect(roomBus().healthy).toBe(false));
+    const down = await post();
+    expect(down.status).toBe(503);
+    expect(((await down.json()) as { error: { code: string } }).error.code).toBe(
+      "REALTIME_UNAVAILABLE",
+    );
+    // Durable work still goes on: the room itself answers.
+    as(ada);
+    expect((await item.GET(req(`/api/rooms/${room.id}`), ctx(room.id))).status).toBe(200);
+    await db.redis.start();
+    await vi.waitFor(() => expect(roomBus().healthy).toBe(true), { timeout: 15_000 });
+    expect((await post()).status).toBe(204);
+  }, 30_000);
 });
 
 describe("change-stream hub", () => {
@@ -497,9 +544,13 @@ describe("change-stream hub", () => {
 
     const got: { type: string; projectId?: string }[] = [];
     const other: unknown[] = [];
+    // The first subscriber waits only for the change stream to open (not the 5 s fallback:
+    // the driver's first reply, "resumeTokenChanged", says it's open).
+    const t0 = performance.now();
     const sub = roomHub.subscribe(room.id, (e) => got.push(e));
     const sub2 = roomHub.subscribe("000000000000000000000000", (e) => other.push(e));
     expect(await sub.ready).toBe(true);
+    expect(performance.now() - t0).toBeLessThan(2_000);
 
     const a = await openCanvas(ada, canvasId);
     await push(ada, canvasId, drawShape(a, ada.id).update);

@@ -1,8 +1,8 @@
 import "server-only";
-import { Types } from "mongoose";
 import { z } from "zod";
+import "@/lib/zod-browser";
 import { ApiError } from "@/lib/api/errors";
-import { RoomLive } from "@/models/RoomLive";
+import { roomBus, RealtimeUnavailable } from "@/lib/realtime/bus";
 import { mayDrawInGame } from "@/lib/games/game";
 import { gameCtxOf, gameStateOf } from "@/lib/games/stored";
 import { isGameMode } from "./constants";
@@ -32,8 +32,8 @@ export type LiveSliceInput = z.infer<typeof LiveSliceInput>;
 
 /**
  * Relays a slice of a stroke in progress to the room. Only to a canvas of this room that the
- * sender may draw on now; it is never stored beyond a short TTL (the finished stroke arrives
- * as a canvas update).
+ * sender may draw on now. It goes over Redis Pub/Sub and is never stored: the finished
+ * stroke arrives as a canvas update, which is durable (MongoDB).
  */
 export async function postLiveSlice(userId: string, roomId: string, slice: LiveSliceInput) {
   const room = await getRoomForParticipant(userId, roomId);
@@ -47,7 +47,7 @@ export async function postLiveSlice(userId: string, roomId: string, slice: LiveS
       room.status === "live" &&
       mayDrawInGame(state, ctx, userId, slice.projectId, Date.now());
     if (!ok) throw new ApiError(403, "NOT_YOUR_TURN", "You can't draw on this canvas now");
-    return saveSlice(room._id, userId, slice);
+    return relaySlice(room._id.toString(), userId, slice);
   }
   const canvas = room.participants.find((p) => p.canvasId?.toString() === slice.projectId);
   if (!canvas) throw ApiError.notFound("Canvas not found");
@@ -60,18 +60,25 @@ export async function postLiveSlice(userId: string, roomId: string, slice: LiveS
           ? canvas.userId.toString() === userId
           : mayDrawOnRelayCanvas(scheduleOf(room), userId, slice.projectId, Date.now());
   if (!allowed) throw new ApiError(403, "NOT_YOUR_TURN", "You can't draw on this canvas now");
-  await saveSlice(room._id, userId, slice);
+  await relaySlice(room._id.toString(), userId, slice);
 }
 
-async function saveSlice(roomId: Types.ObjectId, userId: string, slice: LiveSliceInput) {
-  await RoomLive.create({
-    roomId,
-    projectId: new Types.ObjectId(slice.projectId),
-    userId: new Types.ObjectId(userId),
-    strokeId: slice.strokeId,
-    seq: slice.seq,
-    pts: slice.pts.map((v) => Math.round(v * 10) / 10),
-    style: slice.style,
-    done: slice.done,
-  });
+async function relaySlice(roomId: string, userId: string, slice: LiveSliceInput) {
+  try {
+    await roomBus().publish({
+      type: "live",
+      roomId,
+      projectId: slice.projectId,
+      userId,
+      strokeId: slice.strokeId,
+      seq: slice.seq,
+      pts: slice.pts.map((v) => Math.round(v * 10) / 10),
+      style: slice.style,
+      done: slice.done,
+    });
+  } catch (err) {
+    if (err instanceof RealtimeUnavailable)
+      throw new ApiError(503, "REALTIME_UNAVAILABLE", "Live drawing is reconnecting");
+    throw err;
+  }
 }

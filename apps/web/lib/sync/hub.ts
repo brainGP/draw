@@ -8,23 +8,12 @@ import type { LeanRoom } from "@/lib/rooms/service";
  *
  * One MongoDB change stream (on this app's database only) is shared by every open room
  * connection on the instance and fanned out by room id, so a hundred open rooms use one
- * cursor, not a hundred. Writes from any instance reach every instance through MongoDB.
+ * cursor, not a hundred. It carries only durable changes (canvas updates, room state);
+ * ephemeral traffic (live strokes, presence) goes over Redis (`lib/realtime/bus.ts`).
  */
 export type HubEvent =
   | { type: "update"; roomId: string; projectId: string; by: string | null; data: string }
-  | {
-      type: "live";
-      roomId: string;
-      projectId: string;
-      userId: string;
-      strokeId: string;
-      seq: number;
-      pts: number[];
-      style: { color: number; size: number; opacity: number; erase: boolean };
-      done: boolean;
-    }
   | { type: "room"; roomId: string; room: LeanRoom }
-  | { type: "presence"; roomId: string; userId: string; key: string; online: boolean }
   /** The change stream restarted: events may have been missed; clients re-sync. */
   | { type: "resync"; roomId: string };
 
@@ -41,9 +30,7 @@ const PIPELINE = [
           // Compacted rows repeat what everyone has: never broadcast.
           "fullDocument.compacted": { $ne: true },
         },
-        { "ns.coll": "roomlive", operationType: "insert" },
         { "ns.coll": "rooms", operationType: { $in: ["insert", "update", "replace"] } },
-        { "ns.coll": "roompresence", operationType: { $in: ["insert", "delete"] } },
       ],
     },
   },
@@ -117,13 +104,17 @@ class RoomHub {
         settle(false);
         return;
       }
-      // The driver opens the cursor on the first listener; "init" follows the first reply.
+      // The driver opens the cursor on the first listener. Its first reply carries a resume
+      // token ("resumeTokenChanged", ~50 ms); driver 7 no longer emits "init", which left
+      // every first subscriber waiting for the 5 s fallback.
       const timer = setTimeout(() => settle(true), 5_000);
-      cs.once("init", () => {
+      const opened = () => {
         this.failures = 0;
         this.available = true;
         settle(true);
-      });
+      };
+      cs.once("init", opened);
+      cs.once("resumeTokenChanged", opened);
       cs.on("change", (c) => {
         this.resumeToken = (c as { _id: unknown })._id;
         this.failures = 0;
@@ -199,41 +190,10 @@ class RoomHub {
         by: doc.by ? String(doc.by) : null,
         data: Buffer.from(bytes).toString("base64"),
       });
-    } else if (coll === "roomlive" && doc) {
-      const roomId = String(doc.roomId);
-      if (!this.listeners.has(roomId)) return;
-      const style = doc.style as { color: number; size: number; opacity: number; erase?: boolean };
-      this.emit(roomId, {
-        type: "live",
-        roomId,
-        projectId: String(doc.projectId),
-        userId: String(doc.userId),
-        strokeId: String(doc.strokeId),
-        seq: Number(doc.seq),
-        pts: (doc.pts as number[]) ?? [],
-        style: {
-          color: style.color,
-          size: style.size,
-          opacity: style.opacity,
-          erase: !!style.erase,
-        },
-        done: !!doc.done,
-      });
     } else if (coll === "rooms" && doc) {
       const roomId = String(doc._id);
       if (this.listeners.has(roomId))
         this.emit(roomId, { type: "room", roomId, room: doc as unknown as LeanRoom });
-    } else if (coll === "roompresence") {
-      const key = String((c.documentKey as { _id?: unknown } | undefined)?._id ?? "");
-      const [roomId, userId] = key.split(":");
-      if (!roomId || !userId || !this.listeners.has(roomId)) return;
-      this.emit(roomId, {
-        type: "presence",
-        roomId,
-        userId,
-        key,
-        online: c.operationType === "insert",
-      });
     }
   }
 }

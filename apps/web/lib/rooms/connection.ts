@@ -55,6 +55,8 @@ export class RoomConnection {
   private pollTimer: ReturnType<typeof setInterval> | null = null;
   private roomPollTimer: ReturnType<typeof setInterval> | null = null;
   private closed = false;
+  /** Live strokes and presence are being delivered (the server's Redis is up). */
+  private realtime = true;
   private readonly roomL = new Set<Fn<RoomDTO>>();
   private readonly statusL = new Set<Fn<ConnectionStatus>>();
   private readonly presenceL = new Set<Fn<Set<string>>>();
@@ -195,15 +197,17 @@ export class RoomConnection {
       });
 
     on("hello", (d) => {
-      const hello = d as { room: unknown; online: string[]; live: boolean };
+      const hello = d as { room: unknown; online: string[]; live: boolean; realtime?: boolean };
       this.failures = 0;
       this.setRoom(RoomDTO.parse(hello.room));
       this.online.clear();
       for (const key of hello.online) this.online.set(key, key.split(":")[1] ?? "");
       this.presenceChanged();
+      this.realtime = hello.realtime !== false;
       if (hello.live) {
         this.stopPolling();
-        this.setStatus("open");
+        // Live strokes and presence paused (the server's Redis is away): say so.
+        this.setStatus(this.realtime ? "open" : "reconnecting");
       } else {
         this.startPolling();
       }
@@ -229,6 +233,11 @@ export class RoomConnection {
       this.presenceChanged();
     });
     on("resync", () => this.synced());
+    on("realtime", (d) => {
+      this.realtime = (d as { ok: boolean }).ok;
+      if (this.status === "open" || this.status === "reconnecting")
+        this.setStatus(this.realtime ? "open" : "reconnecting");
+    });
     on("removed", () => {
       this.close();
       this.setStatus("removed");

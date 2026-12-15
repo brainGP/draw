@@ -4,6 +4,20 @@ Related: [Database](DATABASE_DESIGN.md) · [Engine](DRAWING_ENGINE_DESIGN.md) ·
 
 ## 2.1 System context
 
+> **As built (2026-12-15).** The separate realtime server below was not built (see [Realtime §5.11](REALTIME_COLLABORATION_DESIGN.md)). What runs:
+>
+> ```mermaid
+> flowchart LR
+>   U[Browser] -->|HTTPS: pages, REST, SSE stream, live POSTs| W[apps/web<br/>Next.js on Vercel<br/>N instances]
+>   W -->|durable: rooms, canvas updates, users, sessions<br/>+ change stream| M[(MongoDB Atlas)]
+>   W -->|ephemeral: live strokes, presence<br/>Pub/Sub per room| R[(Upstash Redis<br/>TLS)]
+>   W -->|OAuth| G[Google · Facebook · Apple]
+> ```
+>
+> - Every instance is stateless: a room's people can be on any instance. Strokes in progress reach the others through the room's Redis channel; durable changes come through MongoDB.
+> - Losing Redis pauses live previews and presence only; nothing durable depends on it. Design and measurements: [REDIS_ARCHITECTURE.md](REDIS_ARCHITECTURE.md), [PERFORMANCE.md](PERFORMANCE.md).
+> - The plan below is kept for its reasoning.
+
 ```mermaid
 flowchart LR
   U[User browser<br/>mouse · touch · stylus] -->|HTTPS: pages, REST, Auth.js| W[apps/web<br/>Next.js 16 on Vercel]

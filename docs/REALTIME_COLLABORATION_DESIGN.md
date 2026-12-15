@@ -198,11 +198,12 @@ The design above assumed a separate Hocuspocus server (ADR-010). The user chose 
 
 ### Live channel (`GET /api/rooms/[id]/stream`, Server-Sent Events)
 
-- **One change stream per server instance** (`lib/sync/hub.ts`) on this app's database, filtered to the four room collections and fanned out by room id.
-- Events: `hello` (room, who's online, whether live updates work), `room`, `update` (base64 Yjs), `live`, `presence`, `resync`, `removed`.
+- **One change stream per server instance** (`lib/sync/hub.ts`) on this app's database, filtered to the durable room collections (`rooms`, `canvasupdates`) and fanned out by room id.
+- **Ephemeral events go over Redis** (since 2026-12-15, [REDIS_ARCHITECTURE.md](REDIS_ARCHITECTURE.md)): strokes in progress and presence, on one Pub/Sub channel per room, subscribed only by the instances serving that room.
+- Events: `hello` (room, who's online, whether durable updates work (`live`) and whether Redis does (`realtime`)), `room`, `update` (base64 Yjs), `live`, `presence`, `realtime`, `resync`, `removed`.
 - The stream closes itself after about 270 s (`maxDuration` 300); `EventSource` reconnects, and each connection starts with `hello`, after which clients re-sync their canvases. Nothing is lost across reconnects.
-- **Presence**: one `roompresence` row per open stream. Its id `<room>:<user>:<conn>` lets delete events identify who left. Rows have a 30 s heartbeat and a 90 s TTL.
-- **Strokes in progress**: the drawer's raw samples (canvas px and pressure), thinned and sent every 90 ms as `roomlive` rows (2-minute TTL).
+- **Presence**: one member `<room>:<user>:<conn>` per open stream in the room's Redis sorted set, renewed every 30 s, expiring after 90 s. Any instance's renewal sweeps the expired members and announces them.
+- **Strokes in progress**: the drawer's raw samples (canvas px and pressure), thinned and sent every 90 ms to `POST /live`, which publishes them on the room's Redis channel (never stored). While Redis is away the POST answers 503 and rooms show "Reconnecting"; the finished stroke still arrives as a canvas update.
   - Others draw them on a 2D overlay as a round line in the drawer's colour and size, with a name tag at the tip.
   - Points are played back continuously (over about one send interval) and drawn as a smooth curve, so the preview moves instead of jumping every slice.
   - The preview stays until that person's finished stroke arrives as a canvas update, then cross-fades (220 ms); it goes after 6 s if the stroke never arrives.
