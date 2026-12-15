@@ -1,6 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { randomBytes } from "node:crypto";
-import WebSocket from "ws";
 import { RoomBus, type BusEvent } from "@/lib/realtime/bus";
 import { RedisTransport } from "@/lib/realtime/transport";
 import { signGrant, signTicket } from "@/lib/realtime/tickets";
@@ -53,21 +52,28 @@ afterAll(async () => {
   await redis?.dispose();
 });
 
+/**
+ * Opens a room socket with Node's own WebSocket client (no package: this file is type-checked
+ * by the app's build). Node's client takes extra headers, so it can send the Origin the
+ * service checks, as a browser would.
+ */
 function connect(room: string, user: string) {
-  const ws = new WebSocket(
-    `ws://127.0.0.1:${service.port}/rooms/${room}`,
-    [PROTOCOL, `t.${signTicket(SECRET, room, user)}`],
-    { origin: ORIGIN },
-  );
+  const NodeWebSocket = WebSocket as unknown as new (
+    url: string,
+    init: { protocols: string[]; headers: Record<string, string> },
+  ) => WebSocket;
+  const ws = new NodeWebSocket(`ws://127.0.0.1:${service.port}/rooms/${room}`, {
+    protocols: [PROTOCOL, `t.${signTicket(SECRET, room, user)}`],
+    headers: { origin: ORIGIN },
+  });
   const inbox: { t: string; reason?: string }[] = [];
   return new Promise<{ ws: WebSocket; inbox: typeof inbox }>((resolve, reject) => {
-    ws.on("error", reject);
-    ws.on("unexpected-response", (_q, res) => reject(new Error(`refused ${res.statusCode}`)));
-    ws.on("message", (raw) => {
-      const m = JSON.parse(raw.toString());
+    ws.onerror = () => reject(new Error("the socket was refused or failed"));
+    ws.onmessage = (ev: MessageEvent) => {
+      const m = JSON.parse(String(ev.data));
       if (m.t === "hello") resolve({ ws, inbox });
       else inbox.push(m);
-    });
+    };
   });
 }
 
