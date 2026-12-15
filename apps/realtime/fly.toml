@@ -1,16 +1,16 @@
 # Realtime service (stage 2). See docs/REALTIME_SERVICE_REVIEW.md and apps/realtime/README.md.
 # Secrets are set with `fly secrets set`, never here: REDIS_URL, REALTIME_TICKET_SECRET.
 
-app = "drawtogether-realtime"      # change to the name you create with `fly apps create`
-primary_region = "fra"             # put it in the same region as MongoDB Atlas and Upstash
+app = "drawtogether"               # the Fly app
+primary_region = "nrt"             # Tokyo: next to Upstash (Tokyo); Atlas is in Seoul
 
 kill_signal = "SIGTERM"
 kill_timeout = 30                  # time to send `reconnect` and drain before the hard stop
 
 [env]
   PORT = "8080"
-  REDIS_PREFIX = "dt:"
-  ALLOWED_ORIGINS = "https://example.com"   # your site's origin(s), comma-separated
+  REDIS_PREFIX = "spike:"           # the spike stays apart from the site's keys (dt:)
+  ALLOWED_ORIGINS = "https://draw-henna-one.vercel.app"
 
 [http_service]
   internal_port = 8080
