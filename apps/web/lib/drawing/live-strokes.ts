@@ -120,8 +120,14 @@ export class LiveSender {
 type RemoteStroke = {
   userId: string;
   strokeId: string;
-  /** Every point received so far: x, y, pressure (canvas px); all of them are drawn. */
+  /** Every point received so far: x, y, pressure (canvas px). */
   pts: number[];
+  /** When each point is due on screen (playback clock, before the delay): one per point. */
+  times: number[];
+  /** Due time of the last point (where the next slice's points start). */
+  tEnd: number | null;
+  /** Playback position (only moves forward, so the line never shrinks back). */
+  playhead: number;
   style: LiveStyle;
   seen: number;
   doneAt: number | null;
@@ -143,11 +149,20 @@ export const DONE_TIMEOUT_MS = 6_000;
 export const STALE_MS = 4_000;
 /** Previews already handed over: late slices of these strokes are ignored for this long. */
 const GONE_MS = 30_000;
+/**
+ * Playback: a slice carries ~90 ms of drawing, so its points are spread over the time since
+ * the previous slice and shown that much later, plus room for uneven arrival (measured per
+ * person). The line then grows at the pace it was drawn instead of jumping a slice at a time.
+ * The first point of a stroke shows as soon as it arrives.
+ */
+export const PLAYBACK_MIN_MS = LIVE_INTERVAL_MS;
+export const PLAYBACK_MAX_MS = 260;
 
 /**
  * Draws other people's strokes in progress on a 2D overlay above the artboard: a smooth
  * round line in their colour along the brush's own samples (the saved stroke replaces it
- * when it has arrived) with their name at the tip. Points are drawn as soon as they arrive.
+ * when it has arrived) with their name at the tip. Points play back at the pace they were drawn
+ * (PLAYBACK_MIN_MS behind arrival, more when slices arrive unevenly); the first shows at once.
  *
  * Hand-over is per stroke: a preview goes only once its own stroke (the op whose id is the
  * preview's stroke id) is in the canvas and drawn (`settle`), never because another stroke
@@ -159,6 +174,8 @@ export class RemoteLiveLayer {
   private readonly gone = new Map<string, number>();
   private raf = 0;
   private last = 0;
+  /** Per person: when their last slice arrived and how unevenly slices arrive (ms). */
+  private readonly arrivals = new Map<string, { at: number; jitter: number }>();
 
   constructor(
     private readonly opts: {
@@ -177,6 +194,45 @@ export class RemoteLiveLayer {
 
   private now() {
     return this.opts.now ? this.opts.now() : performance.now();
+  }
+
+  /** How far behind arrival this person's strokes play (ms). */
+  delayFor(userId: string) {
+    const a = this.arrivals.get(userId);
+    const extra = a ? 2 * a.jitter : 0;
+    return Math.min(PLAYBACK_MAX_MS, PLAYBACK_MIN_MS + extra);
+  }
+
+  private noteArrival(userId: string, now: number) {
+    const a = this.arrivals.get(userId);
+    if (!a) {
+      this.arrivals.set(userId, { at: now, jitter: 0 });
+      return;
+    }
+    const gap = now - a.at;
+    a.at = now;
+    // Between slices of a stroke in progress only (a pause between strokes is not jitter).
+    if (gap < 4 * LIVE_INTERVAL_MS) {
+      const dev = Math.abs(gap - LIVE_INTERVAL_MS);
+      a.jitter = a.jitter * 0.85 + dev * 0.15;
+    }
+  }
+
+  /** Gives the slice's points due times spread from the previous point's to now. */
+  private schedule(s: RemoteStroke, pts: number[], now: number, delay: number) {
+    const m = pts.length / 3;
+    if (m === 0) return;
+    const first = s.tEnd === null;
+    // Never before what is on screen now: a late slice continues the line, it doesn't jump.
+    const start = first ? now - delay : Math.max(s.tEnd!, s.playhead, now - delay);
+    if (first) s.playhead = start; // the first point shows now
+    // Slices arriving together still play over a moment rather than appearing at once.
+    const end = Math.max(now, start + LIVE_INTERVAL_MS / 2);
+    for (let j = 0; j < m; j++) {
+      s.times.push(first && j === 0 ? start : start + ((j + 1) / m) * (end - start));
+    }
+    for (const v of pts) s.pts.push(v);
+    s.tEnd = end;
   }
 
   add(slice: LiveSlice) {
@@ -200,6 +256,9 @@ export class RemoteLiveLayer {
         userId: slice.userId,
         strokeId: slice.strokeId,
         pts: [],
+        times: [],
+        tEnd: null,
+        playhead: -Infinity,
         style: slice.style,
         seen: now,
         doneAt: null,
@@ -209,13 +268,15 @@ export class RemoteLiveLayer {
       };
       this.strokes.set(key, s);
     }
+    this.noteArrival(slice.userId, now);
+    const delay = this.delayFor(slice.userId);
     // Slices can arrive out of order: apply them in sequence.
     s.pending.set(slice.seq, slice);
     while (s.pending.has(s.nextSeq)) {
       const next = s.pending.get(s.nextSeq)!;
       s.pending.delete(s.nextSeq);
       s.nextSeq++;
-      for (const v of next.pts) s.pts.push(v);
+      this.schedule(s, next.pts, now, delay);
       if (next.done) s.doneAt = now;
     }
     // A lost slice must not keep the stroke open forever.
@@ -308,6 +369,7 @@ export class RemoteLiveLayer {
         this.forget(key, now);
         continue;
       }
+      s.playhead = Math.max(s.playhead, now - this.delayFor(s.userId));
       this.drawStroke(ctx, s, cam, fade);
     }
     if (this.strokes.size) this.kick();
@@ -321,8 +383,23 @@ export class RemoteLiveLayer {
     fade: number,
   ) {
     const pts = s.pts;
-    const n = pts.length / 3;
+    // Points due by the playhead, and the way to the next one (the tip moves smoothly).
+    const times = s.times;
+    let n = 0;
+    while (n < times.length && times[n] <= s.playhead) n++;
     if (n < 1) return;
+    let part: [number, number, number] | null = null;
+    if (n < times.length) {
+      const f = (s.playhead - times[n - 1]) / Math.max(1e-6, times[n] - times[n - 1]);
+      const a = (n - 1) * 3;
+      const b = n * 3;
+      if (f > 0)
+        part = [
+          pts[a] + (pts[b] - pts[a]) * f,
+          pts[a + 1] + (pts[b + 1] - pts[a + 1]) * f,
+          pts[a + 2] + (pts[b + 2] - pts[a + 2]) * f,
+        ];
+    }
     const scale = cam.scale;
     const col = s.style.color;
     const rgb = `${(col >> 16) & 255}, ${(col >> 8) & 255}, ${col & 255}`;
@@ -333,6 +410,8 @@ export class RemoteLiveLayer {
     const at = (i: number) => this.opts.canvasToView(cam, { x: pts[i * 3], y: pts[i * 3 + 1] });
     const view: { x: number; y: number; w: number }[] = [];
     for (let i = 0; i < n; i++) view.push({ ...at(i), w: width(pts[i * 3 + 2]) });
+    if (part)
+      view.push({ ...this.opts.canvasToView(cam, { x: part[0], y: part[1] }), w: width(part[2]) });
     ctx.lineCap = "round";
     ctx.lineJoin = "round";
     ctx.strokeStyle = paint;

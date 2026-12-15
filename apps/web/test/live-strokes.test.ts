@@ -7,6 +7,8 @@ import {
   RemoteLiveLayer,
   SETTLE_FADE_MS,
   STALE_MS,
+  PLAYBACK_MAX_MS,
+  PLAYBACK_MIN_MS,
 } from "@/lib/drawing/live-strokes";
 import type { LiveSlice } from "@/lib/rooms/connection";
 
@@ -234,25 +236,76 @@ describe("RemoteLiveLayer", () => {
     ...extra,
   });
 
-  /** Points (x) the last frame drew for strokes: every moveTo / lineTo / curve end. */
+  /** Points (x) the last frame drew for strokes: every moveTo / lineTo / curve end / dot. */
   const drawnX = (calls: Call[]) => {
     const i = calls.map((c) => c[0]).lastIndexOf("clearRect");
     return calls
       .slice(i)
-      .filter((c) => c[0] === "moveTo" || c[0] === "lineTo" || c[0] === "quad")
+      .filter((c) => ["moveTo", "lineTo", "quad", "arc"].includes(c[0]))
       .map((c) => (c[0] === "quad" ? c[3] : c[1]));
   };
 
-  it("draws every received point in the next frame (no playback delay)", () => {
+  /** The furthest x the last frame drew (the tip), or -Infinity when nothing was drawn. */
+  const tipX = (calls: Call[]) => Math.max(-Infinity, ...drawnX(calls));
+
+  it("shows a stroke's first point at once, then plays the rest at the pace drawn", () => {
     const { l, calls } = layer();
     l.add(slice("s1", 0, [10, 0, 1, 20, 0, 1, 30, 0, 1, 40, 0, 1]));
     frame();
-    const xs = drawnX(calls);
-    expect(Math.min(...xs)).toBe(10);
-    expect(Math.max(...xs)).toBe(40); // the newest point is on screen at once
-    l.add(slice("s1", 1, [50, 0, 1, 60, 0, 1]));
+    expect(tipX(calls)).toBe(10); // first ink at once
+    clock += PLAYBACK_MIN_MS / 2;
     frame();
-    expect(Math.max(...drawnX(calls))).toBe(60);
+    expect(tipX(calls)).toBeGreaterThan(10);
+    expect(tipX(calls)).toBeLessThan(40); // halfway through the slice, not all of it
+    clock += PLAYBACK_MIN_MS / 2;
+    frame();
+    expect(tipX(calls)).toBe(40); // the whole slice within one interval
+  });
+
+  it("grows smoothly across slices: no frame jumps a slice ahead, the tip never goes back", () => {
+    const { l, calls } = layer();
+    // 10 slices, 9 px of line each, arriving every 90 ms; frames every 16 ms.
+    let x = 0;
+    const tips: number[] = [];
+    for (let k = 0; k < 10; k++) {
+      const pts: number[] = [];
+      for (let j = 0; j < 3; j++) pts.push((x += 3), 0, 1);
+      l.add(slice("s1", k, pts));
+      for (let t = 0; t < LIVE_INTERVAL_MS; t += 16) {
+        frame();
+        tips.push(tipX(calls));
+        clock += 16;
+      }
+    }
+    const steps = tips.slice(1).map((v, i) => v - tips[i]);
+    expect(Math.min(...steps)).toBeGreaterThanOrEqual(0); // never shrinks back
+    // A slice is 9 px; a frame is 16 of its 90 ms: steps stay well under a whole slice.
+    expect(Math.max(...steps.slice(6))).toBeLessThanOrEqual(4);
+  });
+
+  it("a late slice continues the line from where it is (no jump), then catches up", () => {
+    const { l, calls } = layer();
+    l.add(slice("s1", 0, [10, 0, 1, 20, 0, 1, 30, 0, 1]));
+    clock += 300; // the next slice is late: the preview has reached 30 and waits
+    frame();
+    expect(tipX(calls)).toBe(30);
+    l.add(slice("s1", 1, [40, 0, 1, 50, 0, 1, 60, 0, 1]));
+    frame();
+    expect(tipX(calls)).toBeLessThan(40); // continues from 30, not straight to 60
+    clock += PLAYBACK_MAX_MS;
+    frame();
+    expect(tipX(calls)).toBe(60);
+  });
+
+  it("uneven arrival lengthens the playback delay, within its bound", () => {
+    const { l } = layer();
+    expect(l.delayFor("ada")).toBe(PLAYBACK_MIN_MS);
+    for (let k = 0; k < 20; k++) {
+      l.add(slice("s1", k, [k, 0, 1]));
+      clock += k % 2 ? 20 : 200; // bursts and gaps
+    }
+    expect(l.delayFor("ada")).toBeGreaterThan(PLAYBACK_MIN_MS);
+    expect(l.delayFor("ada")).toBeLessThanOrEqual(PLAYBACK_MAX_MS);
   });
 
   it("applies out-of-order slices in sequence", () => {
@@ -262,7 +315,10 @@ describe("RemoteLiveLayer", () => {
     expect(drawnX(calls)).toHaveLength(0); // seq 0 not here yet
     l.add(slice("s1", 0, [10, 0, 1, 20, 0, 1]));
     frame();
-    expect(Math.max(...drawnX(calls))).toBe(30);
+    expect(tipX(calls)).toBe(10); // seq 0's first point, at once
+    clock += PLAYBACK_MAX_MS;
+    frame();
+    expect(tipX(calls)).toBe(30); // then 0 and 1 in order
   });
 
   it("settling one stroke keeps the same person's other finished preview", () => {
