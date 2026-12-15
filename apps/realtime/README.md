@@ -59,6 +59,7 @@ Six lines, all `PASS`: routing, spread, strokes, security, latency, config. It u
 - Fly's own `auto_stop_machines` stays off: it decides by load and could stop a machine that has sockets open. The service never exits while one is open.
 - Usually one machine is enough: the proxy starts the second only when the first is full (`soft_limit`).
 - `fly status` showing machines `stopped` is normal when nobody is playing.
+- Redis: a slice is published only while someone else has the room open (the site's presence set, read at most once a second per room while someone draws). Someone drawing alone costs no `PUBLISH`; a newcomer gets previews within about a second. Finished strokes don't use Redis at all.
 
 ## When something's wrong
 
@@ -94,11 +95,12 @@ End to end with the site: `REALTIME_URL=ws://localhost:3299 npm run build` in `a
 
 ## Limits (per socket unless stated)
 
-|                  |                                                                           |
-| ---------------- | ------------------------------------------------------------------------- |
-| Frame            | 16 KB (closes with 1009)                                                  |
-| Rate             | 30 messages/s, bursts to 60; over 200 dropped messages → closes with 1008 |
-| Sockets per user | 5 per instance                                                            |
-| Draw grants      | 16 canvases per socket; 20 s (shared, side by side) or 3 s (relay, games) |
-| Ticket           | 60 s, one socket, one room, spent once                                    |
-| Heartbeat        | ping every 30 s; no pong → terminated                                     |
+|                  |                                                                                       |
+| ---------------- | ------------------------------------------------------------------------------------- |
+| Frame            | 16 KB (closes with 1009)                                                              |
+| Rate             | 30 messages/s, bursts to 60; over 200 dropped messages → closes with 1008             |
+| Sockets per user | 5 per instance                                                                        |
+| Draw grants      | 16 canvases per socket; 20 s (shared, side by side) or 3 s (relay, games)             |
+| Ticket           | 60 s, one socket, one room, spent once                                                |
+| Heartbeat        | ping every 30 s; no pong → terminated                                                 |
+| Publishing       | only while someone else has the room open (re-checked every 1 s alone, 5 s otherwise) |

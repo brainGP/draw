@@ -147,12 +147,34 @@ const slice = (canvas: string, seq = 0, extra: Record<string, unknown> = {}) => 
 });
 
 /** Messages published on a room's channel (what the web app's instances receive). */
-async function listen(room: string) {
+/**
+ * Someone with the room open, as the site's room stream does it: subscribed to the room
+ * channel, then listed in the room's presence set (apps/web/lib/realtime/presence.ts).
+ */
+async function listen(room: string, viewer = hex()) {
   const sub = createClient({ url: redis.url });
   await sub.connect();
   const got: Record<string, unknown>[] = [];
   await sub.subscribe(`${prefix}room:${room}:events`, (m) => got.push(JSON.parse(m)));
+  await present(room, viewer);
   return { got, close: () => sub.quit() };
+}
+
+/** Lists a connection in the room's presence set (expiring in `ms`; negative: expired). */
+async function present(room: string, user: string, ms = 90_000) {
+  const c = createClient({ url: redis.url });
+  await c.connect();
+  const key = `${room}:${user}:${hex()}`;
+  await c.zAdd(`${prefix}room:${room}:presence`, { score: Date.now() + ms, value: key });
+  await c.quit();
+  return {
+    leave: async () => {
+      const d = createClient({ url: redis.url });
+      await d.connect();
+      await d.zRem(`${prefix}room:${room}:presence`, key);
+      await d.quit();
+    },
+  };
 }
 
 /** Sends a grant and waits for the server's answer. */
@@ -307,6 +329,90 @@ describe("strokes in progress", () => {
     a.ws.close();
     b.ws.close();
     await ch.close();
+  });
+});
+
+describe("nobody else in the room", () => {
+  /** Subscribed to the channel without being in the presence set: sees what is published. */
+  async function tap(room: string) {
+    const sub = createClient({ url: redis.url });
+    await sub.connect();
+    const got: Record<string, unknown>[] = [];
+    await sub.subscribe(`${prefix}room:${room}:events`, (m) => got.push(JSON.parse(m)));
+    return { got, close: () => sub.quit() };
+  }
+  const send = (o: Opened, canvas: string, seq: number) =>
+    o.ws.send(JSON.stringify({ t: "live", d: slice(canvas, seq) }));
+  /** The room's first look at who is there (started when the socket joins) is done. */
+  const looked = (s: Server, room: string) =>
+    until(() => (s.rooms.get(room)?.watchers.at ?? 0) > 0);
+
+  it("accepts but doesn't publish while only the drawer (any of their tabs) or expired connections are there", async () => {
+    const s = await server("m-alone");
+    const [room, canvas, ada, bo] = [hex(), hex(), hex(), hex()];
+    await present(room, ada); // the drawer's own room stream
+    await present(room, ada); // and another tab of theirs
+    await present(room, bo, -1_000); // someone whose connection expired
+    const ch = await tap(room);
+    const a = opened(await open(s, room, { user: ada }));
+    assert.equal((await grant(a, signGrant(SECRET, room, ada, canvas, 20_000))).t, "granted");
+    await looked(s, room);
+    for (let i = 0; i < 5; i++) send(a, canvas, i);
+    await until(() => s.stats.skipped === 5);
+    await new Promise((r) => setTimeout(r, 100));
+    assert.equal(ch.got.length, 0, "no PUBLISH");
+    assert.equal(a.inbox.filter((m) => (m as { t: string }).t === "refused").length, 0);
+    a.ws.close();
+    await ch.close();
+  });
+
+  it("publishes again within about a second of someone else opening the room", async () => {
+    const s = await server("m-join");
+    const [room, canvas, ada, bo] = [hex(), hex(), hex(), hex()];
+    const ch = await tap(room);
+    const a = opened(await open(s, room, { user: ada }));
+    await grant(a, signGrant(SECRET, room, ada, canvas, 20_000));
+    await looked(s, room);
+    send(a, canvas, 0);
+    await until(() => s.stats.skipped === 1);
+    const bo1 = await present(room, bo); // Bo opens the room
+    const joined = Date.now();
+    let seq = 1;
+    while (ch.got.length === 0) {
+      assert.ok(Date.now() - joined < 2_500, "published again within the re-check time");
+      send(a, canvas, seq++);
+      await new Promise((r) => setTimeout(r, 90));
+    }
+    assert.equal((ch.got[0].d as { userId: string }).userId, ada);
+    await bo1.leave();
+    a.ws.close();
+    await ch.close();
+  });
+
+  it("publishes when it can't read who is there (fails open)", async () => {
+    const real = await connectRedis(redis.url);
+    const cmd = new Proxy(real.cmd, {
+      get(t, k) {
+        const v = Reflect.get(t, k) as unknown;
+        if (k === "sendCommand") return async () => Promise.reject(new Error("unreadable"));
+        return typeof v === "function" ? (v as (...x: unknown[]) => unknown).bind(t) : v;
+      },
+    });
+    const s = await startServer(cfg("m-open"), { ...real, cmd });
+    const [room, canvas, ada] = [hex(), hex(), hex()];
+    const ch = await tap(room);
+    try {
+      const a = opened(await open(s, room, { user: ada }));
+      await grant(a, signGrant(SECRET, room, ada, canvas, 20_000));
+      for (let i = 0; i < 3; i++) send(a, canvas, i);
+      await until(() => ch.got.length === 3);
+      assert.equal(s.stats.skipped, 0);
+      a.ws.close();
+    } finally {
+      await ch.close();
+      await s.shutdown();
+      await real.close();
+    }
   });
 });
 

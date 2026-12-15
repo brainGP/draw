@@ -2,6 +2,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { randomBytes } from "node:crypto";
 import { RoomBus, type BusEvent } from "@/lib/realtime/bus";
 import { RedisTransport } from "@/lib/realtime/transport";
+import { joinPresence } from "@/lib/realtime/presence";
 import { signGrant, signTicket } from "@/lib/realtime/tickets";
 import { startTestRedis, type TestRedis } from "./helpers/redis";
 
@@ -11,7 +12,11 @@ import { startTestRedis, type TestRedis } from "./helpers/redis";
  * receiving what the service publishes, as every room stream does.
  */
 
-type Server = { port: number; shutdown: () => Promise<void> };
+type Server = {
+  port: number;
+  shutdown: () => Promise<void>;
+  stats: { relayed: number; skipped: number };
+};
 type ServerModule = {
   startServer: (cfg: Record<string, unknown>) => Promise<Server>;
   PROTOCOL: string;
@@ -87,6 +92,8 @@ describe("realtime service → room bus", () => {
     const sub2 = bus.subscribe(other, (e) => elsewhere.push(e));
     expect(await sub.ready).toBe(true);
     expect(await sub2.ready).toBe(true);
+    // Someone else has the room open, as a room stream does it (subscribe, then presence).
+    const bo = await joinPresence(room, hex(), bus);
 
     const c = await connect(room, ada);
     c.ws.send(JSON.stringify({ t: "grant", g: signGrant(SECRET, room, ada, canvas, 20_000) }));
@@ -127,7 +134,46 @@ describe("realtime service → room bus", () => {
     expect(heard).toHaveLength(before);
 
     c.ws.close();
+    await bo.leave();
     sub.close();
     sub2.close();
+  });
+
+  it("reads the site's presence: nothing published while the drawer is alone, then live once someone joins", async () => {
+    const [room, canvas, ada] = [hex(), hex(), hex()];
+    const heard: BusEvent[] = [];
+    const sub = bus.subscribe(room, (e) => heard.push(e));
+    expect(await sub.ready).toBe(true);
+    const mine = await joinPresence(room, ada, bus); // the drawer's own room stream
+    const c = await connect(room, ada);
+    c.ws.send(JSON.stringify({ t: "grant", g: signGrant(SECRET, room, ada, canvas, 20_000) }));
+    await vi.waitFor(() => expect(c.inbox[0]?.t).toBe("granted"));
+    await new Promise((r) => setTimeout(r, 100)); // the service's first look at who is there
+    const style = { color: 1, size: 4, opacity: 1, erase: false };
+    let seq = 0;
+    const slice = () =>
+      c.ws.send(
+        JSON.stringify({
+          t: "live",
+          d: { projectId: canvas, strokeId: "st", seq: seq++, pts: [1, 1, 1], style, done: false },
+        }),
+      );
+    const skipped = service.stats.skipped;
+    for (let i = 0; i < 3; i++) slice();
+    await vi.waitFor(() => expect(service.stats.skipped).toBe(skipped + 3));
+    expect(heard.filter((e) => e.type === "live")).toHaveLength(0);
+
+    const bo = await joinPresence(room, hex(), bus);
+    await vi.waitFor(
+      () => {
+        slice();
+        expect(heard.filter((e) => e.type === "live").length).toBeGreaterThan(0);
+      },
+      { timeout: 2_500, interval: 90 },
+    );
+    c.ws.close();
+    await bo.leave();
+    await mine.leave();
+    sub.close();
   });
 });

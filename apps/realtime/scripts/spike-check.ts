@@ -13,8 +13,8 @@
  *   REALTIME_URL=wss://<app>.fly.dev REALTIME_TICKET_SECRET=... ORIGIN=https://<your site> \
  *     npm run spike:check -w @drawtogether/realtime
  *
- * Uses random room, user and canvas ids: no real rooms or people are touched. The accepted
- * probe slices go to those random rooms' channels, which nobody listens to.
+ * Uses random room, user and canvas ids: no real rooms or people are touched. Nobody has
+ * those rooms open, so the accepted probe slices aren't even published.
  */
 import { randomBytes } from "node:crypto";
 import WebSocket from "ws";
