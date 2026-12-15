@@ -200,6 +200,45 @@ test("in-app browsers (Instagram) are asked to open the page in Safari", async (
   await normal.close();
 });
 
+test("when the app swallows the hand-off to Safari, the sheet shows the two taps instead", async ({
+  browser,
+}) => {
+  const IG =
+    "Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148 Instagram 357.0.0.25.101 (iPhone15,2; iOS 18_1; en_US; en; scale=3.00; 1179x2556; 667466580)";
+  const ig = await browser.newContext({ viewport: { width: 390, height: 780 }, userAgent: IG });
+  const page = await ig.newPage();
+  // The hand-off link exists only on https: serve the test server under an https name.
+  const local = new URL(test.info().project.use.baseURL!);
+  await page.route("https://draw.test/**", async (route) => {
+    const url = route.request().url().replace("https://draw.test", local.origin);
+    route.fulfill({ response: await route.fetch({ url }) });
+  });
+  await page.goto("https://draw.test/room/K7MQ2XDP");
+  const sheet = page.getByTestId("open-in-browser");
+  await expect(sheet).toHaveAttribute("data-mode", "handoff");
+  // Like Instagram's browser, this one doesn't know x-safari-https: nothing happens.
+  await sheet.getByTestId("open-in-browser-go").click();
+  await expect(sheet).toHaveAttribute("data-mode", "steps");
+  await expect(sheet.getByRole("status")).toContainText("Instagram didn't let us switch");
+  await expect(sheet.getByTestId("open-in-browser-steps")).toContainText("••• at the top right");
+  await expect(sheet.getByTestId("open-in-browser-steps")).toContainText(
+    "Open in external browser",
+  );
+  await expect(page).toHaveURL("https://draw.test/room/K7MQ2XDP"); // still here, nothing broke
+  await ig.close();
+
+  // Older iPhones (before iOS 17) can't be switched automatically: the steps come first.
+  const old = await browser.newContext({
+    viewport: { width: 390, height: 780 },
+    userAgent: IG.replaceAll("18_1", "16_7"),
+  });
+  const p2 = await old.newPage();
+  await p2.goto("/room/K7MQ2XDP");
+  await expect(p2.getByTestId("open-in-browser")).toHaveAttribute("data-mode", "steps");
+  await expect(p2.getByTestId("open-in-browser-go")).toHaveCount(0);
+  await old.close();
+});
+
 test("search engines get the drawing keywords, structured data and the FAQ", async ({ page }) => {
   await page.goto("/");
   await expect(page).toHaveTitle("Draw Online: Free Drawing Canvas · DrawTogether");

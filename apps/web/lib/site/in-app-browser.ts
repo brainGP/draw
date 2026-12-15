@@ -26,6 +26,35 @@ export function detectInAppBrowser(ua: string): InAppBrowser | null {
   return { app: hit[1], os };
 }
 
+/** The iOS major version from a user agent ("CPU iPhone OS 18_1"), or null. */
+export function iosVersion(ua: string): number | null {
+  const m = /\bOS (\d+)[_.]\d+.* like Mac OS X/i.exec(ua);
+  return m ? Number(m[1]) : null;
+}
+
+/**
+ * How to leave this app's browser by hand: the menu to tap, then the item to choose. The
+ * automatic hand-off is unreliable: Instagram and Facebook on iOS now swallow
+ * `x-safari-https://` links without doing anything.
+ */
+export function manualSteps(b: InAppBrowser): { menu: string; item: string } {
+  const browser = b.os === "ios" ? "Safari" : b.os === "android" ? "Chrome" : "your browser";
+  switch (b.app) {
+    case "Instagram":
+    case "Facebook":
+    case "Messenger":
+      return { menu: "••• at the top right", item: "Open in external browser" };
+    case "TikTok":
+      return { menu: "••• at the top right", item: "Open in browser" };
+    case "LinkedIn":
+    case "X":
+    case "Pinterest":
+      return { menu: "the ••• or share button", item: `Open in ${browser}` };
+    default:
+      return { menu: "the ••• menu", item: `Open in ${browser}` };
+  }
+}
+
 /**
  * A link that leaves the in-app browser for the real one, or null if there's no reliable
  * way: iOS 17+ opens `x-safari-https://` in Safari; Android opens an `intent://` link in
@@ -34,7 +63,7 @@ export function detectInAppBrowser(ua: string): InAppBrowser | null {
 export function openInBrowserHref(url: string, os: InAppBrowser["os"]): string | null {
   const u = new URL(url);
   if (u.protocol !== "https:") return null;
-  if (os === "ios") return `x-safari-${u.href}`;
+  if (os === "ios") return `x-safari-${u.href}`; // iOS 17+ only; callers check iosVersion
   if (os === "android")
     return `intent://${u.host}${u.pathname}${u.search}#Intent;scheme=https;S.browser_fallback_url=${encodeURIComponent(u.href)};end`;
   return null;

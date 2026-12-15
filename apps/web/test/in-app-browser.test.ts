@@ -1,5 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { detectInAppBrowser, openInBrowserHref } from "@/lib/site/in-app-browser";
+import {
+  detectInAppBrowser,
+  iosVersion,
+  manualSteps,
+  openInBrowserHref,
+} from "@/lib/site/in-app-browser";
 
 const IG_IOS =
   "Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148 Instagram 357.0.0.25.101 (iPhone15,2; iOS 18_1; en_US; en; scale=3.00; 1179x2556; 667466580)";
@@ -30,5 +35,19 @@ describe("in-app browsers", () => {
     );
     expect(openInBrowserHref("http://localhost:3000/", "ios")).toBeNull();
     expect(openInBrowserHref(url, "other")).toBeNull();
+  });
+  it("reads the iOS version (x-safari-https needs 17)", () => {
+    expect(iosVersion(IG_IOS)).toBe(18);
+    expect(iosVersion(FB_IOS)).toBe(17);
+    expect(iosVersion(IG_IOS.replace("OS 18_1", "OS 16_7"))).toBe(16);
+    expect(iosVersion(IG_ANDROID)).toBeNull();
+  });
+  it("names the menu and item to leave each app by hand", () => {
+    expect(manualSteps({ app: "Instagram", os: "ios" })).toEqual({
+      menu: "••• at the top right",
+      item: "Open in external browser",
+    });
+    expect(manualSteps({ app: "TikTok", os: "android" }).item).toBe("Open in browser");
+    expect(manualSteps({ app: "LinkedIn", os: "ios" }).item).toBe("Open in Safari");
   });
 });
