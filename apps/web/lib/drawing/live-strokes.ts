@@ -107,15 +107,19 @@ export class LiveSender {
       ...(cancel ? { cancel: true as const } : {}),
     };
     if (done) this.strokeId = null;
-    if (this.opts.realtime?.trySend(body.projectId, body)) return;
-    const f = this.opts.fetchImpl ?? fetch.bind(globalThis);
-    void f(`/api/rooms/${this.opts.roomId}/live`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(body),
-      credentials: "same-origin",
-      keepalive: done,
-    }).catch(() => {});
+    const post = () => {
+      const f = this.opts.fetchImpl ?? fetch.bind(globalThis);
+      void f(`/api/rooms/${this.opts.roomId}/live`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+        credentials: "same-origin",
+        keepalive: done,
+      }).catch(() => {});
+    };
+    // The socket may hold it for a grant on its way, and post it later if that fails.
+    if (this.opts.realtime?.trySend(body.projectId, body, post)) return;
+    post();
   }
 
   dispose() {

@@ -13,6 +13,11 @@
  *   so an idle page lets go: no drawing for IDLE_CLOSE_MS closes the socket and stops
  *   retries; the next stroke or `warm` opens it again (its first slices go by POST /live
  *   meanwhile, so nobody misses them).
+ * - After a pause the grant has run out while the socket is fine: the next slices wait for
+ *   the new one (at most HOLD_MS, HOLD_MAX slices, per canvas, in order) instead of going
+ *   by POST /live, then go over the socket right after it. Refused, too slow, or the socket
+ *   closes: they go by POST /live after all (the sender's `fallback`). Only closing the tab
+ *   in that moment loses them (previews; the finished stroke is saved through the canvas).
  */
 
 const PROTOCOL = "dt.v1";
@@ -27,10 +32,23 @@ const REFUSED_WAIT_MS = 2_000;
 const BACKOFF_MS = [1_000, 2_000, 5_000, 10_000, 30_000];
 /** No stroke and no `warm` for this long: close the socket and stop retrying. */
 export const IDLE_CLOSE_MS = 5 * 60_000;
+/** Slices held for a grant on its way: this long at most, then POST /live. */
+export const HOLD_MS = 1_000;
+/** ...and at most this many per canvas (about a second of drawing at one per 90 ms). */
+export const HOLD_MAX = 16;
 
 export type RealtimeSender = {
-  /** Sends the slice over the socket if it can (open, valid grant); false: send it yourself. */
-  trySend(projectId: string, slice: object): boolean;
+  /**
+   * Sends the slice over the socket if it can (open, valid grant); false: send it yourself.
+   * With `fallback`, a slice may also be held for a grant on its way (true): if the socket
+   * can't take it after all, `fallback` is called (once, in the order the slices came).
+   */
+  trySend(projectId: string, slice: object, fallback?: () => void): boolean;
+};
+
+type Held = {
+  items: { slice: object; fallback: () => void }[];
+  timer: ReturnType<typeof setTimeout>;
 };
 
 type Grant = { g: string; until: number };
@@ -84,8 +102,19 @@ export class RealtimeSocket implements RealtimeSender {
   private readonly liveL = new Set<(s: SocketLiveSlice) => void>();
   /** A ticket is being fetched for a new socket. */
   private connecting = false;
+  /** Per canvas: slices waiting for a grant on its way. */
+  private readonly held = new Map<string, Held>();
   /** For tests and diagnostics. */
-  readonly stats = { sent: 0, fallback: 0, refused: 0, connects: 0, idleCloses: 0, received: 0 };
+  readonly stats = {
+    sent: 0,
+    fallback: 0,
+    refused: 0,
+    connects: 0,
+    idleCloses: 0,
+    received: 0,
+    /** Slices held for a grant (each then sent, or posted and counted in `fallback`). */
+    held: 0,
+  };
 
   constructor(
     private readonly roomId: string,
@@ -143,6 +172,7 @@ export class RealtimeSocket implements RealtimeSender {
         const ws = this.ws;
         this.ws = null; // its onclose then does nothing: no reconnect
         this.ready = false;
+        this.releaseAll();
         ws?.close();
       },
       Math.max(1_000, IDLE_CLOSE_MS - (this.now() - this.lastUse)),
@@ -189,6 +219,7 @@ export class RealtimeSocket implements RealtimeSender {
       if (this.ws !== ws) return;
       this.ws = null;
       this.ready = false;
+      this.releaseAll();
       this.retry();
     };
     ws.onerror = () => {};
@@ -229,6 +260,7 @@ export class RealtimeSocket implements RealtimeSender {
       const ws = this.ws;
       this.ws = null;
       this.ready = false;
+      this.releaseAll();
       ws?.close();
       this.retry(m.inMs ?? 1_000);
     }
@@ -250,11 +282,18 @@ export class RealtimeSocket implements RealtimeSender {
       }
       const { grant, ttlMs } = (await res.json()) as { grant: string; ttlMs: number };
       this.grants.set(projectId, { g: grant, until: this.now() + ttlMs - GRANT_MARGIN_MS });
-      if (this.ready) this.ws?.send(JSON.stringify({ t: "grant", g: grant }));
+      if (this.ready && this.ws) {
+        // The grant first: the service reads the socket in order, so the held slices after
+        // it find it in place.
+        this.ws.send(JSON.stringify({ t: "grant", g: grant }));
+        this.flushHeld(projectId);
+      }
     } catch {
       this.refusedUntil.set(projectId, this.now() + REFUSED_WAIT_MS);
     } finally {
       this.asking.delete(projectId);
+      // No grant came (refused, failed, off, socket gone): the held slices go by POST.
+      this.release(projectId);
     }
   }
 
@@ -271,24 +310,81 @@ export class RealtimeSocket implements RealtimeSender {
     if (!g || g.until - this.now() < GRANT_RENEW_MS) void this.askGrant(projectId);
   }
 
-  trySend(projectId: string, slice: object): boolean {
+  trySend(projectId: string, slice: object, fallback?: () => void): boolean {
     if (this.off || this.disposed) return false;
     this.start();
     const g = this.grants.get(projectId);
     const now = this.now();
     // Renew early, so the next slices find a fresh grant.
     if (!g || g.until - now < GRANT_RENEW_MS) void this.askGrant(projectId);
-    if (!this.ready || !this.ws || !g || g.until <= now) {
+    const h = this.held.get(projectId);
+    // Behind slices already waiting: wait too (order), while there is room.
+    if (h) {
+      if (h.items.length < HOLD_MAX) return this.hold(h, slice, fallback);
+      this.release(projectId);
       this.stats.fallback++;
       return false;
     }
-    this.ws.send(JSON.stringify({ t: "live", d: slice }));
-    this.stats.sent++;
+    if (this.ready && this.ws && g && g.until > now) {
+      this.ws.send(JSON.stringify({ t: "live", d: slice }));
+      this.stats.sent++;
+      return true;
+    }
+    // The socket is fine and a grant is on its way: wait for it rather than POST.
+    if (fallback && this.ready && this.ws && this.asking.has(projectId)) {
+      const fresh: Held = {
+        items: [],
+        timer: setTimeout(() => this.release(projectId), HOLD_MS),
+      };
+      this.held.set(projectId, fresh);
+      return this.hold(fresh, slice, fallback);
+    }
+    this.stats.fallback++;
+    return false;
+  }
+
+  private hold(h: Held, slice: object, fallback?: () => void) {
+    if (!fallback) {
+      // Can't be posted later: it may not wait, nor overtake those waiting.
+      this.stats.fallback++;
+      return false;
+    }
+    h.items.push({ slice, fallback });
+    this.stats.held++;
     return true;
+  }
+
+  /** The grant came: the held slices go over the socket, in order. */
+  private flushHeld(projectId: string) {
+    const h = this.held.get(projectId);
+    if (!h) return;
+    this.held.delete(projectId);
+    clearTimeout(h.timer);
+    for (const { slice } of h.items) {
+      this.ws!.send(JSON.stringify({ t: "live", d: slice }));
+      this.stats.sent++;
+    }
+  }
+
+  /** The socket can't take the held slices: each goes by its sender's POST, in order. */
+  private release(projectId: string) {
+    const h = this.held.get(projectId);
+    if (!h) return;
+    this.held.delete(projectId);
+    clearTimeout(h.timer);
+    for (const { fallback } of h.items) {
+      this.stats.fallback++;
+      fallback();
+    }
+  }
+
+  private releaseAll() {
+    for (const projectId of [...this.held.keys()]) this.release(projectId);
   }
 
   dispose() {
     this.disposed = true;
+    this.releaseAll();
     if (this.timer) clearTimeout(this.timer);
     if (this.idleTimer) clearTimeout(this.idleTimer);
     this.timer = null;
