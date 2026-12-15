@@ -32,6 +32,7 @@ const liveGrant = await import("@/app/api/rooms/[id]/live-grant/route");
 // The realtime service's own checks (apps/realtime): what Next.js signs, it must accept.
 const rtTicket = await import("../../realtime/src/ticket");
 const sync = await import("@/app/api/projects/[id]/sync/route");
+const projectList = await import("@/app/api/projects/route");
 const updates = await import("@/app/api/projects/[id]/updates/route");
 const engine = await import("@drawtogether/engine");
 const { roomHub } = await import("@/lib/sync/hub");
@@ -262,6 +263,78 @@ describe("rooms close when nothing happens (and their codes with them)", () => {
     expect(await closesIn(room.id)).toBe(7 * 24);
     expect((await act(ada, room.id, { action: "again" })).status).toBe(200);
     expect(await closesIn(room.id)).toBe(24);
+  });
+});
+
+describe("Shared with me: one card per room", () => {
+  type Item = {
+    id: string;
+    name: string;
+    roomId: string | null;
+    roomMode: string | null;
+    owner: { id: string; username: string | null };
+    group: { name: string; mine: boolean }[] | null;
+  };
+  const shared = async (u: U, qs = "") => {
+    as(u);
+    const res = await projectList.GET(req(`/api/projects?scope=shared${qs}`), noParams);
+    expect(res.status).toBe(200);
+    return (await res.json()) as { items: Item[]; nextCursor: string | null };
+  };
+
+  it("groups a room's drawings into one card, keeps canvases shared outside rooms, pages whole rooms", async () => {
+    const [ada, bo, cy] = [await user("Ada"), await user("Bo"), await user("Cy")];
+    // Room 1: Bo hosts, Ada and Cy join: Ada sees Bo's and Cy's drawings.
+    const one = await createRoom(bo, { mode: "side-by-side" });
+    for (const u of [ada, cy]) expect((await joinRoom(u, one.code)).status).toBe(200);
+    await started(bo, one.id);
+    // Room 2: just Bo and Ada.
+    const two = await createRoom(bo, { mode: "side-by-side" });
+    expect((await joinRoom(ada, two.code)).status).toBe(200);
+    await started(bo, two.id);
+    // A canvas Bo shared with Ada outside any room.
+    const solo = await Project.create({
+      name: "Bo's sketch",
+      ownerId: bo.id,
+      canvasWidth: 800,
+      canvasHeight: 600,
+      collaborators: [{ userId: ada.id, role: "viewer", addedBy: bo.id }],
+    });
+
+    const all = await shared(ada);
+    expect(all.items).toHaveLength(3);
+    const byRoom = (id: string) => all.items.filter((i) => i.roomId === id);
+    expect(byRoom(one.id)).toHaveLength(1);
+    expect(byRoom(two.id)).toHaveLength(1);
+    const card = byRoom(one.id)[0];
+    expect(card.roomMode).toBe("side-by-side");
+    expect(card.group?.map((m) => m.name).sort()).toEqual(["Bo", "Cy"]);
+    expect(card.group?.every((m) => !m.mine)).toBe(true);
+    expect(byRoom(two.id)[0].group).toBeNull(); // one drawing: an ordinary card
+    expect(all.items.find((i) => i.id === solo._id.toString())?.roomId).toBeNull();
+
+    // One card per page: three pages, every card once, no room split.
+    const seen: string[] = [];
+    let cursor = "";
+    for (let i = 0; i < 4; i++) {
+      const page = await shared(
+        ada,
+        `&limit=1${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ""}`,
+      );
+      seen.push(...page.items.map((p) => p.roomId ?? p.id));
+      if (!page.nextCursor) break;
+      cursor = page.nextCursor;
+    }
+    expect(seen.sort()).toEqual([one.id, two.id, solo._id.toString()].sort());
+    for (const sort of ["name", "created"]) {
+      const s = await shared(ada, `&sort=${sort}`);
+      expect(s.items.map((p) => p.roomId ?? p.id).sort()).toEqual(seen);
+    }
+
+    // Search still works on the names.
+    expect((await shared(ada, "&q=sketch")).items.map((i) => i.name)).toEqual(["Bo's sketch"]);
+    // The host sees Ada's and Cy's from room 1 as one card, and Ada's from room 2.
+    expect((await shared(bo)).items).toHaveLength(2);
   });
 });
 

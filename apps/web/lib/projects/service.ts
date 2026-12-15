@@ -1,5 +1,5 @@
 import "server-only";
-import { trusted, Types, type ClientSession } from "mongoose";
+import { trusted, Types, type ClientSession, type PipelineStage } from "mongoose";
 import { ApiError } from "@/lib/api/errors";
 import { connectDB } from "@/lib/db/connect";
 import { storage } from "@/lib/storage";
@@ -25,7 +25,12 @@ import {
 } from "./schemas";
 
 type LeanProject = ProjectDoc & { _id: Types.ObjectId; createdAt: Date; updatedAt: Date };
-type LeanPerson = { _id: Types.ObjectId; name?: string | null; image?: string | null };
+type LeanPerson = {
+  _id: Types.ObjectId;
+  name?: string | null;
+  image?: string | null;
+  username?: string | null;
+};
 type OpenedMap = Map<string, Date>;
 
 export const LIMIT_REACHED_CODE = "PROJECT_LIMIT_REACHED";
@@ -111,7 +116,7 @@ async function peopleById(ids: (Types.ObjectId | null | undefined)[]) {
   const unique = [...new Set(ids.filter(Boolean).map((i) => i!.toString()))];
   if (unique.length === 0) return new Map<string, LeanPerson>();
   const users = await User.find({ _id: trusted({ $in: unique.map((u) => new Types.ObjectId(u)) }) })
-    .select({ name: 1, image: 1 })
+    .select({ name: 1, image: 1, username: 1 })
     .lean<LeanPerson[]>();
   return new Map(users.map((u) => [u._id.toString(), u]));
 }
@@ -125,7 +130,12 @@ function toDTO(
   const person = (id: Types.ObjectId | null | undefined) => {
     if (!id) return null;
     const u = people.get(id.toString());
-    return { id: id.toString(), name: u?.name ?? null, image: u?.image ?? null };
+    return {
+      id: id.toString(),
+      name: u?.name ?? null,
+      image: u?.image ?? null,
+      username: u?.username ?? null,
+    };
   };
   return {
     id: p._id.toString(),
@@ -149,6 +159,7 @@ function toDTO(
     deletedAt: p.deletedAt ? p.deletedAt.toISOString() : null,
     drawingStartedAt: p.drawingStartedAt ? p.drawingStartedAt.toISOString() : null,
     roomId: p.roomId ? p.roomId.toString() : null,
+    roomMode: p.roomMode ?? null,
     group: null,
   };
 }
@@ -469,13 +480,131 @@ export async function listProjects(userId: string, raw: unknown): Promise<Projec
   const [{ items, nextCursor }, quota] = await Promise.all([
     q.sort === "opened"
       ? listRecentlyOpened(me, userId, and, q.limit, cursor)
-      : listByProjectField(userId, and, q.sort, q.limit, cursor),
+      : q.scope === "shared"
+        ? listSharedByRoom(me, userId, and, q.sort, q.limit, cursor)
+        : listByProjectField(userId, and, q.sort, q.limit, cursor),
     getQuota(userId),
   ]);
   return { items, nextCursor, quota };
 }
 
 type Cursor = ReturnType<typeof decodeCursor>;
+
+/**
+ * "Shared with me", one card per room: a room shares everyone's drawing with everyone, so
+ * listing them one by one buries the canvases people shared on purpose under copies of the
+ * same room. Each room is shown by its drawing that sorts first (the one most recently
+ * changed, by default), carrying the others as its `group`; canvases shared outside a room
+ * are listed as they are. Pages are cut after grouping, so a room is never split across them.
+ */
+async function listSharedByRoom(
+  me: Types.ObjectId,
+  userId: string,
+  and: Record<string, unknown>[],
+  sort: "updated" | "created" | "name",
+  limit: number,
+  cursor: Cursor,
+) {
+  const { field, dir } = SORTS[sort];
+  const order = { [field]: dir, _id: dir } as Record<string, 1 | -1>;
+  const after: PipelineStage[] = [];
+  if (cursor) {
+    const v = field === "name" ? String(cursor.v) : new Date(Number(cursor.v));
+    const cmp = dir === 1 ? "$gt" : "$lt";
+    after.push({
+      $match: {
+        $or: [
+          { [field]: { [cmp]: v } },
+          { [field]: v, _id: { [cmp]: new Types.ObjectId(cursor.id) } },
+        ],
+      },
+    });
+  }
+  const rows = await Project.aggregate<LeanProject>(
+    [
+      { $match: (and.length === 1 ? and[0] : { $and: and }) as PipelineStage.Match["$match"] },
+      { $sort: order },
+      { $group: { _id: { $ifNull: ["$roomId", "$_id"] }, doc: { $first: "$$ROOT" } } },
+      { $replaceRoot: { newRoot: "$doc" } },
+      { $sort: order },
+      ...after,
+      { $limit: limit + 1 },
+    ],
+    field === "name" ? { collation: PROJECT_NAME_COLLATION } : {},
+  );
+  const page = rows.slice(0, limit);
+  const last = page.at(-1);
+  const nextCursor =
+    rows.length > limit && last
+      ? encodeCursor(
+          {
+            s: sort,
+            v: field === "name" ? last.name : (last[field] as Date).getTime(),
+            id: last._id.toString(),
+          },
+          userId,
+        )
+      : null;
+  const items = await toDTOs(page, userId);
+  const groups = await sharedRoomGroups(page, me);
+  return {
+    items: items.map((p) => ({ ...p, group: groups.get(p.id) ?? p.group })),
+    nextCursor,
+  };
+}
+
+/** For each room canvas in `page`: every drawing from its room shared with `me` (if > 1). */
+async function sharedRoomGroups(page: LeanProject[], me: Types.ObjectId) {
+  const out = new Map<string, GroupMember[]>();
+  const roomIds = [...new Set(page.filter((p) => p.roomId).map((p) => p.roomId!.toString()))];
+  if (roomIds.length === 0) return out;
+  const oids = roomIds.map((id) => new Types.ObjectId(id));
+  const [all, rooms] = await Promise.all([
+    Project.find({
+      roomId: trusted({ $in: oids }),
+      "collaborators.userId": me,
+      deletedAt: null,
+    })
+      .sort({ _id: 1 }) // made in the room's order
+      .select({ roomId: 1, ownerId: 1, thumbnailFileId: 1 })
+      .lean<Pick<LeanProject, "_id" | "roomId" | "ownerId" | "thumbnailFileId">[]>(),
+    Room.find({ _id: trusted({ $in: oids }) })
+      .select({ participants: 1 })
+      .lean<
+        {
+          _id: Types.ObjectId;
+          participants: { userId: Types.ObjectId; color: string; name: string }[];
+        }[]
+      >(),
+  ]);
+  const people = await peopleById(all.map((p) => p.ownerId));
+  const roomById = new Map(rooms.map((r) => [r._id.toString(), r]));
+  for (const p of page) {
+    if (!p.roomId) continue;
+    const room = roomById.get(p.roomId.toString());
+    const members = all.filter((m) => m.roomId?.equals(p.roomId!));
+    if (members.length < 2) continue;
+    out.set(
+      p._id.toString(),
+      members.map((m, i) => {
+        const owner = people.get(m.ownerId.toString());
+        const seat = room?.participants.find((x) => x.userId.equals(m.ownerId));
+        return {
+          id: m._id.toString(),
+          userId: m.ownerId.toString(),
+          name: seat?.name ?? owner?.username ?? owner?.name ?? "Someone",
+          image: owner?.image ?? null,
+          color: seat?.color ?? PARTICIPANT_COLORS[i % PARTICIPANT_COLORS.length],
+          thumbnailUrl: m.thumbnailFileId
+            ? `/api/projects/${m._id}/thumbnail?v=${m.thumbnailFileId.toString()}`
+            : null,
+          mine: false,
+        };
+      }),
+    );
+  }
+  return out;
+}
 
 async function listByProjectField(
   userId: string,

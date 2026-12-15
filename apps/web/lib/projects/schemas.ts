@@ -110,6 +110,8 @@ const PersonDTO = z.object({
   id: z.string(),
   name: z.string().nullable(),
   image: z.string().nullable(),
+  /** Their username (what friends see in rooms), once picked. */
+  username: z.string().nullable().default(null),
 });
 
 export const ProjectDTO = z.object({
@@ -133,9 +135,12 @@ export const ProjectDTO = z.object({
   drawingStartedAt: z.string().nullable(),
   /** The draw-together room this canvas belongs to (synced through the server), or null. */
   roomId: z.string().nullable(),
+  /** The kind of room that made it ("side-by-side", "battle"…), or null (solo, older ones). */
+  roomMode: z.string().nullable().default(null),
   /**
    * Your canvas from a side-by-side room: everyone's drawing from it (yours first), so the
    * canvases page shows them as one card and the canvas opens with the others beside it.
+   * Under "Shared with me": every drawing from the same room that was shared with you.
    */
   group: z
     .array(

@@ -15,6 +15,7 @@ import { ContextMenu, DropdownMenu } from "radix-ui";
 import { UserAvatar } from "@/components/ui/avatar";
 import { formatDate, formatDimensions, timeAgo } from "@/lib/format";
 import type { ProjectDTO } from "@/lib/projects/schemas";
+import { MODE_LABEL, type RoomMode } from "@/lib/rooms/constants";
 import { cn } from "@/lib/utils";
 import { iconButtonClasses } from "@/components/ui/icon-button";
 import { menuClasses } from "@/components/ui/menu";
@@ -99,7 +100,7 @@ export function ProjectPreview({
           backgroundColor: project.backgroundTransparent ? undefined : project.backgroundColor,
         }}
       >
-        {project.thumbnailUrl && (
+        {project.thumbnailUrl ? (
           // Authenticated, private, immutable image served by our API (not optimizable by next/image).
           // eslint-disable-next-line @next/next/no-img-element
           <img
@@ -109,6 +110,14 @@ export function ProjectPreview({
             decoding="async"
             className="absolute inset-0 h-full w-full object-cover"
           />
+        ) : (
+          // Someone else's canvas: its picture comes from its owner's device, maybe not yet.
+          project.role !== "owner" &&
+          !bare && (
+            <span className="absolute inset-0 flex items-center justify-center p-2 text-center text-[12px] font-semibold text-midnight/40">
+              No preview yet
+            </span>
+          )
         )}
       </div>
     </div>
@@ -197,7 +206,7 @@ function GroupPreview({
         ))}
       </div>
       <span className="absolute top-2 left-2 rounded-full bg-paper px-2 py-0.5 text-[11px] font-bold">
-        Side by side · {members.length}
+        {roomLabel(project) ?? "Side by side"} · {members.length}
       </span>
     </div>
   );
@@ -420,8 +429,42 @@ export function ProjectContextMenu({
 
 /* --------------------------------------------------------------- meta lines */
 
+/** How friends know someone: their username (as in rooms), else their account name. */
+/** Who shared it: by their room name for a room canvas, by their account name otherwise. */
+function ownerLabel(p: ProjectDTO) {
+  return p.roomId ? personName(p.owner) : (p.owner.name ?? "someone");
+}
+
+function personName(p: { username?: string | null; name: string | null } | null) {
+  return p?.username ?? p?.name ?? "someone";
+}
+
+/** "Side by side", "Draw Battle"…: the kind of room a canvas came from, if any. */
+function roomLabel(p: ProjectDTO): string | null {
+  return p.roomMode ? (MODE_LABEL[p.roomMode as RoomMode] ?? "Room") : p.roomId ? "Room" : null;
+}
+
+/**
+ * A friend's drawing from a room, under "Shared with me": the room's name. Room canvases are
+ * named "<room> · <artist>", and the line below already says who drew it (or, for a room's
+ * drawings shown as one card, everyone who did).
+ */
+function cardTitle(p: ProjectDTO) {
+  if (p.role === "owner" || !p.roomId) return p.name;
+  const cut = p.name.lastIndexOf(" · ");
+  const artist = cut > 0 ? p.name.slice(cut + 3) : null;
+  const grouped = !!p.group && p.group.length > 1;
+  return artist && (grouped || artist === personName(p.owner)) ? p.name.slice(0, cut) : p.name;
+}
+
 function editedLine(p: ProjectDTO) {
   if (p.deletedAt) return `Deleted ${timeAgo(p.deletedAt)}`;
+  if (p.role !== "owner") {
+    // Shared with you: whose it is comes first (a room: everyone in it).
+    const by =
+      p.group && p.group.length > 1 ? p.group.map((m) => m.name).join(", ") : ownerLabel(p);
+    return `By ${by} · ${timeAgo(p.updatedAt)}`;
+  }
   const who =
     p.lastEditedBy && p.lastEditedBy.id !== p.owner.id
       ? ` by ${p.lastEditedBy.name ?? "someone"}`
@@ -528,12 +571,15 @@ export function ProjectCard({
         </div>
         <div className="px-3 pt-3 pb-2">
           <h3 className={headingClasses("section", "truncate")} title={project.name}>
-            {project.name}
+            {cardTitle(project)}
           </h3>
           <p className="mt-0.5 truncate text-[13px] text-dim">{editedLine(project)}</p>
           <div className="mt-3 flex items-center gap-1.5">
             <span className="truncate rounded-full bg-daylight px-2.5 py-0.5 text-[12px] font-semibold tabular-nums">
-              {formatDimensions(project.canvasWidth, project.canvasHeight)}
+              {/* Shared with you from a room: where it came from says more than its size. */}
+              {project.role !== "owner" && roomLabel(project)
+                ? `${roomLabel(project)} room`
+                : formatDimensions(project.canvasWidth, project.canvasHeight)}
             </span>
             <SharedBadge project={project} />
           </div>

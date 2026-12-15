@@ -202,9 +202,11 @@ describe("read, list, search, sort, paginate", () => {
     expect(all).toEqual(["Ada's battle drawing", "Shared room canvas"]);
     const recent = (await listProjects(ada, { sort: "opened" })).items.map((p) => p.name);
     expect(recent).not.toContain("Bob's battle drawing");
-    // Still there for those who look for it.
-    const shared = (await listProjects(ada, { scope: "shared" })).items.map((p) => p.name);
-    expect(shared.sort()).toEqual(["Bob's battle drawing", "Shared room canvas"]);
+    // Still there for those who look for it: under "Shared with me", the room's drawings
+    // shared with Ada are one card that carries both.
+    const shared = (await listProjects(ada, { scope: "shared" })).items;
+    expect(shared).toHaveLength(1);
+    expect(shared[0].group?.map((m) => m.id).sort()).toEqual([watched.id, together.id].sort());
   });
 
   it("searches case-insensitively and treats regex characters literally", async () => {

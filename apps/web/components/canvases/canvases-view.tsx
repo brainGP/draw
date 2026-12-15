@@ -221,7 +221,7 @@ export function CanvasesView({
           title={VIEW_META[view].title}
           subtitle={
             view === "shared"
-              ? "Canvases other people have shared with you."
+              ? "Canvases people shared with you, and your friends' drawings from rooms you joined: one card per room."
               : "Deleted canvases stay here for 30 days, then they are deleted for good. Restore one to keep it."
           }
         />
@@ -463,7 +463,7 @@ function EmptyState({
       <StateBox
         icon={<Users size={22} />}
         title="Nothing shared with you yet"
-        body="When someone invites you to a canvas, it will appear here."
+        body="Canvases people invite you to, and your friends' drawings from rooms you join, appear here."
       />
     );
   }
