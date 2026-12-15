@@ -40,6 +40,7 @@ function sharedFrame(e: Shared): Uint8Array {
             pts: e.pts,
             style: e.style,
             done: e.done,
+            ...(e.cancel ? { cancel: true } : {}),
           };
     f = encoder.encode(`event: ${e.type}\ndata: ${JSON.stringify(data)}\n\n`);
     frames.set(e, f);

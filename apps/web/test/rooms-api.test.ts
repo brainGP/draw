@@ -32,6 +32,8 @@ const updates = await import("@/app/api/projects/[id]/updates/route");
 const engine = await import("@drawtogether/engine");
 const { roomHub } = await import("@/lib/sync/hub");
 const { roomBus } = await import("@/lib/realtime/bus");
+const { clearLiveRooms, cachedLiveRoom, forgetLiveRoom, LIVE_ROOM_CACHE_MS } =
+  await import("@/lib/rooms/live-room-cache");
 type BusEvent = import("@/lib/realtime/bus").BusEvent;
 
 const ORIGIN = "http://localhost:3000";
@@ -532,6 +534,152 @@ describe("relay game", () => {
     await vi.waitFor(() => expect(roomBus().healthy).toBe(true), { timeout: 15_000 });
     expect((await post()).status).toBe(204);
   }, 30_000);
+});
+
+describe("live slices: short permission cache, cancel", () => {
+  beforeEach(() => clearLiveRooms());
+  afterEach(() => vi.restoreAllMocks());
+
+  const slice = (projectId: string, extra: Record<string, unknown> = {}) => ({
+    projectId,
+    strokeId: "c1",
+    seq: 0,
+    pts: [1, 2, 0.5],
+    style: { color: 0x112233, size: 12, opacity: 1, erase: false },
+    done: false,
+    ...extra,
+  });
+  async function post(u: U, roomId: string, body: Record<string, unknown>) {
+    as(u);
+    return live.POST(req(`/api/rooms/${roomId}/live`, { method: "POST", json: body }), ctx(roomId));
+  }
+  async function sharedRoom() {
+    const ada = await user("Ada");
+    const bo = await user("Bo");
+    const room = await createRoom(ada, { mode: "shared" });
+    expect((await joinRoom(bo, room.code)).status).toBe(200);
+    const live = await started(ada, room.id);
+    const canvas = live.participants.find((p) => p.canvasId)!.canvasId!;
+    return { ada, bo, room, canvas };
+  }
+
+  it("a started shared room is read once per person, not for every slice", async () => {
+    const { ada, bo, room, canvas } = await sharedRoom();
+    const reads = vi.spyOn(Room, "findById");
+    for (let i = 0; i < 5; i++)
+      expect((await post(ada, room.id, slice(canvas, { seq: i }))).status).toBe(204);
+    expect(reads).toHaveBeenCalledTimes(1);
+    // Never shared between people: Bo's first slice reads the room for Bo.
+    expect((await post(bo, room.id, slice(canvas))).status).toBe(204);
+    expect(reads).toHaveBeenCalledTimes(2);
+    expect(LIVE_ROOM_CACHE_MS).toBeLessThanOrEqual(2_000);
+  });
+
+  it("a room change seen by this instance's change stream clears the room's entries", async () => {
+    // Membership can't change once a room has started (no leave/remove), so a cached copy of
+    // a started shared room can't allow anything a fresh read would refuse; clearing on change
+    // keeps even that copy no older than the room's last change.
+    const { ada, bo, room, canvas } = await sharedRoom();
+    const sub = roomHub.subscribe(room.id, () => {}); // as an open stream on this instance
+    expect(await sub.ready).toBe(true);
+    try {
+      expect((await post(ada, room.id, slice(canvas))).status).toBe(204);
+      expect((await post(bo, room.id, slice(canvas))).status).toBe(204);
+      expect(cachedLiveRoom(ada.id, room.id)).not.toBeNull();
+      expect((await act(ada, room.id, { action: "end" })).status).toBe(200);
+      await vi.waitFor(
+        () => {
+          expect(cachedLiveRoom(ada.id, room.id)).toBeNull();
+          expect(cachedLiveRoom(bo.id, room.id)).toBeNull();
+        },
+        { timeout: 5_000 },
+      );
+      expect((await post(bo, room.id, slice(canvas))).status).toBe(204); // shared: still allowed
+    } finally {
+      sub.close();
+    }
+  });
+
+  it("a refusal never comes from the cache: the room is read again", async () => {
+    const ada = await user("Ada");
+    const bo = await user("Bo");
+    const room = await createRoom(ada, { mode: "side-by-side" });
+    expect((await joinRoom(bo, room.code)).status).toBe(200);
+    const r = await started(ada, room.id);
+    const mine = r.participants.find((p) => p.userId === ada.id)!.canvasId!;
+    const theirs = r.participants.find((p) => p.userId === bo.id)!.canvasId!;
+    expect((await post(ada, room.id, slice(mine))).status).toBe(204);
+    const reads = vi.spyOn(Room, "findById");
+    expect((await post(ada, room.id, slice(theirs))).status).toBe(403);
+    expect(reads).toHaveBeenCalledTimes(1); // checked against a fresh read, not the copy
+    expect((await post(ada, room.id, slice("0".repeat(24)))).status).toBe(404);
+  });
+
+  it("relay turns are never cached: every slice reads the room, and a new turn applies at once", async () => {
+    const ada = await user("Ada");
+    const bo = await user("Bo");
+    const room = await createRoom(ada, { mode: "relay", roundSeconds: 300 });
+    expect((await joinRoom(bo, room.code)).status).toBe(200);
+    const r = await started(ada, room.id);
+    const first = r.participants.find((p) => p.userId === ada.id)!.canvasId!;
+    const reads = vi.spyOn(Room, "findById");
+    for (let i = 0; i < 3; i++)
+      expect((await post(ada, room.id, slice(first, { seq: i }))).status).toBe(204);
+    expect(reads).toHaveBeenCalledTimes(3);
+    expect(cachedLiveRoom(ada.id, room.id)).toBeNull();
+    expect((await post(bo, room.id, slice(first))).status).toBe(403);
+    expect((await act(ada, room.id, { action: "next" })).status).toBe(200);
+    // Bo's turn on Ada's first canvas starts now, not after a cache expires.
+    expect((await post(bo, room.id, slice(first))).status).toBe(204);
+  });
+
+  it("a lobby is never cached: slices go through as soon as the room starts", async () => {
+    const ada = await user("Ada");
+    const room = await createRoom(ada, { mode: "shared" });
+    const canvas = room.participants[0].canvasId;
+    if (canvas) expect((await post(ada, room.id, slice(canvas))).status).toBe(409);
+    expect(cachedLiveRoom(ada.id, room.id)).toBeNull();
+    const r = await started(ada, room.id);
+    expect((await post(ada, room.id, slice(r.participants[0].canvasId!))).status).toBe(204);
+  });
+
+  it("carries a discarded stroke's cancel to the others, and only when set", async () => {
+    const { ada, room, canvas } = await sharedRoom();
+    const heard: BusEvent[] = [];
+    const sub = roomBus().subscribe(room.id, (e) => heard.push(e));
+    expect(await sub.ready).toBe(true);
+    try {
+      expect((await post(ada, room.id, slice(canvas, { strokeId: "k1" }))).status).toBe(204);
+      expect(
+        (
+          await post(
+            ada,
+            room.id,
+            slice(canvas, { strokeId: "k1", seq: 1, done: true, cancel: true }),
+          )
+        ).status,
+      ).toBe(204);
+      expect((await post(ada, room.id, slice(canvas, { cancel: false }))).status).toBe(400);
+      await vi.waitFor(() => expect(heard.filter((e) => e.type === "live")).toHaveLength(2));
+      const [a, b] = heard.filter((e) => e.type === "live");
+      expect(a).not.toHaveProperty("cancel");
+      expect(b).toMatchObject({ strokeId: "k1", done: true, cancel: true });
+    } finally {
+      sub.close();
+    }
+  });
+
+  it("forgetting a room drops every person's entry for it, and only for it", async () => {
+    const { ada, bo, room, canvas } = await sharedRoom();
+    await post(ada, room.id, slice(canvas));
+    await post(bo, room.id, slice(canvas));
+    expect(cachedLiveRoom(ada.id, room.id)).not.toBeNull();
+    forgetLiveRoom("f".repeat(24));
+    expect(cachedLiveRoom(ada.id, room.id)).not.toBeNull();
+    forgetLiveRoom(room.id);
+    expect(cachedLiveRoom(ada.id, room.id)).toBeNull();
+    expect(cachedLiveRoom(bo.id, room.id)).toBeNull();
+  });
 });
 
 describe("change-stream hub", () => {

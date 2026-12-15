@@ -1,6 +1,7 @@
 import "server-only";
 import type { mongo } from "mongoose";
 import { connectDB } from "@/lib/db/connect";
+import { forgetLiveRoom } from "@/lib/rooms/live-room-cache";
 import type { LeanRoom } from "@/lib/rooms/service";
 
 /**
@@ -192,6 +193,7 @@ class RoomHub {
       });
     } else if (coll === "rooms" && doc) {
       const roomId = String(doc._id);
+      forgetLiveRoom(roomId); // live slices check the changed room again
       if (this.listeners.has(roomId))
         this.emit(roomId, { type: "room", roomId, room: doc as unknown as LeanRoom });
     }

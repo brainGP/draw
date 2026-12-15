@@ -11,6 +11,8 @@ export type LiveSlice = {
   pts: number[];
   style: { color: number; size: number; opacity: number; erase: boolean };
   done: boolean;
+  /** The stroke was discarded: drop its preview (it will never be saved). */
+  cancel?: true;
 };
 
 export type ConnectionStatus =

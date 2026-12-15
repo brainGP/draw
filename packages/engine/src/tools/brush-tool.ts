@@ -68,6 +68,17 @@ export class BrushTool {
    * only; image layers are left alone. Null (default): the active layer only.
    */
   eraseAlso: (() => readonly string[]) | null = null;
+  /**
+   * The stroke in progress as it is drawn, for showing it to others live: called after the
+   * filtered samples grow (samples `from` .. `samples.n` are new) and once when it ends
+   * (`end`: "commit" or "cancel"; on commit the tail the stabilizer adds is included). `id`
+   * is the id the stroke's first op gets when committed, so a live preview can be matched to
+   * the saved stroke. These are the samples the brush draws; with line smoothing on, the
+   * committed stroke is additionally cleaned up (stroke/cleanup.ts).
+   */
+  onLive:
+    | ((id: string, samples: SampleBuffer, from: number, end: "commit" | "cancel" | null) => void)
+    | null = null;
   private readonly filter = new StrokeFilter();
   private post = new SampleBuffer(CH_TIME, 1024);
   private viewScale = 1;
@@ -76,6 +87,8 @@ export class BrushTool {
   private readonly dabs = new DabList(16384);
   private gen: DabGenerator | null = null;
   private seed = 0;
+  /** Id of the current stroke's first op (chosen at begin, used at commit). */
+  private headId = "";
   private active = false;
   private channels = CH_TIME;
   /** Strokes committed / cancelled (stats). */
@@ -145,6 +158,7 @@ export class BrushTool {
       viewScale,
     });
     this.seed = (this.opts.seed ?? randomSeed)() >>> 0;
+    this.headId = newId();
     this.gen = new DabGenerator(b, this.seed);
     this.opts.renderer.beginLiveStroke(
       this.stroke.layerId,
@@ -198,8 +212,10 @@ export class BrushTool {
   /** Feeds the sample in `input`. Allocation-free in steady state. */
   moveInput() {
     if (!this.active) return;
+    const from = this.samples.n;
     if (this.filter.pushSlot(this.samples, this.input)) {
       if (this.gen!.advance(this.samples, false, this.dabs) > 0) this.opts.renderer.liveDabsAdded();
+      this.onLive?.(this.headId, this.samples, from, null);
     }
   }
 
@@ -207,10 +223,12 @@ export class BrushTool {
   end(): CommitResult {
     if (!this.active) return null;
     this.active = false;
+    const tail = this.samples.n;
     this.filter.finish(this.samples);
     let s = this.samples;
     if (s.n === 0) {
       this.opts.renderer.cancelLiveStroke();
+      this.onLive?.(this.headId, this.samples, tail, "cancel");
       return null;
     }
     const st = this.stroke!;
@@ -243,6 +261,7 @@ export class BrushTool {
     this.opts.renderer.liveDabsAdded();
     if (this.dabs.n === 0) {
       this.opts.renderer.cancelLiveStroke();
+      this.onLive?.(this.headId, this.samples, tail, "cancel");
       return null;
     }
     const { brush, color, color2, layerId, also } = this.stroke!;
@@ -258,7 +277,7 @@ export class BrushTool {
     const now = Date.now();
     for (let from = 0; from < s.n; from += MAX_SAMPLES_PER_OP) {
       const to = Math.min(s.n, from + MAX_SAMPLES_PER_OP);
-      const id = newId();
+      const id = from === 0 ? this.headId : newId();
       ops.push({
         v: 1,
         id,
@@ -303,9 +322,11 @@ export class BrushTool {
       });
     } catch (err) {
       r.invalidate(layerId); // tiles already hold the merged stroke: rebuild from the doc
+      this.onLive?.(this.headId, this.samples, tail, "cancel");
       throw err;
     }
     this.committed++;
+    this.onLive?.(this.headId, this.samples, tail, "commit");
     return { opIds, samples: s.n, dabs: this.dabs.n };
   }
 
@@ -324,5 +345,6 @@ export class BrushTool {
     this.active = false;
     this.cancelled++;
     this.opts.renderer.cancelLiveStroke();
+    this.onLive?.(this.headId, this.samples, this.samples.n, "cancel");
   }
 }

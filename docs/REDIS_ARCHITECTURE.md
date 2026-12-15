@@ -67,6 +67,8 @@ Locally generated, not on the wire:
   - the per-instance rate limit (stage 4 makes it shared).
   
   Only then does the server publish. The user id in the message is the session's, never the browser's.
+
+  The room check for started **shared** and **side-by-side** rooms is kept per instance for 2 s, per user and room (`lib/rooms/live-room-cache.ts`): in those rooms the answer depends only on membership, which can't change once a room has started. Each instance's change stream clears a room's entries when the room changes. A refusal is never taken from the copy: the room is read again. Relay and game rooms are always read fresh (turns follow the clock, and reading moves the room forward). The session lookup still runs on every slice.
 - **Subscribing** happens only inside the stream route, after `getRoomForParticipant`. A room the person was removed from stops their stream (`removed`).
 - Party games hide some canvases from some people. The stream filters each `live` and `update` event per connection with `canSeeCanvas`, exactly as before.
 
@@ -125,7 +127,7 @@ Several instances share one Redis. The people of each room are spread over all i
 \* The first 24-room 2-instance run had every drawer on instance 0 (a bug in the load spread, since fixed). Its relay numbers are valid; its CPU split is not.
 
 - Redis itself used 1–3 % CPU at about 1,000 commands/s and one channel per active room.
-- **Still unchanged: MongoDB reads.** 1,500–3,000 queries/s come from the session and room lookups on every `POST /live`. That is stage 3 (cache) and stage 2 (WebSocket: once per connection).
+- **MongoDB reads (at the time of this run).** 1,500–3,000 queries/s came from the session and room lookups on every `POST /live`. The room lookup is now cached for 2 s in started shared and side-by-side rooms (§4), so in those rooms about one in 20 slices reads the room; the session lookup remains (stage 2, WebSocket: once per connection). This load test has not been re-run since.
 - **Spreading a room over every instance costs CPU.** Each instance parses every message of every room it serves: 4 instances used about 196 % CPU in total, against 90 % for one. Routing a room's connections to one instance would make this near-linear (§8).
 - **Limits of these numbers:**
   - one machine;

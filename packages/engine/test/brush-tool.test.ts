@@ -328,3 +328,81 @@ describe("BrushTool: eraser on every layer", () => {
     expect(store.ops("L2")).toHaveLength(0);
   });
 });
+
+describe("BrushTool onLive (live preview for others)", () => {
+  type Ev = { id: string; pts: [number, number][]; end: string | null };
+  function listen(tool: BrushTool) {
+    const evs: Ev[] = [];
+    tool.onLive = (id, s, from, end) => {
+      const pts: [number, number][] = [];
+      for (let i = from; i < s.n; i++) pts.push([s.x[i], s.y[i]]);
+      evs.push({ id, pts, end });
+    };
+    return evs;
+  }
+
+  it("reports the brush's smoothed samples, not the raw input, under the first op's id", async () => {
+    const { store, tool } = await setup();
+    tool.stabilize = 0.4;
+    const evs = listen(tool);
+    expect(tool.begin(PEN, 1)).toBe(true);
+    const raw = trace(120, { pressure: true, tilt: true, time: true, seed: 9 });
+    for (const s of raw) tool.move(s.x, s.y, s.pressure!, s.tiltX!, s.tiltY!, 0, s.t!);
+    const filtered = tool.sampleBuffer;
+    const r = tool.end();
+    expect(r?.opIds).toHaveLength(1);
+    // One stroke id throughout: the id its first op was committed with.
+    expect(new Set(evs.map((e) => e.id))).toEqual(new Set([r!.opIds[0]]));
+    expect((store.ops("L1")[0] as StrokeOp).id).toBe(evs[0].id);
+    // Exactly the brush's samples, in order, each once (stabilizer tail included).
+    const sent = evs.flatMap((e) => e.pts);
+    expect(sent).toHaveLength(filtered.n);
+    sent.forEach(([x, y], i) => {
+      expect(x).toBe(filtered.x[i]);
+      expect(y).toBe(filtered.y[i]);
+    });
+    // …which are smoothed: they leave the raw pointer path.
+    const off = sent
+      .slice(0, raw.length)
+      .some(([x, y], i) => Math.hypot(x - raw[i].x, y - raw[i].y) > 0.5);
+    expect(off).toBe(true);
+    expect(evs.slice(0, -1).every((e) => e.end === null)).toBe(true);
+    expect(evs.at(-1)!.end).toBe("commit");
+  });
+
+  it("names a long stroke by its first op (continuations get their own ids)", async () => {
+    const { tool } = await setup();
+    const evs = listen(tool);
+    const r = draw(tool, MAX_SAMPLES_PER_OP + 50);
+    expect(r!.opIds.length).toBeGreaterThan(1);
+    expect(evs[0].id).toBe(r!.opIds[0]);
+    expect(r!.opIds.slice(1)).not.toContain(evs[0].id);
+  });
+
+  it("says when a stroke is discarded, and each stroke has a new id", async () => {
+    const { store, tool } = await setup();
+    const evs = listen(tool);
+    expect(tool.begin(MOUSE, 1)).toBe(true);
+    for (const s of trace(30, { time: true, seed: 3 })) tool.move(s.x, s.y, 0, 0, 0, 0, s.t!);
+    tool.cancel();
+    expect(evs.at(-1)!.end).toBe("cancel");
+    expect(store.ops("L1")).toHaveLength(0);
+    const first = evs[0].id;
+    evs.length = 0;
+    draw(tool, 40, MOUSE);
+    expect(evs[0].id).not.toBe(first);
+    expect(evs.at(-1)!.end).toBe("commit");
+  });
+
+  it("stays quiet without a listener and when drawing is refused", async () => {
+    const { store, tool } = await setup();
+    expect(draw(tool, 40)?.opIds).toHaveLength(1); // no onLive: unchanged behaviour
+    const evs = listen(tool);
+    tool.layerId = "missing";
+    expect(tool.begin(PEN, 1)).toBe(false);
+    tool.move(1, 1, 0.5, 0, 0, 0, 1);
+    expect(tool.end()).toBeNull();
+    expect(evs).toHaveLength(0);
+    expect(store.ops("L1")).toHaveLength(1);
+  });
+});

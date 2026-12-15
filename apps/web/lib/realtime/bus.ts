@@ -29,6 +29,8 @@ export type BusEvent =
       pts: number[];
       style: LiveStyle;
       done: boolean;
+      /** The stroke was discarded: its preview goes now (never saved). */
+      cancel?: true;
     }
   | { type: "presence"; roomId: string; userId: string; key: string; online: boolean }
   /** Redis went away (false) or came back (true). */
@@ -231,6 +233,7 @@ function parse(roomId: string, w: Wire): BusEvent | null {
         erase: !!style.erase,
       },
       done: !!d.done,
+      ...(d.cancel === true ? { cancel: true as const } : {}),
     };
   }
   if (w.t === "presence") {

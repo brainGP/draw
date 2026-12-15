@@ -12,9 +12,12 @@ const MAX_SLICE_POINTS = 600;
 export type LiveStyle = { color: number; size: number; opacity: number; erase: boolean };
 
 /**
- * Sends the stroke you are drawing to the room as you draw: raw input samples (canvas px)
- * are thinned, batched and posted every ~90 ms. Fire-and-forget: a lost slice only makes
- * the others' preview coarser; the finished stroke always arrives as a canvas update.
+ * Sends the stroke you are drawing to the room as you draw: the brush's own samples (after
+ * its smoothing, so the preview follows the line the brush draws; BrushTool.onLive) are
+ * thinned, batched and posted every ~90 ms. The stroke id is the id its first op gets when
+ * committed, so others can tell when the saved stroke has arrived. Fire-and-forget: a lost
+ * slice only makes the others' preview coarser; the finished stroke always arrives as a
+ * canvas update.
  */
 export class LiveSender {
   private strokeId: string | null = null;
@@ -35,27 +38,31 @@ export class LiveSender {
     },
   ) {}
 
-  sample(s: Engine.RawSample) {
-    if (s.type === "hover") return;
-    if (s.type === "down") {
-      if (!this.opts.enabled()) return;
-      this.strokeId = Math.random().toString(36).slice(2, 12);
+  /** A stroke this tab won't share (drawing was off when it began). */
+  private skipId: string | null = null;
+
+  /**
+   * The brush's samples of the stroke `id` grew (`from` .. `s.n` are new), or it ended.
+   * Without a pressure channel the brush draws at full pressure, and so does the preview.
+   */
+  samples(id: string, s: Engine.SampleBuffer, from: number, end: "commit" | "cancel" | null) {
+    if (id === this.skipId) return;
+    if (id !== this.strokeId) {
+      if (this.strokeId) this.send(true); // the previous stroke never said it ended
+      if (end !== null || !this.opts.enabled()) {
+        this.skipId = id;
+        return;
+      }
+      this.strokeId = id;
       this.seq = 0;
       this.pts = [];
       this.style = this.opts.style();
       this.lastX = this.lastY = NaN;
-      this.add(s.x, s.y, s.pressure);
-      this.schedule();
-      return;
     }
-    if (!this.strokeId) return;
-    if (s.type === "move") {
-      this.add(s.x, s.y, s.pressure);
-      this.schedule();
-    } else {
-      // up / cancel: the last slice says the stroke is over.
-      this.send(true);
-    }
+    for (let i = from; i < s.n; i++) this.add(s.x[i], s.y[i], s.pressure ? s.pressure[i] : 1);
+    // commit / cancel: the last slice says the stroke is over (and whether it was dropped).
+    if (end !== null) this.send(true, end === "cancel");
+    else this.schedule();
   }
 
   /** The stroke ended without an up (tool switch, lost pointer): close it for the others. */
@@ -67,11 +74,7 @@ export class LiveSender {
     if (Math.hypot(x - this.lastX, y - this.lastY) < MIN_STEP) return;
     this.lastX = x;
     this.lastY = y;
-    this.pts.push(
-      Math.round(x * 10) / 10,
-      Math.round(y * 10) / 10,
-      Math.round((p || 0.5) * 100) / 100,
-    );
+    this.pts.push(Math.round(x * 10) / 10, Math.round(y * 10) / 10, Math.round(p * 100) / 100);
     if (this.pts.length >= MAX_SLICE_POINTS * 3) this.send(false);
   }
 
@@ -83,7 +86,7 @@ export class LiveSender {
     }, LIVE_INTERVAL_MS);
   }
 
-  private send(done: boolean) {
+  private send(done: boolean, cancel = false) {
     if (this.timer) clearTimeout(this.timer);
     this.timer = null;
     const strokeId = this.strokeId;
@@ -96,6 +99,7 @@ export class LiveSender {
       pts: this.pts.splice(0),
       style,
       done,
+      ...(cancel ? { cancel: true as const } : {}),
     };
     if (done) this.strokeId = null;
     const f = this.opts.fetchImpl ?? fetch.bind(globalThis);
@@ -115,36 +119,44 @@ export class LiveSender {
 
 type RemoteStroke = {
   userId: string;
-  /** Every point received so far: x, y, pressure (canvas px). */
+  strokeId: string;
+  /** Every point received so far: x, y, pressure (canvas px); all of them are drawn. */
   pts: number[];
-  /** How many points are on screen: grows smoothly toward pts.length (with a fraction). */
-  shown: number;
   style: LiveStyle;
   seen: number;
   doneAt: number | null;
-  /** When the finished stroke arrived as a canvas update: the preview fades from then. */
+  /** When the saved stroke had been drawn on the canvas: the preview fades from then. */
   settledAt: number | null;
   nextSeq: number;
   pending: Map<number, LiveSlice>;
 };
 
-/** Cross-fade from the preview to the real stroke once it has arrived. */
-const SETTLE_FADE_MS = 220;
+/**
+ * Cross-fade from the preview to the saved stroke, once that is drawn on the canvas. Short:
+ * the preview follows the brush's own samples, so the two lines coincide (within ~2 px, e2e
+ * live-handoff.spec.ts) and the fade only softens the switch.
+ */
+export const SETTLE_FADE_MS = 80;
 /** If the finished stroke never arrives (refused, offline), the preview still goes. */
-const DONE_TIMEOUT_MS = 6_000;
+export const DONE_TIMEOUT_MS = 6_000;
 /** A stroke that stops getting slices without a "done" (their tab closed). */
-const STALE_MS = 4_000;
-/** Points are played back over about one send interval, so motion is continuous. */
-const PLAYBACK_MS = LIVE_INTERVAL_MS * 1.1;
+export const STALE_MS = 4_000;
+/** Previews already handed over: late slices of these strokes are ignored for this long. */
+const GONE_MS = 30_000;
 
 /**
  * Draws other people's strokes in progress on a 2D overlay above the artboard: a smooth
- * round line in their colour (an approximation of the brush; the exact stroke replaces it
- * when it arrives) with their name at the tip. Slices arrive every ~90 ms; their points
- * are played back continuously instead of jumping in steps.
+ * round line in their colour along the brush's own samples (the saved stroke replaces it
+ * when it has arrived) with their name at the tip. Points are drawn as soon as they arrive.
+ *
+ * Hand-over is per stroke: a preview goes only once its own stroke (the op whose id is the
+ * preview's stroke id) is in the canvas and drawn (`settle`), never because another stroke
+ * of the same person arrived.
  */
 export class RemoteLiveLayer {
   private readonly strokes = new Map<string, RemoteStroke>();
+  /** Strokes handed over (key -> when): a slice arriving late must not bring one back. */
+  private readonly gone = new Map<string, number>();
   private raf = 0;
   private last = 0;
 
@@ -156,18 +168,38 @@ export class RemoteLiveLayer {
       person: (userId: string) => { name: string; color: string } | null;
       /** Upper bound on the overlay's pixel ratio (small preview canvases). */
       maxDpr?: number;
+      /** Whether the stroke whose first op has this id is in the canvas. */
+      saved?: (strokeId: string) => boolean;
+      /** Clock (tests). */
+      now?: () => number;
     },
   ) {}
 
+  private now() {
+    return this.opts.now ? this.opts.now() : performance.now();
+  }
+
   add(slice: LiveSlice) {
     const key = `${slice.userId}:${slice.strokeId}`;
-    const now = performance.now();
+    const now = this.now();
+    if (this.gone.has(key)) return;
+    if (slice.cancel) {
+      // Discarded by its author: it will never be saved, so its preview goes now.
+      if (this.strokes.delete(key)) this.kick();
+      this.forget(key, now);
+      return;
+    }
     let s = this.strokes.get(key);
     if (!s) {
+      // Its saved stroke got here first: nothing to preview.
+      if (this.opts.saved?.(slice.strokeId)) {
+        this.forget(key, now);
+        return;
+      }
       s = {
         userId: slice.userId,
+        strokeId: slice.strokeId,
         pts: [],
-        shown: 0,
         style: slice.style,
         seen: now,
         doneAt: null,
@@ -192,14 +224,36 @@ export class RemoteLiveLayer {
     this.kick();
   }
 
-  /** A change from `userId` arrived: their finished strokes are now drawn for real. */
-  settle(userId?: string) {
-    const now = performance.now();
-    for (const s of this.strokes.values()) {
-      if (s.doneAt !== null && s.settledAt === null && (!userId || s.userId === userId))
-        s.settledAt = now;
-    }
+  /** Stroke ids of the previews whose saved stroke is in the canvas now. */
+  savedNow(): Set<string> {
+    const ids = new Set<string>();
+    const saved = this.opts.saved;
+    if (!saved) return ids;
+    for (const s of this.strokes.values())
+      if (s.settledAt === null && saved(s.strokeId)) ids.add(s.strokeId);
+    return ids;
+  }
+
+  /**
+   * These strokes are drawn on the canvas now (call once the renderer has drawn them): their
+   * previews hand over. Other previews, of the same person too, stay.
+   */
+  settle(strokeIds: Iterable<string>) {
+    const ids = new Set(strokeIds);
+    if (ids.size === 0) return;
+    const now = this.now();
+    for (const s of this.strokes.values())
+      if (s.settledAt === null && ids.has(s.strokeId)) s.settledAt = now;
     this.kick();
+  }
+
+  private forget(key: string, now: number) {
+    this.gone.set(key, now);
+    if (this.gone.size > 500)
+      for (const [k, t] of this.gone) {
+        if (now - t < GONE_MS && this.gone.size <= 500) break;
+        this.gone.delete(k);
+      }
   }
 
   get size() {
@@ -217,10 +271,9 @@ export class RemoteLiveLayer {
     this.raf = 0;
     this.minFrameMs ??= isTouchFirst() ? TOUCH_OVERLAY_FRAME_MS : 0;
     if (this.last && t - this.last < this.minFrameMs - 2) {
-      this.kick(); // too soon: wait for a later frame (playback catches up by elapsed time)
+      this.kick(); // too soon: wait for a later frame
       return;
     }
-    const dt = this.last ? Math.min(100, t - this.last) : 16;
     this.last = t;
     const c = this.opts.canvas();
     const cam = this.opts.camera();
@@ -240,27 +293,19 @@ export class RemoteLiveLayer {
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.clearRect(0, 0, w, h);
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    const now = performance.now();
+    const now = this.now();
     for (const [key, s] of this.strokes) {
-      // Play back: close the gap to the received points over about one send interval;
-      // once the stroke is done, catch up quickly.
-      const total = s.pts.length / 3;
-      const gap = total - s.shown;
-      if (gap > 0) {
-        const k = s.doneAt !== null ? Math.min(1, dt / 60) : Math.min(1, dt / PLAYBACK_MS);
-        s.shown = Math.min(total, s.shown + Math.max(gap * k, Math.min(gap, 0.25)));
-      }
       let fade = 1;
-      if (s.settledAt !== null && s.shown >= total) {
+      if (s.settledAt !== null) {
         fade = 1 - (now - s.settledAt) / SETTLE_FADE_MS;
       } else if (s.doneAt !== null && now - s.doneAt > DONE_TIMEOUT_MS) {
         fade = 1 - (now - s.doneAt - DONE_TIMEOUT_MS) / SETTLE_FADE_MS;
       } else if (s.doneAt === null && now - s.seen > STALE_MS) {
         fade = 1 - (now - s.seen - STALE_MS) / SETTLE_FADE_MS;
       }
-      if (s.settledAt !== null && s.shown < total) s.settledAt = now;
       if (fade <= 0) {
         this.strokes.delete(key);
+        this.forget(key, now);
         continue;
       }
       this.drawStroke(ctx, s, cam, fade);
@@ -276,7 +321,7 @@ export class RemoteLiveLayer {
     fade: number,
   ) {
     const pts = s.pts;
-    const n = Math.floor(s.shown);
+    const n = pts.length / 3;
     if (n < 1) return;
     const scale = cam.scale;
     const col = s.style.color;
@@ -286,19 +331,8 @@ export class RemoteLiveLayer {
       : `rgba(${rgb}, ${Math.min(1, s.style.opacity) * fade})`;
     const width = (p: number) => Math.max(1, s.style.size * scale * Math.max(0.15, p));
     const at = (i: number) => this.opts.canvasToView(cam, { x: pts[i * 3], y: pts[i * 3 + 1] });
-    // The visible points, plus the partly played segment toward the next one.
     const view: { x: number; y: number; w: number }[] = [];
     for (let i = 0; i < n; i++) view.push({ ...at(i), w: width(pts[i * 3 + 2]) });
-    const frac = s.shown - n;
-    if (frac > 0.01 && n < pts.length / 3) {
-      const a = view[n - 1];
-      const b = at(n);
-      view.push({
-        x: a.x + (b.x - a.x) * frac,
-        y: a.y + (b.y - a.y) * frac,
-        w: a.w + (width(pts[n * 3 + 2]) - a.w) * frac,
-      });
-    }
     ctx.lineCap = "round";
     ctx.lineJoin = "round";
     ctx.strokeStyle = paint;

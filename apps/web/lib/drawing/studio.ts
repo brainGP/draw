@@ -439,16 +439,38 @@ export class Studio {
           })
         : null;
       if (room?.connection && liveOut) {
+        // Yours: the brush's own (smoothed) samples, under the id the saved stroke will have.
+        tool.onLive = (id, s, from, end) => liveOut.samples(id, s, from, end);
+        // Whether the stroke whose first op is `id` is in the canvas.
+        const saved = (id: string) => {
+          for (const l of store.layers({ includeDeleted: true }))
+            for (const o of store.ops(l.id)) if (o.id === id) return true;
+          return false;
+        };
         const remote = new RemoteLiveLayer({
           canvas: () => this.liveOverlay,
           camera: () => this.renderer?.camera ?? null,
           canvasToView: engine.canvasToView,
           person: room.person,
           maxDpr: this.opts.maxDpr,
+          saved,
         });
+        // Theirs: a preview hands over once its own stroke has arrived (by any path: the
+        // live update or a catch-up) and the renderer has drawn it.
+        const handOver = () => {
+          const ids = remote.savedNow();
+          if (ids.size === 0) return;
+          void renderer.whenIdle().then(() => remote.settle(ids));
+        };
         this.cleanups.push(
           room.connection.onLive(project.id, (s) => remote.add(s)),
-          room.connection.onUpdate(project.id, (_u, by) => remote.settle(by ?? undefined)),
+          store.on("opsChanged", (e) => {
+            // After the change is applied everywhere (the renderer listens too).
+            if (!e.local) queueMicrotask(handOver);
+          }),
+          () => {
+            tool.onLive = null;
+          },
           () => remote.dispose(),
           () => liveOut.dispose(),
         );
@@ -457,7 +479,6 @@ export class Studio {
         renderer,
         tool,
         accept: (e) => this.acceptDraw(e),
-        onRawSample: liveOut ? (s) => liveOut.sample(s) : undefined,
         onPenEvent: (e) => {
           if (e === "pressure-binary") this.set({ penNotice: true, pressure: "binary" });
           if (e === "pressure-real") this.set({ pressure: "real" });
