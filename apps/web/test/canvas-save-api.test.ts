@@ -5,7 +5,7 @@ import * as Y from "yjs";
 import type { CurrentUser } from "@/lib/auth/session";
 import { CanvasDoc } from "@/models/CanvasDoc";
 import { Project } from "@/models/Project";
-import { makeUser, startReplSet } from "./helpers/replset";
+import { canvasFixture, makeUser, startReplSet } from "./helpers/replset";
 
 /**
  * Solo canvases saved online: the whole Yjs document, merged on the server and stored
@@ -27,6 +27,7 @@ const updates = await import("@/app/api/projects/[id]/updates/route");
 const duplicate = await import("@/app/api/projects/[id]/duplicate/route");
 const item = await import("@/app/api/projects/[id]/route");
 const engine = await import("@drawtogether/engine");
+const { packState } = await import("@/lib/sync/codec");
 
 const ORIGIN = "http://localhost:3000";
 const ctx = (id: string) => ({ params: Promise.resolve({ id }) });
@@ -111,6 +112,47 @@ beforeEach(async () => {
 });
 
 describe("solo canvases are saved online", () => {
+  it("rejects malformed new state and preserves existing malformed state for recovery", async () => {
+    const ada = await user("Ada");
+    const id = await soloCanvas(ada);
+    const s = blank(ada.id);
+    const map = s.doc.getMap<Y.Map<unknown>>("layers").get(s.layerIds()[0])!;
+    map.delete("ops");
+    const malformed = s.encodeDiff();
+    const bad = await save(ada, id, malformed);
+    expect(bad.status).toBe(400);
+    expect((await bad.json()).error.code).toBe("INVALID_CANVAS_STRUCTURE");
+    expect(await CanvasDoc.findById(id)).toBeNull();
+
+    const { codec, bytes } = await packState(malformed);
+    await canvasFixture(() =>
+      CanvasDoc.create({ _id: id, codec, state: bytes, rawBytes: malformed.byteLength, rev: 1 }),
+    );
+    map.set("ops", new Y.Array());
+    const repaired = await save(ada, id, s.encodeDiff());
+    expect(repaired.status).toBe(409);
+    expect((await repaired.json()).error.code).toBe("CANVAS_RECOVERY_REQUIRED");
+    as(ada);
+    const read = await sync.POST(
+      req(`/api/projects/${id}/sync`, {
+        method: "POST",
+        bytes: new Uint8Array(),
+      }),
+      ctx(id),
+    );
+    expect(read.status).toBe(409);
+    expect((await read.json()).error.code).toBe("CANVAS_RECOVERY_REQUIRED");
+    const copied = await duplicate.POST(
+      req(`/api/projects/${id}/duplicate`, { method: "POST" }),
+      ctx(id),
+    );
+    expect(copied.status).toBe(409);
+    expect(await Project.countDocuments({ ownerId: ada.id })).toBe(1);
+    const stored = await CanvasDoc.findById(id);
+    expect(stored!.rev).toBe(1);
+    expect(Buffer.from(stored!.state)).toEqual(bytes);
+  });
+
   it("saves the whole drawing compressed, and another device opens it exactly", async () => {
     const ada = await user("Ada");
     const id = await soloCanvas(ada);

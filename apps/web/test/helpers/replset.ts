@@ -11,7 +11,56 @@ import { Session } from "@/models/Session";
 import { User } from "@/models/User";
 import { Job } from "@/models/Job";
 import { Reminder } from "@/models/Reminder";
+import {
+  currentCanvasWrite,
+  runCanvasWrite,
+  type CanvasWriteContext,
+} from "@/lib/sync/canvas-write-guard";
 import { startTestRedis, type TestRedis } from "./redis";
+
+/**
+ * Every write command on stored canvas state seen in this test file, with the canvas-store
+ * write context it ran in (null: outside the store). Recorded from the driver's command
+ * monitoring, so it also sees raw driver writes that skip Mongoose hooks. `stop()` fails the
+ * file if any write ran outside the store; tests that provoke one on purpose take it out
+ * with `takeCanvasWrites`.
+ */
+export type CanvasWriteRecord = {
+  command: string;
+  collection: string;
+  ctx: CanvasWriteContext | null;
+};
+const canvasWrites: CanvasWriteRecord[] = [];
+const CANVAS_COLLECTIONS = new Set(["canvasdocs", "canvasupdates"]);
+const WRITE_COMMANDS = new Set(["insert", "update", "delete", "findAndModify"]);
+
+export function takeCanvasWrites(): CanvasWriteRecord[] {
+  return canvasWrites.splice(0);
+}
+
+function recordCanvasWrite(e: { commandName: string; command: Record<string, unknown> }) {
+  let collection: unknown = null;
+  if (WRITE_COMMANDS.has(e.commandName)) collection = e.command[e.commandName];
+  else if (e.commandName === "aggregate") {
+    const pipeline = (e.command.pipeline ?? []) as Record<string, unknown>[];
+    for (const stage of pipeline) {
+      const target = (stage.$out ?? stage.$merge) as unknown;
+      const into =
+        typeof target === "string"
+          ? target
+          : ((target as { into?: unknown; coll?: unknown })?.into ??
+            (target as { coll?: unknown })?.coll);
+      if (typeof into === "string" && CANVAS_COLLECTIONS.has(into)) collection = into;
+    }
+  }
+  if (typeof collection !== "string" || !CANVAS_COLLECTIONS.has(collection)) return;
+  canvasWrites.push({ command: e.commandName, collection, ctx: currentCanvasWrite() ?? null });
+}
+
+/** Writes canvas test fixtures (allowed only in tests). */
+export function canvasFixture<T>(body: () => T | PromiseLike<T>): Promise<Awaited<T>> {
+  return runCanvasWrite("test-fixture", "fixture", body);
+}
 
 /**
  * Isolated single-node replica set (transactions need one) for service/API tests, and a
@@ -31,6 +80,7 @@ export async function startReplSet(dbName = "drawtogether_test") {
   process.env.MONGODB_DB = dbName;
   const { connectDB } = await import("@/lib/db/connect");
   await connectDB();
+  mongoose.connection.getClient().on("commandStarted", recordCanvasWrite);
   await Promise.all([
     User.syncIndexes(),
     Project.syncIndexes(),
@@ -53,8 +103,8 @@ export async function startReplSet(dbName = "drawtogether_test") {
         Session.deleteMany({}),
         ProjectOpen.deleteMany({}),
         Room.deleteMany({}),
-        CanvasUpdate.deleteMany({}),
-        CanvasDoc.deleteMany({}),
+        canvasFixture(() => CanvasUpdate.deleteMany({})),
+        canvasFixture(() => CanvasDoc.deleteMany({})),
         RoomLive.deleteMany({}),
         RoomPresence.deleteMany({}),
         Reminder.deleteMany({}),
@@ -66,12 +116,18 @@ export async function startReplSet(dbName = "drawtogether_test") {
       }
     },
     async stop() {
+      const outside = takeCanvasWrites().filter((w) => !w.ctx);
       await mongoose.disconnect();
       const g = globalThis as { __dtRoomBus?: { close(): Promise<void> } };
       await g.__dtRoomBus?.close();
       delete g.__dtRoomBus;
       await rs.stop();
       await redis?.dispose();
+      if (outside.length > 0) {
+        throw new Error(
+          `Canvas state written outside lib/sync/canvas-store.ts: ${JSON.stringify(outside)}`,
+        );
+      }
     },
   };
 }

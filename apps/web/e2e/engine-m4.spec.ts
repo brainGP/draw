@@ -154,6 +154,7 @@ test("undo/redo rebuild only the stroke's tiles: latest ≤ 30 ms; with 2,000 op
   await api(page, "setBrush", "test", { size: 30 });
   await api(page, "stroke", wave(100, 200, 600, 60, 60), { pointerType: "mouse" });
   const latest = await api<number>(page, "timeUndo");
+  const latestProfile = await api(page, "undoProfile");
   const redo = await api<number>(page, "timeUndo", true);
   const lr = await api<Diff>(page, "liveVsReplay");
   expect(lr.bad, "redo result ≡ replay").toBe(0);
@@ -166,6 +167,7 @@ test("undo/redo rebuild only the stroke's tiles: latest ≤ 30 ms; with 2,000 op
   await api(page, "setBrush", "test", { size: 40 });
   await api(page, "stroke", wave(280, 320, 240, 30, 40), { pointerType: "mouse" });
   const deep = await api<number>(page, "timeUndo");
+  const deepProfile = await api(page, "undoProfile");
   const deepRedo = await api<number>(page, "timeUndo", true);
   expect((await api<Diff>(page, "liveVsReplay")).bad, "after undo/redo ≡ replay").toBe(0);
 
@@ -181,8 +183,10 @@ test("undo/redo rebuild only the stroke's tiles: latest ≤ 30 ms; with 2,000 op
   const line = {
     gpu,
     latestMs: latest,
+    latestProfile,
     redoMs: redo,
     undo2kMs: deep,
+    deepProfile,
     redo2kMs: deepRedo,
     stacked4kMs: stacked,
   };

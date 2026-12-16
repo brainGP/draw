@@ -1529,7 +1529,9 @@ export class Renderer {
     const swapping = done === undefined && deadline !== Infinity;
     const staleInView: string[] = [];
     let batch: { key: string; tx: number; ty: number }[] = [];
+    let presented = false;
     const flush = () => {
+      presented ||= batch.length > 0;
       this.drawTiles(l, batch, target, lod, effScale, isolated);
       if (done) for (const t of batch) done.add(tileKey(t.tx, t.ty));
       batch = [];
@@ -1586,22 +1588,30 @@ export class Renderer {
       batch.push({ key, tx, ty });
       if (batch.length >= MAX_INSTANCES) flush();
     }
+    const rebuilt = staleInView.length > 0 && staleInView.every((k) => this.fresh.has(k));
+    const swap = () => {
+      for (const k of staleInView) {
+        this.residency.release(k);
+        this.residency.rename(FRESH + k, k);
+        this.ready.delete(FRESH + k);
+        this.ready.add(k);
+        this.mipsReady.delete(k);
+        this.stale.delete(k);
+        this.fresh.delete(k);
+      }
+    };
+    // If nothing from this layer has been presented yet, the queued batch can use the
+    // completed replacements NOW. Previously we always drew old pixels, swapped, and
+    // waited for another animation frame even when rebuilding finished in this frame.
+    // Once a batch was presented, keep the old all-at-once swap on the following frame:
+    // drawing new transparent pixels over old ones would leave incorrect coverage.
+    const presentRebuilt = rebuilt && !presented;
+    if (presentRebuilt) swap();
     flush();
-    if (staleInView.length) {
-      // Not done until the new pixels are on screen: swap all at once when all are ready.
+    if (staleInView.length && !presentRebuilt) {
       complete = false;
       retry = true;
-      if (staleInView.every((k) => this.fresh.has(k))) {
-        for (const k of staleInView) {
-          this.residency.release(k);
-          this.residency.rename(FRESH + k, k);
-          this.ready.delete(FRESH + k);
-          this.ready.add(k);
-          this.mipsReady.delete(k);
-          this.stale.delete(k);
-          this.fresh.delete(k);
-        }
-      }
+      if (rebuilt) swap();
     }
     return { complete, retry };
   }

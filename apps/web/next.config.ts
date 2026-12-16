@@ -14,6 +14,10 @@ const nextConfig: NextConfig = {
   poweredByHeader: false,
   // The drawing engine workspace package ships TypeScript source (packages/engine).
   transpilePackages: ["@drawtogether/engine"],
+  // Route handlers and SSR otherwise embed separate Yjs copies in one Node process.
+  // Its instanceof checks require the same constructors across engine/app boundaries.
+  // Native Node resolution shares one cached runtime; browser bundles stay browser-local.
+  serverExternalPackages: ["yjs"],
   turbopack: {
     rules: {
       "*.css": {

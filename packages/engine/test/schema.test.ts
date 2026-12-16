@@ -72,6 +72,16 @@ describe("op validation (doc §4, §9)", () => {
     expect(msg).toMatch(/extra: unknown key/);
   });
 
+  it.each(["constructor", "toString", "valueOf", "__proto__", "hasOwnProperty"])(
+    "rejects undeclared prototype-name property %s",
+    (key) => {
+      const result = validateOp({ ...valid[0], [key]: "not a schema field" });
+      expect(result.ok).toBe(false);
+      if (!result.ok) expect(result.errors).toContain(`${key}: unknown key`);
+      expect(validateOp({ ...valid[0] }).ok).toBe(true);
+    },
+  );
+
   it("checks stroke samples are SMP1", () => {
     expect(validateOp({ ...valid[0], samples: new Uint8Array([9, 0, 1]) }).ok).toBe(false);
     expect(validateOp({ ...valid[0], samples: [1, 0, 1] }).ok).toBe(false);

@@ -95,6 +95,10 @@ export default async function globalSetup() {
       AUTH_FACEBOOK_SECRET: "e2e-placeholder",
       AUTH_APPLE_ID: "e2e.placeholder",
       AUTH_APPLE_SECRET: "e2e-placeholder",
+      // next start also loads .env: never inherit a deployed realtime destination.
+      // Optional E2E_REALTIME below supplies only our throw-away localhost service.
+      REALTIME_URL: "",
+      REALTIME_TICKET_SECRET: "",
       // Expose developer-only pages (Phase 3 capability probe) to the E2E server only.
       DRAWTOGETHER_DEV_PAGES: "1",
       ...realtimeEnv,

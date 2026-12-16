@@ -1,4 +1,5 @@
 import { Schema, model, models, type InferSchemaType, type Model } from "mongoose";
+import { PLAN_IDS } from "@/lib/billing/plans";
 
 const UserSchema = new Schema(
   {
@@ -15,6 +16,19 @@ const UserSchema = new Schema(
     projectCount: { type: Number, default: 0, min: 0 },
     /** Emails about rooms going quiet (lib/maintenance/reminders.ts). Off from settings or a link in the email. */
     emailReminders: { type: Boolean, default: true },
+    /**
+     * The person's plan as the server knows it (lib/billing/entitlements.ts). Missing on every
+     * account from before billing, which means Free. Only lib/billing/gate.ts writes it.
+     */
+    billing: {
+      plan: { type: String, enum: PLAN_IDS },
+      proUntil: { type: Date },
+    },
+    /**
+     * Bumped by every plan change and every plan-dependent addition, inside their
+     * transactions, so the two can't commit past each other (lib/billing/gate.ts).
+     */
+    entitlementGate: { type: Number },
   },
   // Indexes are created by `npm run db:indexes`, never on connect (production safety).
   { timestamps: true, collection: "users", autoIndex: false },

@@ -1,5 +1,12 @@
 export * from "./types";
 export {
+  createInspectionDoc,
+  inspectDocument,
+  inspectDocumentState,
+  type DocumentInspection,
+  type StructureLimits,
+} from "./structure";
+export {
   classifyOp,
   LIMITS,
   validateBlobRef,

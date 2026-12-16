@@ -9,6 +9,7 @@ import { Brand } from "@/components/brand";
 import { QuotaMeter } from "@/components/dashboard/quota-meter";
 import { buttonClasses } from "@/components/ui/button";
 import { useQuota } from "@/lib/projects/client";
+import { canvasLimitHint } from "@/lib/projects/quota-copy";
 import { cn } from "@/lib/utils";
 
 const ITEMS = [
@@ -62,7 +63,7 @@ function NewCanvasLink({ onNavigate }: { onNavigate?: () => void }) {
       <button
         type="button"
         disabled
-        title="You've reached the 100-canvas limit. Delete a canvas to create another."
+        title={canvasLimitHint(data.used, data.limit) ?? undefined}
         className={buttonClasses({ variant: "sunshine", size: "lg", className: "w-full" })}
       >
         <Plus size={18} aria-hidden /> New canvas

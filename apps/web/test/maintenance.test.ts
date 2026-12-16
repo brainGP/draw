@@ -1,5 +1,5 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { trusted } from "mongoose";
+import { trusted, Types } from "mongoose";
 import * as Y from "yjs";
 import type { CurrentUser } from "@/lib/auth/session";
 import { CanvasDoc } from "@/models/CanvasDoc";
@@ -9,7 +9,7 @@ import { Project } from "@/models/Project";
 import { Reminder } from "@/models/Reminder";
 import { Room } from "@/models/Room";
 import { User } from "@/models/User";
-import { makeUser, startReplSet } from "./helpers/replset";
+import { canvasFixture, makeUser, startReplSet } from "./helpers/replset";
 
 /**
  * The daily clean-up (lib/maintenance) through the real routes and services against an
@@ -217,7 +217,210 @@ describe("room canvases once their room has closed", () => {
 });
 
 describe("cold storage for quiet room canvases", () => {
-  it("packs the history into one smaller row that opens to the same drawing", async () => {
+  it("does not delete malformed room state as empty or rewrite it", async () => {
+    const [ada, bo] = [await user("Ada"), await user("Bo")];
+    const room = await sharedRoom(ada, bo);
+    const canvas = room.participants[0].canvasId!;
+    const opened = await open(ada, canvas);
+    opened.store.doc.getMap("layers").set(opened.store.layerIds()[0], 1);
+    const original = Buffer.from(opened.store.encodeDiff());
+    await canvasFixture(async () => {
+      await CanvasUpdate.deleteMany({ projectId: canvas });
+      await CanvasUpdate.create({
+        projectId: canvas,
+        roomId: room.id,
+        update: original,
+        opIds: [],
+      });
+    });
+    await Room.deleteOne({ _id: room.id });
+    const result = await run({ now: later(40) });
+    expect(result.errors).toBeGreaterThan(0);
+    expect(await Project.findById(canvas)).not.toBeNull();
+    const rows = await CanvasUpdate.find({ projectId: canvas });
+    expect(rows).toHaveLength(1);
+    expect(Buffer.from(rows[0].update)).toEqual(original);
+  });
+
+  it.each(["unknown-kind", "unknown-version", "pending"] as const)(
+    "retains %s room history byte-for-byte instead of treating it as empty",
+    async (kind) => {
+      const [ada, bo] = [await user("Ada"), await user("Bo")];
+      const room = await sharedRoom(ada, bo);
+      const canvas = room.participants[0].canvasId!;
+      const { store, bytes: base } = await open(ada, canvas);
+      const layer = store.doc.getMap<Y.Map<unknown>>("layers").get(store.layerIds()[0])!;
+      const sv = store.encodeStateVector();
+      let update: Uint8Array;
+      if (kind === "pending") {
+        store.doc.getArray("layerOrder").push([store.layerIds()[0]]);
+        const dependencySV = store.encodeStateVector();
+        store.doc.getArray("layerOrder").push([store.layerIds()[0]]);
+        update = store.encodeDiff(dependencySV);
+      } else {
+        (layer.get("ops") as Y.Array<unknown>).push([
+          {
+            id: "AAAAAAAAAAAAAAAA",
+            k: kind === "unknown-kind" ? "future" : "stroke",
+            v: 2,
+          },
+        ]);
+        update = store.encodeDiff(sv);
+      }
+      const original = [Buffer.from(base), Buffer.from(update)];
+      await canvasFixture(async () => {
+        await CanvasUpdate.deleteMany({ projectId: canvas });
+        for (const bytes of original)
+          await CanvasUpdate.create({
+            projectId: canvas,
+            roomId: room.id,
+            update: bytes,
+            opIds: [],
+          });
+      });
+      const { roomCanvasCleanupStatus } = await import("@/lib/sync/canvas-store");
+      expect(await roomCanvasCleanupStatus(new Types.ObjectId(canvas))).toBe("preserve");
+      await Room.deleteOne({ _id: room.id });
+      await run({ now: later(40) });
+      expect(await Project.findById(canvas)).not.toBeNull();
+      const rows = await CanvasUpdate.find({ projectId: canvas }).sort({ _id: 1 });
+      expect(rows.map((row) => Buffer.from(row.update))).toEqual(original);
+      // Existing closed/trash metadata must not route the same bytes through another phase.
+      await Project.updateOne(
+        { _id: canvas },
+        { $set: { roomClosedAt: new Date(0) } },
+        { timestamps: false },
+      );
+      await run({ now: later(40) });
+      await Project.updateOne(
+        { _id: canvas },
+        { $set: { deletedAt: new Date(0) } },
+        { timestamps: false },
+      );
+      await run({ now: later(40) });
+      expect(await Project.findById(canvas)).not.toBeNull();
+      const retained = await CanvasUpdate.find({ projectId: canvas }).sort({ _id: 1 });
+      expect(retained.map((row) => Buffer.from(row.update))).toEqual(original);
+    },
+  );
+
+  it.each(["deleted-array", "overwritten-ops", "overwritten-layer", "removed-layer"] as const)(
+    "preserves original rows and solo bytes containing %s history across every automatic path",
+    async (kind) => {
+      const [ada, bo] = [await user("Ada"), await user("Bo")];
+      const room = await sharedRoom(ada, bo);
+      const canvas = room.participants[0].canvasId!;
+      const { bytes: initial } = await open(ada, canvas);
+      const s = engine.createDocStore(new Y.Doc({ gc: false }));
+      s.applyRemoteUpdate(initial);
+      const parts: Uint8Array[] = [initial];
+      const off = s.onUpdate((update) => parts.push(update));
+      const layers = s.doc.getMap<Y.Map<unknown>>("layers");
+      const id = s.layerIds()[0];
+      const layer = layers.get(id)!;
+      const ops = layer.get("ops") as Y.Array<unknown>;
+      ops.push([{ id: "AAAAAAAAAAAAAAAA", k: "future", v: 2, data: "retain history" }]);
+      if (kind === "deleted-array") ops.delete(0);
+      else if (kind === "overwritten-ops") layer.set("ops", new Y.Array());
+      else if (kind === "overwritten-layer") {
+        const replacement = new Y.Map<unknown>();
+        for (const [key, value] of layer) if (key !== "ops") replacement.set(key, value);
+        replacement.set("ops", new Y.Array());
+        layers.set(id, replacement);
+      } else {
+        layers.delete(id);
+        s.doc.getArray("layerOrder").delete(0, s.doc.getArray("layerOrder").length);
+      }
+      off();
+      const state = Y.mergeUpdates(parts);
+      expect(engine.inspectDocumentState(state)).toMatchObject({
+        status: "valid",
+        unknownOperations: 0,
+        historyUnassessable: true,
+        emptyCleanup: "preserve",
+      });
+      const store = await import("@/lib/sync/canvas-store");
+      const originals = [
+        ...parts,
+        ...Array.from({ length: store.COMPACT_AT + 1 - parts.length }, () => Y.mergeUpdates([])),
+      ].map((bytes) => Buffer.from(bytes));
+      await canvasFixture(async () => {
+        await CanvasUpdate.deleteMany({ projectId: canvas });
+        for (const bytes of originals)
+          await CanvasUpdate.create({
+            projectId: canvas,
+            roomId: room.id,
+            update: bytes,
+            opIds: [],
+          });
+      });
+      const originalRows = await CanvasUpdate.find({ projectId: canvas }).sort({ _id: 1 });
+      const assertRowsUnchanged = async () => {
+        const rows = await CanvasUpdate.find({ projectId: canvas }).sort({ _id: 1 });
+        expect(rows.map((row) => String(row._id))).toEqual(
+          originalRows.map((row) => String(row._id)),
+        );
+        expect(rows.map((row) => Buffer.from(row.update))).toEqual(originals);
+      };
+      const projectId = new Types.ObjectId(canvas);
+      expect(await store.roomCanvasCleanupStatus(projectId)).toBe("preserve");
+      await store.canvasState({ _id: projectId, roomId: room.id }); // exceeds compaction threshold
+      await assertRowsUnchanged();
+      expect(await store.archiveRoomCanvas(projectId)).toBeNull();
+      await assertRowsUnchanged();
+      expect(store.withoutDeletedContent(state)).toBe(state);
+      const emptyCanvas = room.participants[1].canvasId!;
+      expect(await store.roomCanvasCleanupStatus(new Types.ObjectId(emptyCanvas))).toBe("empty");
+      await Room.deleteOne({ _id: room.id });
+      await run({ now: later(2) }); // Would delete a genuinely empty room canvas.
+      expect(await Project.findById(canvas)).not.toBeNull();
+      expect(await Project.findById(emptyCanvas)).toBeNull();
+      expect(await CanvasUpdate.exists({ projectId: emptyCanvas })).toBeNull();
+      await assertRowsUnchanged();
+      await Project.updateOne(
+        { _id: canvas },
+        {
+          $set: {
+            roomClosedAt: new Date(0),
+            deletedAt: new Date(0),
+          },
+        },
+        { timestamps: false },
+      );
+
+      const solo = await Project.create({
+        ownerId: ada.id,
+        name: "Retained history",
+        canvasWidth: 800,
+        canvasHeight: 600,
+        deletedAt: new Date(0),
+      });
+      const { packState } = await import("@/lib/sync/codec");
+      const { codec, bytes } = await packState(state);
+      await canvasFixture(() =>
+        CanvasDoc.create({
+          _id: solo._id,
+          codec,
+          state: bytes,
+          rawBytes: state.byteLength,
+          rev: 1,
+          updatedAt: new Date(0),
+          packedAt: null,
+        }),
+      );
+      expect(await store.repackSoloCanvas(solo._id)).toBeNull();
+      await run({ now: later(40) }); // Archive, solo repack and trash admission all run.
+      expect(await Project.findById(canvas)).not.toBeNull();
+      expect(await Project.findById(solo._id)).not.toBeNull();
+      await assertRowsUnchanged();
+      const saved = (await CanvasDoc.findById(solo._id))!;
+      expect(saved.rev).toBe(1);
+      expect(saved.packedAt).toBeNull();
+      expect(Buffer.from(saved.state)).toEqual(bytes);
+    },
+  );
+
+  it("packs deletion-free history into one smaller row that opens to the same drawing", async () => {
     const [ada, bo] = [await user("Ada"), await user("Bo")];
     const room = await sharedRoom(ada, bo);
     const canvas = room.participants[0].canvasId!;
@@ -228,12 +431,8 @@ describe("cold storage for quiet room canvases", () => {
       ops.push(d.op.id);
       expect((await push(ada, canvas, d.update)).status).toBe(201);
     }
-    // Erase half: their content is deleted, only their ids need to stay.
-    for (const id of ops.slice(0, 6)) {
-      const layer = store.layers()[0].id;
-      const u = change(store, () => store.transact("local", (tx) => tx.removeOp(layer, id)));
-      expect((await push(ada, canvas, u)).status).toBe(201);
-    }
+    // Deleted/overwritten content is deliberately retained by the conservative policy;
+    // this positive archive case has no such historical content to classify.
     const before = await open(bo, canvas);
     const oldSv = Y.encodeStateVectorFromUpdate(before.bytes);
     const rowsBefore = await CanvasUpdate.find({ projectId: canvas }).lean();
@@ -283,23 +482,63 @@ describe("cold storage for quiet room canvases", () => {
     const canvas = room.participants[0].canvasId!;
     const { store } = await open(ada, canvas);
     expect((await push(ada, canvas, draw(store, ada.id).update)).status).toBe(201);
-    // A stroke lands between the read and the delete: simulated by inserting it as the
-    // packed row is written.
+    // A save starts while the archive holds the owner gate. It must commit afterward,
+    // rather than being deleted with the rows consumed by the archive transaction.
     const late = draw(store, ada.id, 300);
     const create = CanvasUpdate.create.bind(CanvasUpdate);
-    const spy = vi.spyOn(CanvasUpdate, "create").mockImplementationOnce((async (doc: never) => {
-      expect((await push(ada, canvas, late.update)).status).toBe(201);
-      return create(doc);
+    let pending: Promise<Response> | undefined;
+    const spy = vi.spyOn(CanvasUpdate, "create").mockImplementationOnce((async (
+      doc: never,
+      options: never,
+    ) => {
+      pending = push(ada, canvas, late.update);
+      return create(doc, options);
     }) as never);
     const { Types } = await import("mongoose");
     expect(await archiveRoomCanvas(new Types.ObjectId(canvas))).not.toBeNull();
     spy.mockRestore();
+    expect(pending).toBeDefined();
+    expect((await pending!).status).toBe(201);
     const after = await open(bo, canvas);
     expect(JSON.stringify(content(after.bytes))).toContain(late.op.id);
   });
 });
 
 describe("solo canvases and the trash", () => {
+  it("preserves malformed solo artwork instead of repacking or automatically purging it", async () => {
+    const ada = await user("Ada");
+    const project = await Project.create({
+      ownerId: ada.id,
+      name: "Recovery",
+      canvasWidth: 100,
+      canvasHeight: 100,
+      deletedAt: new Date(Date.now() - 40 * DAY),
+    });
+    const s = engine.createDocStore();
+    s.applyRemoteUpdate(
+      initialCanvasUpdate({ width: 100, height: 100, backgroundColor: "#ffffff", ownerId: ada.id }),
+    );
+    s.doc.getMap("layers").set(s.layerIds()[0], 1);
+    const state = s.encodeDiff();
+    const { packState } = await import("@/lib/sync/codec");
+    const { codec, bytes } = await packState(state);
+    await canvasFixture(() =>
+      CanvasDoc.create({
+        _id: project._id,
+        codec,
+        state: bytes,
+        rawBytes: state.byteLength,
+        rev: 1,
+      }),
+    );
+    const result = await run({ now: later(40) });
+    expect(result.errors).toBeGreaterThan(0);
+    expect(await Project.findById(project._id)).not.toBeNull();
+    const saved = await CanvasDoc.findById(project._id);
+    expect(saved!.rev).toBe(1);
+    expect(Buffer.from(saved!.state)).toEqual(bytes);
+  });
+
   async function soloCanvas(u: U) {
     as(u);
     const res = await projectsRoute.POST(
@@ -313,7 +552,7 @@ describe("solo canvases and the trash", () => {
     return ((await res.json()) as { project: { id: string } }).project.id;
   }
 
-  it("rewrites a quiet solo canvas without deleted content; the drawing stays the same", async () => {
+  it("retains a quiet solo canvas with deletion history without repacking it", async () => {
     const ada = await user("Ada");
     const id = await soloCanvas(ada);
     // A new solo canvas starts empty; the browser gives it its first state.
@@ -341,13 +580,15 @@ describe("solo canvases and the trash", () => {
     }
     expect((await push(ada, id, all)).status).toBe(201);
     const before = await open(ada, id);
-    const raw = (await CanvasDoc.findById(id).lean())!.rawBytes;
+    const original = (await CanvasDoc.findById(id).lean())!;
 
     const r = await run({ now: later(40) });
-    expect(r).toMatchObject({ soloCanvasesPacked: 1, errors: 0 });
+    expect(r).toMatchObject({ soloCanvasesPacked: 0, errors: 0 });
     const doc = (await CanvasDoc.findById(id).lean())!;
-    expect(doc.rawBytes).toBeLessThan(raw);
-    expect(doc.packedAt).toBeInstanceOf(Date);
+    expect(doc.rawBytes).toBe(original.rawBytes);
+    expect(doc.rev).toBe(original.rev);
+    expect(Buffer.from(doc.state)).toEqual(Buffer.from(original.state));
+    expect(doc.packedAt).toBeNull();
     expect(content((await open(ada, id)).bytes)).toEqual(content(before.bytes));
     expect((await run({ now: later(41) })).soloCanvasesPacked).toBe(0);
 

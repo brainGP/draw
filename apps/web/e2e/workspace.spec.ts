@@ -128,6 +128,130 @@ test.describe("workspace (desktop)", () => {
     expect(await sample(page, b2.x + b2.width / 2 - 120, b2.y + b2.height / 2)).toBe("#ff7040");
   });
 
+  test("recovery-required canvases remain read-only without initializing or posting a replacement", async ({
+    page,
+    makeUser,
+    signIn,
+    seedProject,
+  }) => {
+    const ada = await makeUser("Ada");
+    const id = await seedProject(ada, { name: "Recovery", drawingStartedAt: new Date() });
+    await signIn(page, ada);
+    let posts = 0;
+    page.on("request", (req) => {
+      if (req.method() === "POST" && req.url().endsWith(`/api/projects/${id}/updates`)) posts++;
+    });
+    await page.route(`**/api/projects/${id}/sync`, (route) =>
+      route.fulfill({
+        status: 409,
+        contentType: "application/json",
+        body: JSON.stringify({
+          error: {
+            code: "CANVAS_RECOVERY_REQUIRED",
+            message: "This canvas needs recovery and is read-only. Its saved artwork is unchanged.",
+          },
+        }),
+      }),
+    );
+    await page.goto(`/canvas/${id}`);
+    await expect(page.getByTestId("workspace")).toHaveAttribute("data-status", "error");
+    await expect(
+      page.getByRole("alert").filter({ hasText: "This canvas needs recovery and is read-only." }),
+    ).toBeVisible();
+    await expect(page.getByRole("button", { name: "Brush (B)", exact: true })).toBeDisabled();
+    await page.reload();
+    await expect(page.getByTestId("workspace")).toHaveAttribute("data-status", "error");
+    expect(posts).toBe(0);
+  });
+
+  test("a rejected save preserves real IndexedDB artwork across recovery and reload", async ({
+    page,
+    db,
+    makeUser,
+    signIn,
+    seedProject,
+  }) => {
+    const ada = await makeUser("Ada");
+    const id = await seedProject(ada, {
+      name: "Local recovery",
+      canvasWidth: 800,
+      canvasHeight: 600,
+    });
+    await signIn(page, ada);
+    await openCanvas(page, `/canvas/${id}?e2e=1`);
+    await expect.poll(() => db.collection("canvasdocs").countDocuments({ _id: id })).toBe(1);
+    let posts = 0;
+    const refusal = {
+      error: {
+        code: "CANVAS_RECOVERY_REQUIRED",
+        message: "This canvas needs recovery and is read-only.",
+      },
+    };
+    await page.route(`**/api/projects/${id}/updates`, (route) => {
+      posts++;
+      return route.fulfill({
+        status: 409,
+        contentType: "application/json",
+        body: JSON.stringify(refusal),
+      });
+    });
+    const count = () =>
+      page.evaluate(() =>
+        (window as unknown as { __dtStudio: { opCount(): number } }).__dtStudio.opCount(),
+      );
+    const b = await canvasBox(page);
+    await drawLine(
+      page,
+      [b.x + b.width * 0.3, b.y + b.height * 0.5],
+      [b.x + b.width * 0.7, b.y + b.height * 0.5],
+    );
+    await expect.poll(count).toBe(1);
+    await expect(page.getByRole("button", { name: "Brush (B)", exact: true })).toBeDisabled();
+    await expect(page.getByTestId("save-status")).toHaveAttribute("data-state", "saved");
+    const unsent = () =>
+      page.evaluate((projectId) => localStorage.getItem(`dt-unsent:${projectId}`), id.toString());
+    expect(await unsent()).toBe("1");
+    const stroke = () =>
+      page.evaluate(() =>
+        (window as unknown as { __dtStudio: { lastStroke(): unknown } }).__dtStudio.lastStroke(),
+      );
+    const beforeReload = await stroke();
+    expect(beforeReload).not.toBeNull();
+    const updates = await page.evaluate(async (projectId) => {
+      const request = indexedDB.open(`dt-doc:${projectId}`);
+      const database = await new Promise<IDBDatabase>((resolve, reject) => {
+        request.onsuccess = () => resolve(request.result);
+        request.onerror = () => reject(request.error);
+      });
+      try {
+        const tx = database.transaction("updates", "readonly");
+        const read = tx.objectStore("updates").getAll();
+        return await new Promise<number[][]>((resolve, reject) => {
+          tx.oncomplete = () => resolve(read.result.map((bytes: Uint8Array) => Array.from(bytes)));
+          tx.onabort = () => reject(tx.error);
+        });
+      } finally {
+        database.close();
+      }
+    }, id.toString());
+    expect(updates.length).toBeGreaterThan(0);
+    expect(posts).toBe(1);
+    await page.route(`**/api/projects/${id}/sync`, (route) =>
+      route.fulfill({
+        status: 409,
+        contentType: "application/json",
+        body: JSON.stringify(refusal),
+      }),
+    );
+    await page.reload();
+    await expect(page.getByTestId("workspace")).toHaveAttribute("data-status", "error");
+    await expect.poll(count).toBe(1);
+    expect(await stroke()).toEqual(beforeReload);
+    expect(await unsent()).toBe("1");
+    await expect(page.getByRole("button", { name: "Brush (B)", exact: true })).toBeDisabled();
+    expect(posts).toBe(1); // Neither recovery nor reload submits a blank/replacement state.
+  });
+
   test("the drawing is saved online: a fresh browser opens it, and a duplicate has it too", async ({
     page,
     browser,

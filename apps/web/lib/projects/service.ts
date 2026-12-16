@@ -4,14 +4,19 @@ import { ApiError } from "@/lib/api/errors";
 import { connectDB } from "@/lib/db/connect";
 import { storage } from "@/lib/storage";
 import { Project, PROJECT_NAME_COLLATION, type ProjectDoc } from "@/models/Project";
-import { CanvasDoc } from "@/models/CanvasDoc";
-import { CanvasUpdate } from "@/models/CanvasUpdate";
 import { ProjectOpen } from "@/models/ProjectOpen";
 import { User } from "@/models/User";
 import { Room } from "@/models/Room";
 import { PARTICIPANT_COLORS } from "@/lib/rooms/constants";
 import { can, roleFor, type ProjectAction } from "./authz";
-import { MAX_PROJECTS_PER_USER, NAME_MAX, THUMBNAIL_MAX_BYTES } from "./constants";
+import { entitlementsFor, type BillingSnapshot } from "@/lib/billing/entitlements";
+import { entitlementClock } from "@/lib/billing/clock";
+import { proAt } from "@/lib/billing/gate";
+import { FREE_LIMITS, PRO_LIMITS } from "@/lib/billing/plans";
+import { MAX_COLLABORATORS, NAME_MAX, THUMBNAIL_MAX_BYTES, TRASH_KEEP_DAYS } from "./constants";
+import { canvasLimitHint, restoreBlockedMessage } from "./quota-copy";
+import { assertCopyAllowed, deleteCanvasState, type CanvasCopy } from "@/lib/sync/canvas-store";
+import { isCanvasRecoveryError } from "@/lib/sync/canvas-validation";
 import { decodeCursor, encodeCursor } from "./cursor";
 import {
   CreateProjectInput,
@@ -48,12 +53,13 @@ function escapeRegex(s: string) {
   return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
-function limitReached() {
+/** No free canvas slot. `details` carries the real numbers for the pages to explain. */
+function limitReached(limit: number, used: number) {
   return new ApiError(
     409,
     LIMIT_REACHED_CODE,
-    `You've reached the limit of ${MAX_PROJECTS_PER_USER} canvases. Delete one to create another.`,
-    { limit: MAX_PROJECTS_PER_USER },
+    canvasLimitHint(used, limit) ?? `You've reached the limit of ${limit} canvases.`,
+    { limit, used },
   );
 }
 
@@ -61,17 +67,35 @@ function limitReached() {
  * Atomically reserves one project slot. The conditional update on the user's counter is the
  * concurrency guard: under parallel creates only requests that see `projectCount < limit`
  * win; inside a transaction the loser gets a write conflict and is retried.
+ *
+ * The limit depends on the owner's plan, decided in the same single-document update: under
+ * the Free limit always, or under the Pro limit while they have Pro (`proAt`). Plan changes
+ * write this same document (lib/billing/gate.ts), so the two never commit past each other.
+ * A downgrade never removes canvases; it only stops new ones above the Free limit.
+ *
+ * `now` is the decision moment (decision-time policy, lib/billing/gate.ts): read inside each
+ * transaction attempt, just before the update that decides.
  */
 async function reserveSlot(userId: Types.ObjectId, session: ClientSession) {
+  const now = entitlementClock.now();
   const res = await User.updateOne(
-    { _id: userId, projectCount: trusted({ $lt: MAX_PROJECTS_PER_USER }) },
+    {
+      _id: userId,
+      $or: [
+        { projectCount: trusted({ $lt: FREE_LIMITS.projects }) },
+        { projectCount: trusted({ $lt: PRO_LIMITS.projects }), ...proAt(now) },
+      ],
+    },
     { $inc: { projectCount: 1 } },
     { session },
   );
   if (res.matchedCount === 0) {
-    const exists = await User.exists({ _id: userId }).session(session);
-    if (!exists) throw ApiError.unauthorized();
-    throw limitReached();
+    const u = await User.findById(userId)
+      .select({ billing: 1, projectCount: 1 })
+      .session(session)
+      .lean<{ billing?: BillingSnapshot; projectCount?: number }>();
+    if (!u) throw ApiError.unauthorized();
+    throw limitReached(entitlementsFor(u.billing, now).limits.projects, u.projectCount ?? 0);
   }
 }
 
@@ -331,15 +355,21 @@ export async function createRoomCanvases(
 ): Promise<Types.ObjectId[]> {
   const ids: Types.ObjectId[] = [];
   for (const spec of specs) {
+    // A room holds at most 16 people, so a room canvas never comes near the limit; this only
+    // fails if that invariant breaks.
+    if (spec.collaborators.length > MAX_COLLABORATORS) {
+      throw ApiError.conflict(`A canvas can be shared with at most ${MAX_COLLABORATORS} people.`);
+    }
     try {
       await reserveSlot(spec.ownerId, session);
     } catch (err) {
       if (err instanceof ApiError && err.code === LIMIT_REACHED_CODE) {
+        const limit = (err.details as { limit?: number } | undefined)?.limit;
         throw new ApiError(
           409,
           LIMIT_REACHED_CODE,
-          `${spec.ownerName || "Someone"} has no free canvas slots (${MAX_PROJECTS_PER_USER} max). They can delete a canvas, then start again.`,
-          { limit: MAX_PROJECTS_PER_USER },
+          `${spec.ownerName || "Someone"} has no free canvas slots (${limit} max). They can delete a canvas, then start again.`,
+          { limit },
         );
       }
       throw err;
@@ -386,22 +416,39 @@ export async function setRoomCollaboratorRole(
   );
 }
 
-/** Adds one person to a room canvas (joining a shared room that already started). */
+/**
+ * Adds one person to a room canvas (joining a shared room that already started, or a game
+ * opening canvases to everyone). Room canvases are bounded by the room's 16 people, so the
+ * cap here is the plan-independent Free limit, checked in the same atomic update: the push
+ * only happens while the list has fewer than MAX_COLLABORATORS entries. Already a member,
+ * the owner, or the canvas gone: nothing to do. Full: an error (that would break the
+ * room-size invariant, so it shouldn't happen).
+ */
 export async function addRoomCollaborator(
   projectId: Types.ObjectId,
   userId: Types.ObjectId,
   role: "editor" | "viewer",
   addedBy: Types.ObjectId,
 ): Promise<void> {
-  await Project.updateOne(
+  const res = await Project.updateOne(
     {
       _id: projectId,
       "collaborators.userId": trusted({ $ne: userId }),
       ownerId: trusted({ $ne: userId }),
+      [`collaborators.${MAX_COLLABORATORS - 1}`]: trusted({ $exists: false }),
     },
     { $push: { collaborators: { userId, role, addedBy, addedAt: new Date() } } },
     { timestamps: false },
   );
+  if (res.matchedCount === 1) return;
+  const full = await Project.exists({
+    _id: projectId,
+    "collaborators.userId": trusted({ $ne: userId }),
+    ownerId: trusted({ $ne: userId }),
+  });
+  if (full) {
+    throw ApiError.conflict(`A canvas can be shared with at most ${MAX_COLLABORATORS} people.`);
+  }
 }
 
 /** A project's access facts for the sync endpoints (no DTO work). Non-members get 404. */
@@ -414,10 +461,13 @@ export async function loadProjectAccess(userId: string, projectId: string, actio
 
 export async function getQuota(userId: string): Promise<QuotaDTO> {
   await connectDB();
-  const u = await User.findById(oid(userId, false)).select({ projectCount: 1 }).lean<{
-    projectCount?: number;
-  }>();
-  return { used: u?.projectCount ?? 0, limit: MAX_PROJECTS_PER_USER };
+  const u = await User.findById(oid(userId, false))
+    .select({ projectCount: 1, billing: 1 })
+    .lean<{ projectCount?: number; billing?: BillingSnapshot }>();
+  return {
+    used: u?.projectCount ?? 0,
+    limit: entitlementsFor(u?.billing, entitlementClock.now()).limits.projects,
+  };
 }
 
 export async function createProject(userId: string, raw: unknown): Promise<ProjectDTO> {
@@ -812,17 +862,20 @@ export async function renameProject(userId: string, projectId: string, raw: unkn
 
 /**
  * Copies a project into the caller's canvases (counts toward their limit). `copyArtwork`
- * (lib/sync/service.ts `copyCanvas`, passed in by the route) copies the server copy of the
- * artwork; it returns whether there was any.
+ * (lib/sync/service.ts `canvasCopier`, passed in by the route) copies the server copy of the
+ * artwork: it is read and its layers counted first, the count is checked against the new
+ * owner's layer limit in the duplicate transaction (refused: 403 LAYER_LIMIT, nothing is
+ * created), and exactly what was counted is written after. An unreadable source is copied
+ * without artwork, as before.
  */
 export async function duplicateProject(
   userId: string,
   projectId: string,
   raw: unknown,
-  copyArtwork?: (
-    src: { _id: unknown; roomId?: unknown },
-    copyId: Types.ObjectId,
-  ) => Promise<boolean>,
+  copyArtwork?: {
+    prepare: (src: { _id: unknown; roomId?: unknown }) => Promise<CanvasCopy | null>;
+    write: (copy: CanvasCopy, to: Types.ObjectId) => Promise<boolean>;
+  },
 ): Promise<ProjectDTO> {
   const input = DuplicateProjectInput.parse(raw);
   const { project: src } = await loadForAction(userId, projectId, "duplicate");
@@ -830,8 +883,17 @@ export async function duplicateProject(
   const suffix = " (copy)";
   const name = input.name ?? `${src.name.slice(0, NAME_MAX - suffix.length)}${suffix}`;
 
+  const art = copyArtwork
+    ? await copyArtwork.prepare(src).catch((err) => {
+        if (isCanvasRecoveryError(err)) throw err;
+        logWarn("duplicate: artwork not read", err);
+        return null;
+      })
+    : null;
+
   const copy = await withTxn(async (session) => {
     await reserveSlot(me, session);
+    if (art) await assertCopyAllowed(art, me, session);
     const [doc] = await Project.create(
       [
         {
@@ -853,8 +915,8 @@ export async function duplicateProject(
     const openedAt = await recordOpen(me, doc._id, session);
     return { project: doc.toObject() as LeanProject, openedAt };
   });
-  if (copyArtwork) {
-    const copied = await copyArtwork(src, copy.project._id as Types.ObjectId).catch((err) => {
+  if (copyArtwork && art) {
+    const copied = await copyArtwork.write(art, copy.project._id as Types.ObjectId).catch((err) => {
       logWarn("duplicate: artwork not copied", err);
       return false;
     });
@@ -888,20 +950,41 @@ export async function deleteProject(userId: string, projectId: string): Promise<
   });
 }
 
-/** Restores a soft-deleted project (needs a free slot). Owner only. */
+/**
+ * Restores a soft-deleted project. Owner only. Restoring adds a canvas back, so it needs a
+ * free slot like a new one (no exemption, even after a downgrade): when there is none, the
+ * error says how many to delete and how long the canvas stays in "Recently deleted"
+ * (`details.keptUntil`: at least TRASH_KEEP_DAYS after it was deleted).
+ */
 export async function restoreProject(userId: string, projectId: string): Promise<ProjectDTO> {
   const { project } = await loadForAction(userId, projectId, "restore", { allowDeleted: true });
   if (!project.deletedAt) return (await toDTOs([project], userId))[0];
-  const restored = await withTxn(async (session) => {
-    await reserveSlot(project.ownerId as Types.ObjectId, session);
-    const doc = await Project.findOneAndUpdate(
-      { _id: project._id, deletedAt: trusted({ $ne: null }) },
-      { $set: { deletedAt: null } },
-      { session, returnDocument: "after", timestamps: false },
-    ).lean<LeanProject>();
-    if (!doc) throw ApiError.conflict("Project was already restored");
-    return doc;
-  });
+  let restored: LeanProject;
+  try {
+    restored = await withTxn(async (session) => {
+      await reserveSlot(project.ownerId as Types.ObjectId, session);
+      const doc = await Project.findOneAndUpdate(
+        { _id: project._id, deletedAt: trusted({ $ne: null }) },
+        { $set: { deletedAt: null } },
+        { session, returnDocument: "after", timestamps: false },
+      ).lean<LeanProject>();
+      if (!doc) throw ApiError.conflict("Project was already restored");
+      return doc;
+    });
+  } catch (err) {
+    if (err instanceof ApiError && err.code === LIMIT_REACHED_CODE) {
+      const { limit, used } = err.details as { limit: number; used: number };
+      const keptUntil = new Date(
+        new Date(project.deletedAt).getTime() + TRASH_KEEP_DAYS * 24 * 60 * 60 * 1000,
+      );
+      throw new ApiError(409, LIMIT_REACHED_CODE, restoreBlockedMessage(used, limit), {
+        limit,
+        used,
+        keptUntil: keptUntil.toISOString(),
+      });
+    }
+    throw err;
+  }
   return (await toDTOs([restored], userId))[0];
 }
 
@@ -925,8 +1008,7 @@ export async function purgeProject(userId: string, projectId: string): Promise<v
 /** Everything a deleted project leaves behind: opens, artwork (room history or solo document), files. */
 async function removeProjectData(projectId: Types.ObjectId) {
   await ProjectOpen.deleteMany({ projectId });
-  await CanvasUpdate.deleteMany({ projectId });
-  await CanvasDoc.deleteOne({ _id: projectId });
+  await deleteCanvasState(projectId);
   // The project no longer exists, so no file of it can be referenced: remove them all,
   // including any left by an upload that lost a race. In-flight uploads fail their
   // reference update and delete their own file.

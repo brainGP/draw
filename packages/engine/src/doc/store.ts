@@ -132,6 +132,11 @@ const LAYER_PROP_KEYS = [
   "kind",
 ] as const;
 
+const REQUIRED_LAYER_FIELDS = new Set<string>([
+  ...LAYER_PROP_KEYS.filter((key) => key !== "kind"),
+  "ops",
+]);
+
 export class YDocStore {
   readonly doc: Y.Doc;
   private readonly metaMap: Y.Map<unknown>;
@@ -153,6 +158,19 @@ export class YDocStore {
     this.undoManager = new Y.UndoManager([this.layerOrder, this.layersMap], {
       trackedOrigins: new Set([ORIGINS.local]),
       captureTimeout: 0,
+      // Yjs restores old values before deleting the undo step's insertions. With
+      // concurrent map writes it may decline restoration to preserve remote changes,
+      // yet still delete the current value. Required fields must never become absent.
+      // A successful restoration has already marked that insertion deleted. Whole-layer
+      // removals and operation-array edits remain undoable through their own items.
+      deleteFilter: (item) =>
+        item.deleted ||
+        !(
+          item.parent instanceof Y.Map &&
+          item.parent.parent === this.layersMap &&
+          item.parentSub !== null &&
+          REQUIRED_LAYER_FIELDS.has(item.parentSub)
+        ),
     });
     this.undoManager.on("stack-item-added", () => {
       const stack = this.undoManager.undoStack;

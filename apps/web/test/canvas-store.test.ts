@@ -1,0 +1,852 @@
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { ESLint } from "eslint";
+import mongoose, { Types } from "mongoose";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import * as Y from "yjs";
+import type { CurrentUser } from "@/lib/auth/session";
+import { CanvasDoc } from "@/models/CanvasDoc";
+import { CanvasUpdate } from "@/models/CanvasUpdate";
+import { Project } from "@/models/Project";
+import { User } from "@/models/User";
+import { CanvasWriteOutsideStoreError, runCanvasWrite } from "@/lib/sync/canvas-write-guard";
+import { canvasFixture, makeUser, startReplSet, takeCanvasWrites } from "./helpers/replset";
+
+/**
+ * Stage C2: layer limits on stored canvases, and the canvas store as the only writer of
+ * canvas state. Real services and routes against an isolated replica set.
+ */
+const currentUser = vi.hoisted(() => ({ value: null as CurrentUser | null }));
+vi.mock("@/lib/auth/session", () => ({
+  getCurrentUser: async () => currentUser.value,
+  requireUser: async () => currentUser.value,
+}));
+vi.mock("next/server", async (orig) => ({
+  ...(await orig<typeof import("next/server")>()),
+  connection: async () => {},
+}));
+
+const engine = await import("@drawtogether/engine");
+const store = await import("@/lib/sync/canvas-store");
+const { liveLayerCount, layersOf, layersBeforeAfter } = await import("@/lib/sync/layer-count");
+const { initialCanvasUpdate } = await import("@/lib/sync/init-doc");
+const { packState } = await import("@/lib/sync/codec");
+const { LAYER_FLOOR } = await import("@/lib/billing/layers");
+const { FREE_LIMITS, PRO_LIMITS } = await import("@/lib/billing/plans");
+const updates = await import("@/app/api/projects/[id]/updates/route");
+const duplicate = await import("@/app/api/projects/[id]/duplicate/route");
+
+type Store = ReturnType<typeof engine.createDocStore>;
+const LIMIT = FREE_LIMITS.layers;
+const ORIGIN = "http://localhost:3000";
+const ctx = (id: string) => ({ params: Promise.resolve({ id }) });
+
+function req(p: string, init: RequestInit & { bytes?: Uint8Array } = {}) {
+  const headers = new Headers(init.headers);
+  headers.set("host", "localhost:3000");
+  if (init.method && init.method !== "GET") headers.set("origin", ORIGIN);
+  let body = init.body;
+  if (init.bytes !== undefined) {
+    headers.set("content-type", "application/octet-stream");
+    body = init.bytes as BodyInit;
+  }
+  return new Request(ORIGIN + p, { ...init, headers, body });
+}
+
+/* ----------------------------------------------------------- engine helpers */
+
+function blank(author: string): Store {
+  const s = engine.createDocStore();
+  s.initialize(
+    { width: 400, height: 300, background: { color: 0xffffff, transparent: false }, createdAt: 0 },
+    { name: "Layer 1", createdBy: author },
+  );
+  return s;
+}
+
+/** A device copy loaded from `state`. */
+function device(state: Uint8Array | null): Store {
+  const s = engine.createDocStore();
+  if (state && state.byteLength) s.applyRemoteUpdate(state);
+  return s;
+}
+
+/** The local updates `fn` makes, merged. */
+function change(s: Store, fn: () => void): Uint8Array {
+  const sent: Uint8Array[] = [];
+  const off = s.onUpdate((u, remote) => {
+    if (!remote) sent.push(u);
+  });
+  fn();
+  off();
+  return sent.length ? Y.mergeUpdates(sent) : Y.mergeUpdates([]);
+}
+
+const addLayer = (s: Store, by: string) =>
+  change(s, () => s.transact("local", (tx) => void tx.addLayer({ name: "L", createdBy: by })));
+const deleteLayer = (s: Store, id: string) =>
+  change(s, () => s.transact("local", (tx) => tx.deleteLayer(id)));
+function draw(s: Store, by: string, x = 0) {
+  const op = engine.lassoFillOp([x, 0, x + 50, 0, x + 50, 50, x, 50], 0x3366ff, by)!;
+  return change(s, () => s.transact("local", (tx) => tx.addOp(s.layers()[0].id, op)));
+}
+/** A canvas with `n` live layers (one device, so the engine's own cap holds). */
+function withLayers(n: number, by: string): Store {
+  const s = blank(by);
+  for (let i = 1; i < n; i++) addLayer(s, by);
+  return s;
+}
+const full = (s: Store) => s.encodeDiff();
+
+/** Two devices each adding one layer to the same `n`-layer canvas: n + 2 layers merged. */
+function overLimitState(n: number, by: string) {
+  const base = full(withLayers(n, by));
+  const [a, b] = [device(base), device(base)];
+  addLayer(a, by);
+  addLayer(b, by);
+  return Y.mergeUpdates([full(a), full(b)]);
+}
+
+/* ------------------------------------------------------------------- pure */
+
+describe("counting layers (no database)", () => {
+  it("counts exactly as the engine does, on random edits by several devices", () => {
+    for (let seed = 1; seed <= 25; seed++) {
+      const rnd = engine.mulberry32(seed);
+      const pick = <T>(xs: T[]) => xs[Math.floor(rnd() * xs.length)];
+      const base = full(withLayers(1 + Math.floor(rnd() * 8), "u1"));
+      const devices = [device(base), device(base), device(base)];
+      // Fix CRDT tie-breaking as well as operation selection so a failing seed reproduces.
+      devices.forEach((d, i) => {
+        d.doc.clientID = seed * 10 + i + 1;
+      });
+      for (let step = 0; step < 120; step++) {
+        const d = pick(devices);
+        const r = rnd();
+        try {
+          if (r < 0.3) addLayer(d, "u1");
+          else if (r < 0.45 && d.layers().length > 1) deleteLayer(d, pick(d.layers()).id);
+          else if (r < 0.55) d.undo();
+          else if (r < 0.62) d.redo();
+          else if (r < 0.7 && d.layers().length > 1) {
+            const id = pick(d.layers()).id;
+            change(d, () => d.transact("local", (tx) => tx.moveLayer(id, 0)));
+          } else if (r < 0.8) {
+            const id = pick(d.layers()).id;
+            change(d, () =>
+              d.transact("local", (tx) => tx.updateLayer(id, { visible: rnd() < 0.5 })),
+            );
+          } else if (r < 0.9) draw(d, "u1", step);
+          else {
+            const other = pick(devices);
+            if (other !== d) d.applyRemoteUpdate(other.encodeDiff(d.encodeStateVector()));
+          }
+        } catch (err) {
+          if (!(err instanceof engine.DocValidationError)) throw err;
+        }
+        const inspected = engine.inspectDocumentState(full(d), { allowEmpty: true });
+        expect(inspected, JSON.stringify({ seed, step, issue: inspected.issue })).toMatchObject({
+          status: "valid",
+        });
+        expect(liveLayerCount(d.doc)).toBe(d.layerIds().length);
+      }
+      const merged = device(Y.mergeUpdates(devices.map(full)));
+      expect(liveLayerCount(merged.doc)).toBe(merged.layerIds().length);
+      expect(layersOf(full(merged))).toBe(merged.layerIds().length);
+    }
+  });
+
+  it("a room canvas's first state, made on the server, has exactly 1 layer", () => {
+    const first = initialCanvasUpdate({
+      width: 800,
+      height: 600,
+      backgroundColor: "#ffffff",
+      ownerId: new Types.ObjectId().toString(),
+    });
+    expect(layersOf(first)).toBe(1);
+  });
+
+  it("counts complete drawing and property updates without a classification exemption", () => {
+    const s = withLayers(3, "u1");
+    const baseline = full(s);
+    expect(layersBeforeAfter(baseline, draw(s, "u1"))).toEqual({ before: 3, after: 3 });
+    // The addition follows the drawing in this client's clock; include that dependency.
+    const afterDrawing = full(s);
+    expect(layersBeforeAfter(afterDrawing, addLayer(s, "u1"))).toEqual({ before: 3, after: 4 });
+    const id = s.layers()[1].id;
+    const beforeDelete = full(s);
+    expect(layersBeforeAfter(beforeDelete, deleteLayer(s, id))).toEqual({ before: 4, after: 3 });
+  });
+
+  it("the floor is the smallest limit of any plan, and Pro stays at 64", () => {
+    expect(LAYER_FLOOR).toBe(Math.min(FREE_LIMITS.layers, PRO_LIMITS.layers));
+    expect(PRO_LIMITS.layers).toBe(64);
+  });
+
+  it("rewrites without deleted content never add layers (property), and the check refuses one that would", () => {
+    for (let seed = 1; seed <= 15; seed++) {
+      const rnd = engine.mulberry32(seed * 7);
+      const s = withLayers(2 + Math.floor(rnd() * 10), "u1");
+      for (let i = 0; i < 40; i++) {
+        const r = rnd();
+        if (r < 0.3 && s.layers().length > 1) deleteLayer(s, s.layers()[0].id);
+        else if (r < 0.5) s.undo();
+        else if (r < 0.6) s.redo();
+        else draw(s, "u1", i);
+      }
+      const state = full(s);
+      const lean = store.withoutDeletedContent(state);
+      expect(layersOf(lean)).toBe(layersOf(state));
+      expect(() => store.assertNoNewLayers(state, lean, "test")).not.toThrow();
+    }
+    const fewer = full(withLayers(2, "u1"));
+    const more = full(withLayers(3, "u1"));
+    expect(() => store.assertNoNewLayers(fewer, more, "test")).toThrow(/3 layers/);
+  });
+});
+
+/* ---------------------------------------------------------------- database */
+
+let db: Awaited<ReturnType<typeof startReplSet>>;
+beforeAll(async () => {
+  db = await startReplSet("drawtogether_canvas_store_test");
+}, 120_000);
+afterAll(async () => {
+  await db?.stop();
+});
+beforeEach(async () => {
+  await db.reset();
+  takeCanvasWrites();
+});
+
+async function person(name: string): Promise<CurrentUser> {
+  const id = await makeUser(name, 1);
+  return { id, name, email: `${name.toLowerCase()}@example.com`, image: null, username: null };
+}
+async function soloCanvas(owner: CurrentUser) {
+  const p = await Project.create({
+    ownerId: owner.id,
+    name: "Solo",
+    canvasWidth: 400,
+    canvasHeight: 300,
+  });
+  return p._id;
+}
+async function save(u: CurrentUser, id: Types.ObjectId, bytes: Uint8Array) {
+  currentUser.value = u;
+  return updates.POST(
+    req(`/api/projects/${id}/updates`, { method: "POST", bytes }),
+    ctx(id.toString()),
+  );
+}
+async function storedSolo(id: Types.ObjectId) {
+  return (await store.readSoloCanvas(id))!.state;
+}
+/** Stores a solo canvas state as is (a fixture: e.g. one already over the limit). */
+async function storeSolo(id: Types.ObjectId, state: Uint8Array) {
+  const { codec, bytes } = await packState(state);
+  await canvasFixture(() =>
+    CanvasDoc.create({ _id: id, codec, state: bytes, rawBytes: state.byteLength, rev: 1 }),
+  );
+}
+const gateOf = async (u: CurrentUser) =>
+  ((await User.findById(u.id).lean()) as { entitlementGate?: number } | null)?.entitlementGate ?? 0;
+async function errorCode(res: Response) {
+  return ((await res.json()) as { error?: { code?: string } }).error?.code;
+}
+
+describe("solo canvases (every save counted exactly)", () => {
+  it("saves layers up to the limit; one more is refused with LAYER_LIMIT and nothing is stored", async () => {
+    const ada = await person("Ada");
+    const id = await soloCanvas(ada);
+    const s = withLayers(LIMIT - 1, ada.id);
+    expect((await save(ada, id, full(s))).status).toBe(201);
+    const at63 = full(s);
+    const gate = await gateOf(ada);
+    // Reaching 64 needs no plan decision (every plan allows it): no gate taken.
+    const sv = s.encodeStateVector();
+    addLayer(s, ada.id);
+    expect((await save(ada, id, s.encodeDiff(sv))).status).toBe(201);
+    expect(await gateOf(ada)).toBe(gate);
+    expect(layersOf(await storedSolo(id))).toBe(LIMIT);
+
+    // Another device, offline on the 63-layer copy, also added one: 65 once merged.
+    const late = device(at63);
+    const lateSv = late.encodeStateVector();
+    addLayer(late, ada.id);
+    const res = await save(ada, id, late.encodeDiff(lateSv));
+    expect(res.status).toBe(403);
+    expect(await errorCode(res)).toBe("LAYER_LIMIT");
+    // (Above the floor the plan is decided through the gate; the refusal aborts that
+    // transaction, so the gate counter is rolled back with it.)
+    expect(await gateOf(ada)).toBe(gate);
+    expect(layersOf(await storedSolo(id))).toBe(LIMIT);
+  });
+
+  it("two devices racing to add the 64th layer: exactly one is stored", async () => {
+    const ada = await person("Ada");
+    const id = await soloCanvas(ada);
+    const base = full(withLayers(LIMIT - 1, ada.id));
+    expect((await save(ada, id, base)).status).toBe(201);
+    const [a, b] = [device(base), device(base)];
+    const sv = a.encodeStateVector();
+    addLayer(a, ada.id);
+    addLayer(b, ada.id);
+    const results = await Promise.all([
+      save(ada, id, a.encodeDiff(sv)),
+      save(ada, id, b.encodeDiff(sv)),
+    ]);
+    expect(results.map((r) => r.status).sort()).toEqual([201, 403]);
+    expect(layersOf(await storedSolo(id))).toBe(LIMIT);
+  });
+
+  it("a canvas already over the limit keeps everything and keeps saving; only additions are refused", async () => {
+    const ada = await person("Ada");
+    const id = await soloCanvas(ada);
+    const over = overLimitState(LIMIT - 1, ada.id); // 65
+    await storeSolo(id, over);
+    const d = device(over);
+    expect(d.layers().length).toBe(LIMIT + 1);
+    let sv = d.encodeStateVector();
+    draw(d, ada.id);
+    expect((await save(ada, id, d.encodeDiff(sv))).status).toBe(201); // drawing: not a rise
+    expect(layersOf(await storedSolo(id))).toBe(LIMIT + 1); // nothing taken away
+
+    sv = d.encodeStateVector();
+    deleteLayer(d, d.layers()[1].id);
+    expect((await save(ada, id, d.encodeDiff(sv))).status).toBe(201); // 64
+    // Undo of that delete brings it back: a rise to 65, refused.
+    sv = d.encodeStateVector();
+    change(d, () => d.undo());
+    expect(d.layers().length).toBe(LIMIT + 1);
+    const res = await save(ada, id, d.encodeDiff(sv));
+    expect(res.status).toBe(403);
+    expect(layersOf(await storedSolo(id))).toBe(LIMIT);
+  });
+
+  it("random concurrent edits from several devices never leave more layers than the limit (property)", async () => {
+    let refused = 0;
+    for (let seed = 1; seed <= 4; seed++) {
+      await db.reset();
+      takeCanvasWrites();
+      const ada = await person(`Ada${seed}`);
+      const id = await soloCanvas(ada);
+      expect((await save(ada, id, full(withLayers(LIMIT - 4, ada.id)))).status).toBe(201);
+      const rnd = engine.mulberry32(seed * 101);
+      for (let round = 0; round < 5; round++) {
+        const server = await storedSolo(id);
+        const devices = [device(server), device(server), device(server)];
+        const sv = devices[0].encodeStateVector();
+        for (const d of devices) {
+          for (let i = 0; i < 3; i++) {
+            const r = rnd();
+            try {
+              if (r < 0.5) addLayer(d, ada.id);
+              else if (r < 0.65 && d.layers().length > 1) deleteLayer(d, d.layers()[0].id);
+              else if (r < 0.8) d.undo();
+              else draw(d, ada.id, i);
+            } catch (err) {
+              if (!(err instanceof engine.DocValidationError)) throw err;
+            }
+          }
+        }
+        const res = await Promise.all(devices.map((d) => save(ada, id, d.encodeDiff(sv))));
+        for (const r of res) {
+          expect([201, 403]).toContain(r.status);
+          if (r.status === 403) refused++;
+        }
+        expect(layersOf(await storedSolo(id))).toBeLessThanOrEqual(LIMIT);
+      }
+    }
+    expect(refused).toBeGreaterThan(0); // the property was exercised at the limit
+  });
+});
+
+describe("room canvases (every update validated under the owner gate)", () => {
+  async function room(owner: CurrentUser) {
+    const roomId = new Types.ObjectId();
+    const project = await Project.create({
+      ownerId: owner.id,
+      roomId,
+      name: "Room",
+      canvasWidth: 400,
+      canvasHeight: 300,
+    });
+    return { projectId: project._id, roomId };
+  }
+  async function append(
+    where: { projectId: Types.ObjectId; roomId: Types.ObjectId },
+    owner: CurrentUser,
+    update: Uint8Array,
+  ) {
+    return store.appendRoomUpdate({
+      ...where,
+      ownerId: new Types.ObjectId(owner.id),
+      userId: owner.id,
+      update,
+      opIds: [],
+    });
+  }
+  const roomState = (projectId: Types.ObjectId) =>
+    store.canvasState({ _id: projectId, roomId: new Types.ObjectId() });
+
+  it("drawing and layer changes both take the gate and validate their resulting state", async () => {
+    const ada = await person("Ada");
+    const w = await room(ada);
+    const s = withLayers(LIMIT - 1, ada.id);
+    await append(w, ada, full(s));
+    const at63 = full(s);
+    const gate = await gateOf(ada);
+    await append(w, ada, draw(s, ada.id));
+    expect(await gateOf(ada)).toBe(gate + 1);
+    await append(w, ada, addLayer(s, ada.id)); // 64: allowed, counted under the gate
+    expect(await gateOf(ada)).toBe(gate + 2);
+    // Someone else's copy from before that addition adds one too: 65 once merged.
+    await expect(append(w, ada, addLayer(device(at63), ada.id))).rejects.toMatchObject({
+      code: "LAYER_LIMIT",
+    });
+    expect(layersOf(await roomState(w.projectId))).toBe(LIMIT);
+  });
+
+  it("concurrent layer additions from several people: the total never passes the limit", async () => {
+    const ada = await person("Ada");
+    const w = await room(ada);
+    const base = full(withLayers(LIMIT - 2, ada.id));
+    await append(w, ada, base);
+    const adds = Array.from({ length: 5 }, () => addLayer(device(base), ada.id));
+    const results = await Promise.allSettled(adds.map((u) => append(w, ada, u)));
+    expect(results.filter((r) => r.status === "fulfilled")).toHaveLength(2);
+    for (const r of results) {
+      if (r.status === "rejected") expect(r.reason).toMatchObject({ code: "LAYER_LIMIT" });
+    }
+    expect(layersOf(await roomState(w.projectId))).toBe(LIMIT);
+  });
+
+  it("keeps repeated delivery idempotent in the persisted document", async () => {
+    const ada = await person("Ada");
+    const w = await room(ada);
+    const s = blank(ada.id);
+    await append(w, ada, full(s));
+    const update = draw(s, ada.id);
+    await append(w, ada, update);
+    await append(w, ada, update); // A retry after the response was lost.
+    const opened = device(await roomState(w.projectId));
+    expect(opened.layers()).toHaveLength(1);
+    expect(opened.ops(opened.layerIds()[0])).toHaveLength(1);
+    expect(engine.inspectDocument(opened.doc).status).toBe("valid");
+    // Storage is append-only, not an exactly-once transport; Yjs deduplicates the state.
+    expect(await CanvasUpdate.countDocuments({ projectId: w.projectId })).toBe(3);
+  });
+
+  it("undo of a layer delete past the limit is refused, though it carries no layer marker", async () => {
+    const ada = await person("Ada");
+    const w = await room(ada);
+    const s = withLayers(LIMIT, ada.id);
+    await append(w, ada, full(s));
+    await append(w, ada, deleteLayer(s, s.layers()[3].id)); // 63
+    const other = device(await roomState(w.projectId));
+    await append(w, ada, addLayer(other, ada.id)); // 64 again
+    await expect(
+      append(
+        w,
+        ada,
+        change(s, () => s.undo()),
+      ),
+    ).rejects.toMatchObject({
+      code: "LAYER_LIMIT",
+    });
+    expect(layersOf(await roomState(w.projectId))).toBe(LIMIT);
+  });
+
+  it.each([false, true])(
+    "validates dependency resolution in either delivery order (reversed=%s)",
+    async (reversed) => {
+      const ada = await person("Ada");
+      const w = await room(ada);
+      const base = full(withLayers(LIMIT - 1, ada.id));
+      await append(w, ada, base);
+      const delayed = device(base);
+      const drawing = draw(delayed, ada.id);
+      const addition = addLayer(delayed, ada.id);
+      await append(w, ada, addLayer(device(base), ada.id));
+      const count = await CanvasUpdate.countDocuments({ projectId: w.projectId });
+      if (reversed) {
+        await append(w, ada, drawing);
+        await expect(append(w, ada, addition)).rejects.toMatchObject({ code: "LAYER_LIMIT" });
+      } else {
+        // Out-of-order legitimate changes may remain pending, but activation is always checked.
+        await append(w, ada, addition);
+        await expect(append(w, ada, drawing)).rejects.toMatchObject({ code: "LAYER_LIMIT" });
+      }
+      expect(layersOf(await roomState(w.projectId))).toBe(LIMIT);
+      expect(await CanvasUpdate.countDocuments({ projectId: w.projectId })).toBe(count + 1);
+    },
+  );
+
+  it("accepts pending changes once their dependencies produce a valid in-limit state", async () => {
+    const ada = await person("Ada");
+    const w = await room(ada);
+    const base = full(withLayers(LIMIT - 1, ada.id));
+    await append(w, ada, base);
+    const delayed = device(base);
+    const drawing = draw(delayed, ada.id);
+    const addition = addLayer(delayed, ada.id);
+    await append(w, ada, addition);
+    await append(w, ada, drawing);
+    expect(layersOf(await roomState(w.projectId))).toBe(LIMIT);
+  });
+
+  it("evaluates delayed undo restoration against the complete resulting state", async () => {
+    const ada = await person("Ada");
+    const w = await room(ada);
+    const s = withLayers(LIMIT, ada.id);
+    deleteLayer(s, s.layerIds()[1]);
+    await append(w, ada, full(s));
+    await append(w, ada, addLayer(device(full(s)), ada.id));
+    const op = engine.lassoFillOp([0, 0, 20, 0, 20, 20], 0, ada.id)!;
+    const drawing = change(s, () =>
+      s.doc.transact(() => {
+        const first = s.doc.getMap<Y.Map<unknown>>("layers").get(s.layerIds()[0])!;
+        (first.get("ops") as Y.Array<unknown>).push([op]);
+      }, "untracked-drawing"),
+    );
+    const restoration = change(s, () => s.undo());
+    // Intermediate delivery can be rejected as incomplete or accepted as pending. In
+    // either case no accepted sequence may activate a 65th layer.
+    const first = await Promise.allSettled([append(w, ada, restoration)]);
+    if (first[0].status === "fulfilled") {
+      await expect(append(w, ada, drawing)).rejects.toMatchObject({ code: "LAYER_LIMIT" });
+    } else {
+      expect(first[0].reason).toMatchObject({ code: "INVALID_CANVAS_STRUCTURE" });
+      await append(w, ada, drawing);
+      await expect(append(w, ada, restoration)).rejects.toMatchObject({ code: "LAYER_LIMIT" });
+    }
+    expect(layersOf(await roomState(w.projectId))).toBe(LIMIT);
+  });
+
+  it("serializes concurrent drawing and additions without losing accepted operations", async () => {
+    const ada = await person("Ada");
+    const w = await room(ada);
+    const base = full(withLayers(LIMIT - 1, ada.id));
+    await append(w, ada, base);
+    const results = await Promise.allSettled([
+      append(w, ada, draw(device(base), ada.id)),
+      append(w, ada, addLayer(device(base), ada.id)),
+      append(w, ada, addLayer(device(base), ada.id)),
+    ]);
+    expect(results.filter((r) => r.status === "fulfilled")).toHaveLength(2);
+    const opened = device(await roomState(w.projectId));
+    expect(opened.layers()).toHaveLength(LIMIT);
+    expect(opened.layers().reduce((n, l) => n + opened.ops(l.id).length, 0)).toBe(1);
+  });
+
+  it("rejects malformed layer values, required fields and operations without persisting", async () => {
+    const ada = await person("Ada");
+    const w = await room(ada);
+    const base = full(blank(ada.id));
+    await append(w, ada, base);
+    const cases: ((s: Store) => void)[] = [
+      (s) => s.doc.getMap("layers").set(s.layerIds()[0], 1),
+      (s) => s.doc.getMap<Y.Map<unknown>>("layers").get(s.layerIds()[0])!.delete("ops"),
+      (s) => s.doc.getMap<Y.Map<unknown>>("layers").get(s.layerIds()[0])!.set("deleted", {}),
+      (s) =>
+        (
+          s.doc
+            .getMap<Y.Map<unknown>>("layers")
+            .get(s.layerIds()[0])!
+            .get("ops") as Y.Array<unknown>
+        ).push([{ id: "AAAAAAAAAAAAAAAA", k: "stroke", v: 1, by: ada.id }]),
+    ];
+    const gate = await gateOf(ada);
+    const count = await CanvasUpdate.countDocuments({ projectId: w.projectId });
+    for (const edit of cases) {
+      const s = device(base);
+      edit(s);
+      await expect(append(w, ada, full(s))).rejects.toMatchObject({
+        code: "INVALID_CANVAS_STRUCTURE",
+      });
+      expect(Buffer.from(await roomState(w.projectId))).toEqual(Buffer.from(base));
+      expect(await gateOf(ada)).toBe(gate);
+      expect(await CanvasUpdate.countDocuments({ projectId: w.projectId })).toBe(count);
+    }
+  });
+
+  it("preserves malformed stored bytes and refuses ordinary repair attempts and rewrites", async () => {
+    const ada = await person("Ada");
+    const w = await room(ada);
+    const s = blank(ada.id);
+    const id = s.layerIds()[0];
+    const map = s.doc.getMap<Y.Map<unknown>>("layers").get(id)!;
+    map.delete("name");
+    const original = Buffer.from(full(s));
+    await canvasFixture(() => CanvasUpdate.create({ ...w, update: original }));
+    map.set("name", "Repaired");
+    await expect(append(w, ada, full(s))).rejects.toMatchObject({
+      code: "CANVAS_RECOVERY_REQUIRED",
+    });
+    await expect(store.archiveRoomCanvas(w.projectId)).rejects.toMatchObject({
+      code: "CANVAS_RECOVERY_REQUIRED",
+    });
+    await expect(roomState(w.projectId)).rejects.toMatchObject({
+      code: "CANVAS_RECOVERY_REQUIRED",
+    });
+    const rows = await CanvasUpdate.find({ projectId: w.projectId });
+    expect(rows).toHaveLength(1);
+    expect(Buffer.from(rows[0].update)).toEqual(original);
+  });
+
+  it("allows non-increasing changes to valid grandfathered room content", async () => {
+    const ada = await person("Ada");
+    const w = await room(ada);
+    const original = overLimitState(LIMIT - 1, ada.id);
+    await canvasFixture(() => CanvasUpdate.create({ ...w, update: Buffer.from(original) }));
+    const s = device(original);
+    await append(w, ada, draw(s, ada.id));
+    expect(layersOf(await roomState(w.projectId))).toBe(LIMIT + 1);
+    await append(w, ada, deleteLayer(s, s.layerIds()[1]));
+    await expect(
+      append(
+        w,
+        ada,
+        change(s, () => s.undo()),
+      ),
+    ).rejects.toMatchObject({ code: "LAYER_LIMIT" });
+    expect(layersOf(await roomState(w.projectId))).toBe(LIMIT);
+  });
+
+  it("repeats the owner decision and state read after a transient transaction interruption", async () => {
+    const ada = await person("Ada");
+    const w = await room(ada);
+    const gate = vi.spyOn(User, "findOneAndUpdate");
+    const find = vi.spyOn(CanvasUpdate, "find").mockImplementationOnce(() => {
+      throw new mongoose.mongo.MongoServerError({
+        message: "test retry",
+        code: 112,
+        errorLabels: ["TransientTransactionError"],
+      });
+    });
+    try {
+      await append(w, ada, full(blank(ada.id)));
+      expect(find.mock.calls.length).toBeGreaterThanOrEqual(2);
+      expect(gate.mock.calls.length).toBeGreaterThanOrEqual(2);
+      expect(await CanvasUpdate.countDocuments({ projectId: w.projectId })).toBe(1);
+    } finally {
+      find.mockRestore();
+      gate.mockRestore();
+    }
+  });
+
+  it("rejects missing or mismatched owners before an append", async () => {
+    const ada = await person("Ada");
+    const bo = await person("Bo");
+    const w = await room(ada);
+    await expect(append(w, bo, full(blank(bo.id)))).rejects.toMatchObject({ status: 404 });
+    await User.deleteOne({ _id: ada.id });
+    await expect(append(w, ada, full(blank(ada.id)))).rejects.toMatchObject({ status: 404 });
+    expect(await CanvasUpdate.countDocuments({ projectId: w.projectId })).toBe(0);
+  });
+
+  it("rolls back an interrupted compaction and then compacts the same valid history", async () => {
+    const ada = await person("Ada");
+    const w = await room(ada);
+    const state = full(blank(ada.id));
+    await canvasFixture(() =>
+      CanvasUpdate.insertMany(
+        Array.from({ length: store.COMPACT_AT + 1 }, () => ({ ...w, update: Buffer.from(state) })),
+      ),
+    );
+    const gate = await gateOf(ada);
+    const deletion = vi.spyOn(CanvasUpdate, "deleteMany").mockImplementationOnce(() => {
+      throw new Error("compaction interrupted");
+    });
+    try {
+      expect(layersOf(await roomState(w.projectId))).toBe(1);
+      expect(await CanvasUpdate.countDocuments({ projectId: w.projectId })).toBe(
+        store.COMPACT_AT + 1,
+      );
+      expect(await gateOf(ada)).toBe(gate);
+    } finally {
+      deletion.mockRestore();
+    }
+    expect(layersOf(await roomState(w.projectId))).toBe(1);
+    expect(await CanvasUpdate.countDocuments({ projectId: w.projectId })).toBe(1);
+  });
+});
+
+describe("duplicating a canvas (E3)", () => {
+  async function dup(u: CurrentUser, id: Types.ObjectId) {
+    currentUser.value = u;
+    return duplicate.POST(
+      req(`/api/projects/${id}/duplicate`, { method: "POST" }),
+      ctx(id.toString()),
+    );
+  }
+
+  it("copies a canvas within the limit, artwork included", async () => {
+    const ada = await person("Ada");
+    const id = await soloCanvas(ada);
+    expect((await save(ada, id, full(withLayers(LIMIT, ada.id)))).status).toBe(201);
+    const res = await dup(ada, id);
+    expect(res.status).toBe(201);
+    const copyId = new Types.ObjectId(
+      ((await res.json()) as { project: { id: string } }).project.id,
+    );
+    expect(layersOf(await storedSolo(copyId))).toBe(LIMIT);
+  });
+
+  it("refuses a canvas with more layers than the new owner's limit, and creates nothing", async () => {
+    const ada = await person("Ada");
+    const id = await soloCanvas(ada);
+    await storeSolo(id, overLimitState(LIMIT - 1, ada.id));
+    const projects = await Project.countDocuments({});
+    const count = (await User.findById(ada.id).lean())!.projectCount;
+    const res = await dup(ada, id);
+    expect(res.status).toBe(403);
+    expect(await errorCode(res)).toBe("LAYER_LIMIT");
+    expect(await Project.countDocuments({})).toBe(projects);
+    expect((await User.findById(ada.id).lean())!.projectCount).toBe(count);
+  });
+});
+
+describe("only the canvas store writes canvas state", () => {
+  it("every store write runs in its own category, as seen by the driver", async () => {
+    const ada = await person("Ada");
+    const id = await soloCanvas(ada);
+    const owner = new Types.ObjectId(ada.id);
+    const s = blank(ada.id);
+    await store.saveSoloState({ projectId: id, ownerId: owner, userId: ada.id, update: full(s) });
+    const w = { projectId: new Types.ObjectId(), roomId: new Types.ObjectId() };
+    await Project.create({
+      _id: w.projectId,
+      roomId: w.roomId,
+      ownerId: owner,
+      name: "Room",
+      canvasWidth: 400,
+      canvasHeight: 300,
+    });
+    await mongoose.connection.transaction((session) =>
+      store.seedRoomCanvases(
+        [
+          {
+            ...w,
+            by: owner,
+            width: 400,
+            height: 300,
+            backgroundColor: "#ffffff",
+            createdAt: new Date(),
+          },
+        ],
+        session,
+      ),
+    );
+    await store.appendRoomUpdate({
+      ...w,
+      ownerId: owner,
+      userId: ada.id,
+      update: draw(device(await store.canvasState({ _id: w.projectId, roomId: w.roomId })), ada.id),
+      opIds: [],
+    });
+    await store.archiveRoomCanvas(w.projectId);
+    await store.clearCanvasAuthor(owner);
+    await store.deleteCanvasState(id);
+    const seen = takeCanvasWrites();
+    expect(seen.every((x) => x.ctx !== null)).toBe(true);
+    const byFn = new Map(seen.map((x) => [x.ctx!.fn, x.ctx!.category]));
+    expect(Object.fromEntries(byFn)).toEqual({
+      saveSoloState: "gated",
+      seedRoomCanvases: "fixed",
+      appendRoomUpdate: "gated",
+      archiveRoomCanvas: "non-increasing",
+      clearCanvasAuthor: "metadata",
+      deleteCanvasState: "delete",
+    });
+  });
+
+  it("Mongoose writes outside the store are refused and write nothing", async () => {
+    const id = new Types.ObjectId();
+    const doc = { _id: id, codec: "zstd" as const, state: Buffer.from([1]), rawBytes: 1, rev: 1 };
+    const row = { projectId: id, update: Buffer.from([0, 0]) };
+    const attempts: (() => Promise<unknown>)[] = [
+      () => CanvasDoc.create(doc),
+      () => CanvasDoc.insertMany([doc]),
+      () => CanvasDoc.bulkWrite([{ insertOne: { document: doc } }]),
+      () => CanvasDoc.updateOne({ _id: id }, { $set: { rev: 2 } }, { upsert: true }),
+      () => CanvasDoc.findOneAndUpdate({ _id: id }, { $set: { rev: 2 } }, { upsert: true }),
+      () => CanvasDoc.findByIdAndUpdate(id, { $set: { rev: 2 } }, { upsert: true }),
+      () => CanvasDoc.replaceOne({ _id: id }, doc, { upsert: true }),
+      () => CanvasDoc.deleteOne({ _id: id }),
+      () => CanvasUpdate.create(row),
+      () => CanvasUpdate.updateMany({}, { $set: { by: null } }),
+      () => CanvasUpdate.deleteMany({}),
+      () => CanvasUpdate.findOneAndDelete({}),
+      () => CanvasUpdate.aggregate([{ $match: {} }, { $out: "canvasupdates_copy" }]).exec(),
+    ];
+    for (const attempt of attempts) {
+      await expect(attempt()).rejects.toBeInstanceOf(CanvasWriteOutsideStoreError);
+    }
+    expect(await CanvasDoc.countDocuments({})).toBe(0);
+    expect(await CanvasUpdate.countDocuments({})).toBe(0);
+    expect(takeCanvasWrites()).toEqual([]); // refused before reaching the server
+  });
+
+  it("raw driver writes skip Mongoose hooks, but command monitoring catches them", async () => {
+    await CanvasDoc.collection.insertOne({ _id: new Types.ObjectId(), raw: true } as never);
+    const seen = takeCanvasWrites();
+    expect(seen).toEqual([{ command: "insert", collection: "canvasdocs", ctx: null }]);
+  });
+
+  it("a second copy of the guard module (one per Next.js route bundle) shares the context", async () => {
+    vi.resetModules();
+    const copy = await import("@/lib/sync/canvas-write-guard");
+    vi.resetModules();
+    const id = new Types.ObjectId();
+    // The model's hooks were installed by the first copy; the write context comes from the second.
+    await copy.runCanvasWrite("test-fixture", "copy", () =>
+      CanvasDoc.create({ _id: id, codec: "zstd", state: Buffer.from([1]), rawBytes: 1, rev: 1 }),
+    );
+    expect(await CanvasDoc.countDocuments({ _id: id })).toBe(1);
+    expect(takeCanvasWrites().map((w) => w.ctx?.fn)).toEqual(["copy"]);
+  });
+
+  it("test fixtures can't be written outside tests", async () => {
+    vi.stubEnv("VITEST", "");
+    await expect(runCanvasWrite("test-fixture", "x", () => 1)).rejects.toThrow(
+      /only be written in tests/,
+    );
+    vi.unstubAllEnvs();
+  });
+
+  it("lint refuses canvas models, the guard and raw canvas collections outside the store", async () => {
+    const cwd = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+    const eslint = new ESLint({ cwd });
+    const lint = async (file: string, code: string) =>
+      (await eslint.lintText(code, { filePath: path.join(cwd, file) }))[0].messages
+        .filter((m) => m.ruleId?.startsWith("no-restricted"))
+        .map((m) => m.ruleId);
+    const bad = [
+      'import { CanvasDoc } from "@/models/CanvasDoc";\nexport const x = CanvasDoc;\n',
+      'import { CanvasUpdate } from "../../models/CanvasUpdate";\nexport const x = CanvasUpdate;\n',
+      'import { runCanvasWrite } from "@/lib/sync/canvas-write-guard";\nexport const x = runCanvasWrite;\n',
+    ];
+    for (const code of bad) {
+      expect(await lint("lib/projects/c2-lint-fixture.ts", code)).toContain(
+        "no-restricted-imports",
+      );
+    }
+    const raw = [
+      'declare const db: { collection(n: string): unknown };\nexport const x = db.collection("canvasupdates");\n',
+      "declare const CanvasDoc: { collection: unknown };\nexport const x = CanvasDoc.collection;\n",
+      'declare const db: { collection(n: string): unknown };\nconst n = "canvasdocs";\nexport const x = db.collection(n);\n',
+    ];
+    for (const code of raw) {
+      expect(await lint("app/api/c2-lint-fixture.ts", code)).toContain("no-restricted-syntax");
+    }
+    expect(await lint("lib/sync/canvas-store.ts", bad[0])).toEqual([]);
+    expect(
+      await lint(
+        "scripts/c2-lint-fixture.mjs",
+        'export const x = (db) => db.collection("canvasdocs");\n',
+      ),
+    ).toContain("no-restricted-syntax");
+  });
+});

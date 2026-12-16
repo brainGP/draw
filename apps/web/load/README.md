@@ -1,27 +1,32 @@
 # Load and device tests
 
-These are not part of `npm test`. Each run starts its own world:
+These are not part of `npm test`. The room/browser runs start their own world:
 
 - a MongoDB in-memory replica set with the real indexes;
 - a throw-away local `redis-server` (needs Redis installed);
 - `next start` on the production build, on `LOAD_PORT` (default 3219);
 - bots as users with sessions in that test database.
 
-They never touch a real database, and a run refuses to start if the port is in use. Results and analysis are in [docs/PERFORMANCE.md](../../../docs/PERFORMANCE.md).
+They never touch a production database, and a run refuses to start if the port is in use. Results and analysis are in [docs/PERFORMANCE.md](../../../docs/PERFORMANCE.md).
+
+Here, "in-memory" names the test orchestrator: it launches a real local `mongod` with WiredTiger and replica-set transactions, not a mocked database. It never uses Atlas. `canvas-validation.load.ts` needs only that isolated MongoDB process (no Redis, Next server or production build). It samples 64-layer histories with 100/1,000/5,000 operations and four concurrent appends; these finite workloads establish no production resource limits. See [C2-A stabilization](../../../docs/perf/C2A_STABILIZATION.md).
 
 ```sh
 npm run build                      # the server under test is the production build
-npm run test:load -- load/rooms.load.ts
+npm run test:load -w web -- load/rooms.load.ts
+# No production build needed for isolated canvas-state measurements:
+LOAD_OUT=/tmp/drawtogether-canvas-resources.json npm run test:load -w web -- load/canvas-validation.load.ts
 ```
 
-| File              | What it does                                                                                                                                                                                                                                                                             |
-| ----------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `rooms.load.ts`   | Server load. `LOAD_SCENARIO=draw` (default): rooms of bots drawing non-stop, measuring live relay latency, request latency and server/Mongo CPU. `idle`: many connected people, a settings fan-out, then a reconnect storm. `game`: a full room voting or submitting at the same moment. |
-| `browser.load.ts` | A real browser as the host of a 16-person room while bots draw. Reports fps, frame times, long tasks and heap, per browser and device profile.                                                                                                                                           |
-| `ui16.load.ts`    | Every phase of every game with 16 people, screenshotted on a phone and a desktop, with anything wider than the screen flagged.                                                                                                                                                           |
-| `harness.ts`      | The world (server, database, bots), the stroke builder, and the samplers.                                                                                                                                                                                                                |
-| `worker.mjs`      | Load threads: they draw and listen.                                                                                                                                                                                                                                                      |
-| `eventloop.cjs`   | Preloaded into the server: event-loop delay and heap, once a second.                                                                                                                                                                                                                     |
+| File                        | What it does                                                                                                                                                                                                                                                                             |
+| --------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `rooms.load.ts`             | Server load. `LOAD_SCENARIO=draw` (default): rooms of bots drawing non-stop, measuring live relay latency, request latency and server/Mongo CPU. `idle`: many connected people, a settings fan-out, then a reconnect storm. `game`: a full room voting or submitting at the same moment. |
+| `browser.load.ts`           | A real browser as the host of a 16-person room while bots draw. Reports fps, frame times, long tasks and heap, per browser and device profile.                                                                                                                                           |
+| `ui16.load.ts`              | Every phase of every game with 16 people, screenshotted on a phone and a desktop, with anything wider than the screen flagged.                                                                                                                                                           |
+| `canvas-validation.load.ts` | Real MongoDB persistence and concurrent C2-A validation with finite compressed histories; reports materialization CPU, wall time, process memory and append latency. Optional `LOAD_OUT` saves JSON.                                                                                     |
+| `harness.ts`                | The world (server, database, bots), the stroke builder, and the samplers.                                                                                                                                                                                                                |
+| `worker.mjs`                | Load threads: they draw and listen.                                                                                                                                                                                                                                                      |
+| `eventloop.cjs`             | Preloaded into the server: event-loop delay and heap, once a second.                                                                                                                                                                                                                     |
 
 ## Settings
 

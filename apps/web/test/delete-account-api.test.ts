@@ -8,7 +8,7 @@ import { ProjectOpen } from "@/models/ProjectOpen";
 import { Room } from "@/models/Room";
 import { Session } from "@/models/Session";
 import { User } from "@/models/User";
-import { makeUser, startReplSet } from "./helpers/replset";
+import { canvasFixture, makeUser, startReplSet } from "./helpers/replset";
 
 /**
  * Deleting an account through DELETE /api/me on an isolated replica set: the confirmation,
@@ -95,13 +95,15 @@ describe("DELETE /api/me", () => {
 
     as(ada);
     const solo = await newCanvas("Mine");
-    await CanvasDoc.create({
-      _id: solo,
-      codec: "zstd",
-      state: Buffer.from([1]),
-      rawBytes: 1,
-      rev: 1,
-    });
+    await canvasFixture(() =>
+      CanvasDoc.create({
+        _id: solo,
+        codec: "zstd",
+        state: Buffer.from([1]),
+        rawBytes: 1,
+        rev: 1,
+      }),
+    );
     await Account.create({
       userId: adaId,
       type: "oauth",

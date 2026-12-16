@@ -2,6 +2,7 @@ import "server-only";
 import { timingSafeEqual } from "node:crypto";
 import { trusted, Types, type ClientSession } from "mongoose";
 import { ApiError } from "@/lib/api/errors";
+import { gateOwner } from "@/lib/billing/gate";
 import type { CurrentUser } from "@/lib/auth/session";
 import { connectDB } from "@/lib/db/connect";
 import {
@@ -11,8 +12,7 @@ import {
   setRoomCollaboratorRole,
   type RoomCanvasSpec,
 } from "@/lib/projects/service";
-import { initialCanvasUpdate } from "@/lib/sync/init-doc";
-import { CanvasUpdate } from "@/models/CanvasUpdate";
+import { seedRoomCanvases } from "@/lib/sync/canvas-store";
 import { Room, type RoomDoc } from "@/models/Room";
 import { Project } from "@/models/Project";
 import { roleFor } from "@/lib/projects/authz";
@@ -39,7 +39,6 @@ import {
   isGameMode,
   MIN_PLAYERS,
   MODE_LABEL,
-  MAX_OPEN_ROOMS_PER_HOST,
   PARTICIPANT_COLORS,
   ROOM_MAX_PARTICIPANTS,
   ROUND_GRACE_MS,
@@ -209,6 +208,15 @@ function isParticipant(r: LeanRoom, userId: string) {
 /* --------------------------------------------------------------- loading */
 
 /**
+ * A room past its `expiresAt` is closed for good, even before MongoDB's TTL monitor deletes
+ * it (that can take a minute or more). Every write that moves `expiresAt` also carries this
+ * condition, so a room read just before it closed can't be brought back by an action, a
+ * clock tick or drawing.
+ */
+const stillOpen = (now = new Date()) => ({ expiresAt: trusted({ $gt: now }) });
+const isClosed = (room: { expiresAt: Date }) => room.expiresAt.getTime() <= Date.now();
+
+/**
  * Reads a room and brings a running relay's clock up to date: rounds that ran out are
  * advanced (compare-and-set on `rev`, so many clients asking at 0:00 advance it once) and
  * the game ends after its last round.
@@ -220,7 +228,8 @@ export async function loadRoomFresh(
   await connectDB();
   for (let attempt = 0; attempt < 4; attempt++) {
     const room = await Room.findById(roomId).lean<LeanRoom>();
-    if (!room) return null;
+    // Closed (past expiresAt) reads the same as deleted.
+    if (!room || isClosed(room)) return null;
     if (isGameMode(room.mode)) return freshGame(room, now);
     if (room.mode !== "relay" || room.status !== "live") return room;
     const s = scheduleOf(room);
@@ -232,7 +241,7 @@ export async function loadRoomFresh(
       continue;
     }
     const updated = await Room.findOneAndUpdate(
-      { _id: room._id, rev: room.rev },
+      { _id: room._id, rev: room.rev, ...stillOpen() },
       {
         $set: {
           round: a.round,
@@ -245,7 +254,8 @@ export async function loadRoomFresh(
     ).lean<LeanRoom>();
     if (updated) return updated;
   }
-  return Room.findById(roomId).lean<LeanRoom>();
+  const last = await Room.findById(roomId).lean<LeanRoom>();
+  return last && !isClosed(last) ? last : null;
 }
 
 /**
@@ -255,13 +265,15 @@ export async function loadRoomFresh(
  */
 export async function keepRoomOpen(room: LeanRoom, now = new Date()): Promise<void> {
   if (room.status !== "live" && room.status !== "paused") return;
+  if (room.expiresAt.getTime() <= now.getTime()) return;
   const due = now.getTime() + ROOM_IDLE_MS - ROOM_KEEPALIVE_SLACK_MS;
   if (room.expiresAt.getTime() >= due) return;
   await Room.updateOne(
     {
       _id: room._id,
       status: trusted({ $in: ["live", "paused"] }),
-      expiresAt: trusted({ $lt: new Date(due) }),
+      // Never past its close: a room that already closed stays closed.
+      expiresAt: trusted({ $gt: now, $lt: new Date(due) }),
     },
     { $set: { expiresAt: expiryFor("live", now) } },
   ).catch(() => {});
@@ -270,7 +282,7 @@ export async function keepRoomOpen(room: LeanRoom, now = new Date()): Promise<vo
 /** Ends a room (compare-and-set). Relay canvases go back to their starters. */
 async function finishRoom(room: LeanRoom, now: Date): Promise<LeanRoom | null> {
   const ended = await Room.findOneAndUpdate(
-    { _id: room._id, rev: room.rev, status: trusted({ $ne: "ended" }) },
+    { _id: room._id, rev: room.rev, ...stillOpen(), status: trusted({ $ne: "ended" }) },
     {
       $set: {
         status: "ended",
@@ -312,23 +324,17 @@ async function createCanvasesWithFirstState(
 ): Promise<Types.ObjectId[]> {
   if (specs.length === 0) return [];
   const ids = await createRoomCanvases(specs, session);
-  await CanvasUpdate.create(
+  await seedRoomCanvases(
     specs.map((s, i) => ({
       projectId: ids[i],
       roomId,
       by: s.ownerId,
-      update: Buffer.from(
-        initialCanvasUpdate({
-          width: s.canvasWidth,
-          height: s.canvasHeight,
-          backgroundColor: s.backgroundColor,
-          ownerId: s.ownerId.toString(),
-        }),
-      ),
-      compacted: true, // everyone reads it on load; never broadcast
+      width: s.canvasWidth,
+      height: s.canvasHeight,
+      backgroundColor: s.backgroundColor,
       createdAt: now,
     })),
-    { session, ordered: true },
+    session,
   );
   return ids;
 }
@@ -402,7 +408,7 @@ async function advanceGameRoom(room: LeanRoom, now: Date, force = false): Promis
       });
     }
     return Room.findOneAndUpdate(
-      { _id: room._id, rev: room.rev, status: "live" },
+      { _id: room._id, rev: room.rev, ...stillOpen(), status: "live" },
       { $set: set, $inc: { rev: 1 } },
       { returnDocument: "after", session },
     ).lean<LeanRoom>();
@@ -490,7 +496,7 @@ async function endGame(room: LeanRoom, now: Date): Promise<LeanRoom> {
         : {};
   await openGameCanvases(room, state, effects);
   const ended = await Room.findOneAndUpdate(
-    { _id: room._id, rev: room.rev, status: trusted({ $ne: "ended" }) },
+    { _id: room._id, rev: room.rev, ...stillOpen(), status: trusted({ $ne: "ended" }) },
     {
       $set: {
         status: "ended",
@@ -681,7 +687,7 @@ async function gameActionOnce(
   }
 
   const updated = await Room.findOneAndUpdate(
-    { _id: room._id, rev: room.rev, status: "live" },
+    { _id: room._id, rev: room.rev, ...stillOpen(), status: "live" },
     {
       $set: { game: storedGame(next), expiresAt: expiryFor("live", new Date()) },
       $inc: { rev: 1 },
@@ -800,61 +806,96 @@ async function roomPreviews(rooms: LeanRoom[], userId: string) {
 
 /* --------------------------------------------------------------- changes */
 
+/**
+ * Checks, inside `session`'s transaction, that `hostId` may host one more open room. Takes
+ * the host's owner gate first (lib/billing/gate.ts): concurrent room creations and plan
+ * changes for one host write the same user document, so only one commits at a time and a
+ * retried transaction recounts on a fresh snapshot. Both the limit and the count are read
+ * here, after the gate, so every retry re-reads them. The plan is judged at the gate's
+ * decision moment (decision-time policy, lib/billing/gate.ts), and rooms are counted as open
+ * at that same moment.
+ */
+async function assertCanHostAnother(hostId: Types.ObjectId, session: ClientSession) {
+  const plan = await gateOwner(hostId, session);
+  if (!plan) throw ApiError.unauthorized();
+  const open = await Room.countDocuments({
+    hostId,
+    status: trusted({ $ne: "ended" }),
+    expiresAt: trusted({ $gt: plan.decidedAt }),
+  }).session(session);
+  const limit = plan.limits.openRooms;
+  if (open >= limit) {
+    throw ApiError.conflict(
+      `You already host ${limit} open rooms. End one before starting another.`,
+    );
+  }
+}
+
+/**
+ * A room-code collision: a duplicate-key error that names the unique `code` index in its
+ * `keyPattern`. Anything else, including a duplicate key without `keyPattern`, is not one
+ * and is passed on, never retried.
+ */
+export function isCodeCollision(err: unknown): boolean {
+  const e = err as { code?: unknown; keyPattern?: unknown } | null;
+  if (!e || e.code !== 11000) return false;
+  const kp = e.keyPattern;
+  return !!kp && typeof kp === "object" && Object.prototype.hasOwnProperty.call(kp, "code");
+}
+
 export async function createRoom(user: CurrentUser, raw: unknown): Promise<RoomDTO> {
   const input = CreateRoomInput.parse(raw);
   await connectDB();
   const me = new Types.ObjectId(user.id);
-  const open = await Room.countDocuments({
-    hostId: me,
-    status: trusted({ $ne: "ended" }),
-    expiresAt: trusted({ $gt: new Date() }),
-  });
-  if (open >= MAX_OPEN_ROOMS_PER_HOST) {
-    throw ApiError.conflict(
-      `You already host ${MAX_OPEN_ROOMS_PER_HOST} open rooms. End one before starting another.`,
-    );
-  }
   const name = input.name ?? `${displayName(user)}'s ${DEFAULT_ROOM_NOUN[input.mode]}`;
-  const now = new Date();
   for (let attempt = 0; attempt < 5; attempt++) {
     try {
-      const [doc] = await Room.create([
-        {
-          code: generateRoomCode(),
-          name: name.slice(0, 60),
-          hostId: me,
-          mode: input.mode,
-          settings: {
-            roundMinutes: input.roundMinutes ?? ROUND_MINUTES_DEFAULT,
-            roundSeconds:
-              input.roundSeconds ??
-              (input.roundMinutes
-                ? input.roundMinutes * 60
-                : isGameMode(input.mode)
-                  ? GAME_SECONDS_DEFAULT[input.mode]
-                  : ROUND_SECONDS_DEFAULT),
-            rounds: input.rounds ?? 0,
-            canvasWidth: input.canvasWidth ?? DEFAULT_CANVAS.width,
-            canvasHeight: input.canvasHeight ?? DEFAULT_CANVAS.height,
-            backgroundColor: input.backgroundColor ?? "#ffffff",
-            ...(input.categories?.length ? { categories: input.categories } : {}),
-          },
-          participants: [
+      // One transaction per attempt: the limit check and the insert commit together. A code
+      // collision aborts it (nothing is written) and is retried below with a new code.
+      const created = await inTransaction(async (session) => {
+        await assertCanHostAnother(me, session);
+        const now = new Date();
+        const [doc] = await Room.create(
+          [
             {
-              userId: me,
-              name: displayName(user),
-              image: user.image,
-              color: PARTICIPANT_COLORS[0],
-              joinedAt: now,
+              code: generateRoomCode(),
+              name: name.slice(0, 60),
+              hostId: me,
+              mode: input.mode,
+              settings: {
+                roundMinutes: input.roundMinutes ?? ROUND_MINUTES_DEFAULT,
+                roundSeconds:
+                  input.roundSeconds ??
+                  (input.roundMinutes
+                    ? input.roundMinutes * 60
+                    : isGameMode(input.mode)
+                      ? GAME_SECONDS_DEFAULT[input.mode]
+                      : ROUND_SECONDS_DEFAULT),
+                rounds: input.rounds ?? 0,
+                canvasWidth: input.canvasWidth ?? DEFAULT_CANVAS.width,
+                canvasHeight: input.canvasHeight ?? DEFAULT_CANVAS.height,
+                backgroundColor: input.backgroundColor ?? "#ffffff",
+                ...(input.categories?.length ? { categories: input.categories } : {}),
+              },
+              participants: [
+                {
+                  userId: me,
+                  name: displayName(user),
+                  image: user.image,
+                  color: PARTICIPANT_COLORS[0],
+                  joinedAt: now,
+                },
+              ],
+              expiresAt: expiryFor("lobby", now),
             },
           ],
-          expiresAt: expiryFor("lobby", now),
-        },
-      ]);
-      return toRoomDTO(doc.toObject() as LeanRoom, undefined, user.id);
+          { session },
+        );
+        return doc.toObject() as LeanRoom;
+      });
+      return toRoomDTO(created, undefined, user.id);
     } catch (err) {
-      // A code collision (unique index): try another code.
-      if ((err as { code?: number }).code === 11000) continue;
+      if (isCodeCollision(err)) continue;
       throw err;
     }
   }
@@ -894,7 +935,7 @@ async function askHost(
   if (others.filter((q) => q.status === "pending").length >= MAX_REQUESTS)
     throw ApiError.conflict("Too many people are waiting to join. Try again soon.");
   const asked = await Room.findOneAndUpdate(
-    { _id: room._id, rev: room.rev },
+    { _id: room._id, rev: room.rev, ...stillOpen() },
     {
       $set: {
         requests: [
@@ -1020,7 +1061,7 @@ export async function joinRoom(
       PARTICIPANT_COLORS[room.participants.length % PARTICIPANT_COLORS.length];
     const shared = room.status !== "lobby" ? (room.participants[0]?.canvasId ?? null) : null;
     const updated = await Room.findOneAndUpdate(
-      { _id: room._id, rev: room.rev },
+      { _id: room._id, rev: room.rev, ...stillOpen() },
       {
         $push: {
           participants: {
@@ -1057,17 +1098,20 @@ export async function roomAction(
   };
   const now = new Date();
   const dto = (r: LeanRoom) => toRoomDTO(r, now, user.id);
-  const cas = async (update: { $set?: Record<string, unknown> } & Record<string, unknown>) => {
+  const cas = async (
+    update: { $set?: Record<string, unknown> } & Record<string, unknown>,
+    session?: ClientSession,
+  ) => {
     // Anything that happens keeps the room open (for as long as its status after allows).
     const status = String(update.$set?.status ?? room.status);
     const res = await Room.findOneAndUpdate(
-      { _id: room._id, rev: room.rev },
+      { _id: room._id, rev: room.rev, ...stillOpen() },
       {
         ...update,
         $set: { ...update.$set, expiresAt: expiryFor(status, now) },
         $inc: { rev: 1 },
       },
-      { returnDocument: "after", runValidators: true },
+      { returnDocument: "after", runValidators: true, session },
     ).lean<LeanRoom>();
     if (!res) throw ApiError.conflict("The room changed. Try again.");
     return res;
@@ -1221,21 +1265,28 @@ export async function roomAction(
       hostOnly();
       if (room.status !== "ended") throw ApiError.conflict("Finish this game first");
       // Everyone stays; the finished canvases stay with their owners. A fresh waiting room:
-      // the host can change the game and settings, then start again.
+      // the host can change the game and settings, then start again. That makes it an open
+      // room again, so it counts against the host's limit like a new one (same gate).
       return dto(
-        await cas({
-          $set: {
-            status: "lobby",
-            game: null,
-            participants: room.participants.map((p) => ({ ...p, canvasId: null })),
-            requests: [],
-            round: 0,
-            totalRounds: 0,
-            roundEndsAt: null,
-            pausedRemainingMs: null,
-            startedAt: null,
-            endedAt: null,
-          },
+        await inTransaction(async (session) => {
+          await assertCanHostAnother(room.hostId as Types.ObjectId, session);
+          return cas(
+            {
+              $set: {
+                status: "lobby",
+                game: null,
+                participants: room.participants.map((p) => ({ ...p, canvasId: null })),
+                requests: [],
+                round: 0,
+                totalRounds: 0,
+                roundEndsAt: null,
+                pausedRemainingMs: null,
+                startedAt: null,
+                endedAt: null,
+              },
+            },
+            session,
+          );
         }),
       );
     }
@@ -1272,7 +1323,7 @@ async function admit(
     session?: ClientSession,
   ) => {
     const res = await Room.findOneAndUpdate(
-      { _id: room._id, rev: room.rev },
+      { _id: room._id, rev: room.rev, ...stillOpen() },
       {
         ...update,
         $set: { ...update.$set, expiresAt: expiryFor(room.status, now) },
@@ -1328,25 +1379,19 @@ async function admit(
   };
   const updated = await inTransaction(async (session) => {
     const [id] = await createRoomCanvases([spec], session);
-    await CanvasUpdate.create(
+    await seedRoomCanvases(
       [
         {
           projectId: id,
           roomId: room._id,
           by: who,
-          update: Buffer.from(
-            initialCanvasUpdate({
-              width: spec.canvasWidth,
-              height: spec.canvasHeight,
-              backgroundColor: spec.backgroundColor,
-              ownerId: userId,
-            }),
-          ),
-          compacted: true,
+          width: spec.canvasWidth,
+          height: spec.canvasHeight,
+          backgroundColor: spec.backgroundColor,
           createdAt: now,
         },
       ],
-      { session, ordered: true },
+      session,
     );
     return cas(
       { $push: { participants: { ...person, canvasId: id } }, $set: { requests } },
@@ -1398,23 +1443,17 @@ async function startRoom(room: LeanRoom, now: Date): Promise<LeanRoom> {
   const roundMs = roundSecondsOf(room.settings) * 1000;
   return inTransaction(async (session) => {
     const ids = await createRoomCanvases(specs, session);
-    await CanvasUpdate.create(
+    await seedRoomCanvases(
       specs.map((s, i) => ({
         projectId: ids[i],
         roomId: room._id,
         by: s.ownerId,
-        update: Buffer.from(
-          initialCanvasUpdate({
-            width: s.canvasWidth,
-            height: s.canvasHeight,
-            backgroundColor: s.backgroundColor,
-            ownerId: s.ownerId.toString(),
-          }),
-        ),
-        compacted: true, // everyone reads it on load; never broadcast
+        width: s.canvasWidth,
+        height: s.canvasHeight,
+        backgroundColor: s.backgroundColor,
         createdAt: now,
       })),
-      { session, ordered: true },
+      session,
     );
     const participants = people.map((p, i) => ({
       ...p,
@@ -1422,7 +1461,7 @@ async function startRoom(room: LeanRoom, now: Date): Promise<LeanRoom> {
     }));
     const relay = room.mode === "relay";
     const started = await Room.findOneAndUpdate(
-      { _id: room._id, rev: room.rev, status: "lobby" },
+      { _id: room._id, rev: room.rev, ...stillOpen(), status: "lobby" },
       {
         $set: {
           status: "live",
@@ -1492,7 +1531,7 @@ async function startGameRoom(room: LeanRoom, now: Date): Promise<LeanRoom> {
     }));
     const ctx = gameCtxOf({ ...room, participants })!;
     const started = await Room.findOneAndUpdate(
-      { _id: room._id, rev: room.rev, status: "lobby" },
+      { _id: room._id, rev: room.rev, ...stillOpen(), status: "lobby" },
       {
         $set: {
           status: "live",

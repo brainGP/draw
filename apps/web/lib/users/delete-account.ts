@@ -2,9 +2,8 @@ import "server-only";
 import { trusted, Types } from "mongoose";
 import { connectDB } from "@/lib/db/connect";
 import { deleteProjectFiles } from "@/lib/projects/service";
+import { clearCanvasAuthor, deleteCanvasState } from "@/lib/sync/canvas-store";
 import { Account } from "@/models/Account";
-import { CanvasDoc } from "@/models/CanvasDoc";
-import { CanvasUpdate } from "@/models/CanvasUpdate";
 import { Project } from "@/models/Project";
 import { ProjectOpen } from "@/models/ProjectOpen";
 import { Room } from "@/models/Room";
@@ -41,8 +40,7 @@ export async function deleteAccount(userId: string): Promise<void> {
   for (const { _id: projectId } of owned) {
     await Promise.all([
       ProjectOpen.deleteMany({ projectId }),
-      CanvasUpdate.deleteMany({ projectId }),
-      CanvasDoc.deleteOne({ _id: projectId }),
+      deleteCanvasState(projectId),
       RoomLive.deleteMany({ projectId }),
       deleteProjectFiles(projectId.toString()),
     ]);
@@ -87,7 +85,7 @@ export async function deleteAccount(userId: string): Promise<void> {
       { $set: { lastEditedBy: null } },
       { timestamps: false },
     ),
-    CanvasUpdate.updateMany({ by: _id }, { $set: { by: null } }),
+    clearCanvasAuthor(_id),
     ProjectOpen.deleteMany({ userId: _id }),
   ]);
 

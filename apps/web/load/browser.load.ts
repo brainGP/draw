@@ -140,6 +140,9 @@ it("browser", async () => {
       await page.addInitScript(PERF_INIT);
       const errors: string[] = [];
       page.on("pageerror", (e) => errors.push(e.message.slice(0, 120)));
+      page.on("response", (res) => {
+        if (res.status() >= 400) errors.push(`HTTP ${res.status()} ${new URL(res.url()).pathname}`);
+      });
       page.on("console", (m) => {
         if (m.type() === "error" || /context lost|CONTEXT_LOST/i.test(m.text()))
           errors.push(m.text().slice(0, 120));

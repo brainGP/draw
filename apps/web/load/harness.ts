@@ -115,6 +115,9 @@ export async function startEnv(port = Number(process.env.LOAD_PORT ?? 3219)): Pr
           MONGODB_DB: dbName,
           REDIS_URL: redis.url,
           REDIS_PREFIX: "load:",
+          // next start loads .env; this harness measures HTTP/SSE, never a deployed socket.
+          REALTIME_URL: "",
+          REALTIME_TICKET_SECRET: "",
           AUTH_SECRET: authSecret,
           AUTH_URL: base,
           AUTH_TRUST_HOST: "true",

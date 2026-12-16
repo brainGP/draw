@@ -2,7 +2,7 @@ import { gunzipSync, gzipSync } from "node:zlib";
 import { describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
 import { createDocStore, lassoFillOp, type YDocStore } from "@drawtogether/engine";
-import { CanvasSync } from "@/lib/drawing/canvas-sync";
+import { CanvasRecoveryError, CanvasSync } from "@/lib/drawing/canvas-sync";
 
 function initialized() {
   const s = createDocStore();
@@ -71,6 +71,90 @@ const count = (doc: Y.Doc) => {
 };
 
 describe("CanvasSync", () => {
+  it("stages malformed remote state without changing the active document", async () => {
+    const seed = initialized();
+    const server = fakeServer(seed);
+    const store = createDocStore();
+    store.applyRemoteUpdate(seed.encodeDiff());
+    const before = store.encodeDiff();
+    server.doc.getMap("layers").set(store.layerIds()[0], 1);
+    const problems: unknown[] = [];
+    const sync = new CanvasSync({
+      store,
+      projectId: "p",
+      connection: null,
+      fetchImpl: server.fetchImpl,
+      onProblem: (p) => problems.push(p),
+    });
+    await expect(sync.pull()).rejects.toBeInstanceOf(CanvasRecoveryError);
+    expect(store.encodeDiff()).toEqual(before);
+    expect(problems.at(-1)).toMatchObject({ kind: "recovery", code: "CANVAS_RECOVERY_REQUIRED" });
+    sync.start(new Uint8Array());
+    await sync.flush();
+    await sync.dispose();
+    expect(server.state.posts).toBe(0);
+  });
+
+  it.each(["CANVAS_RECOVERY_REQUIRED", "CANVAS_SCHEMA_UNSUPPORTED", "CANVAS_PROCESSING_REQUIRED"])(
+    "preserves unsent changes and stops automatic sends after %s",
+    async (code) => {
+      const server = fakeServer(initialized());
+      const store = createDocStore();
+      let restricted = false;
+      let posts = 0;
+      const fetchImpl: typeof fetch = async (url, init) => {
+        if (String(url).endsWith("/updates")) {
+          posts++;
+          if (restricted)
+            return Response.json(
+              { error: { code, message: "Read-only recovery" } },
+              { status: 409 },
+            );
+        }
+        return server.fetchImpl(url, init);
+      };
+      const problems: unknown[] = [];
+      const sync = new CanvasSync({
+        store,
+        projectId: "p",
+        connection: null,
+        fetchImpl,
+        onProblem: (p) => problems.push(p),
+      });
+      sync.start(await sync.pull());
+      draw(store);
+      const before = store.encodeDiff();
+      restricted = true;
+      await sync.flush();
+      expect(sync.pending).toBe(true);
+      expect(store.encodeDiff()).toEqual(before);
+      expect(problems.at(-1)).toMatchObject({ kind: "recovery", code });
+      await sync.flush();
+      await sync.dispose();
+      expect(posts).toBe(1);
+      expect(sync.pending).toBe(true);
+    },
+  );
+
+  it("treats recovery responses on pull as terminal rather than offline bootstrap", async () => {
+    const store = initialized();
+    const before = store.encodeDiff();
+    const sync = new CanvasSync({
+      store,
+      projectId: "p",
+      connection: null,
+      fetchImpl: async () =>
+        Response.json(
+          { error: { code: "CANVAS_RECOVERY_REQUIRED", message: "Read-only recovery" } },
+          { status: 409 },
+        ),
+    });
+    await expect(sync.pull()).rejects.toMatchObject({ code: "CANVAS_RECOVERY_REQUIRED" });
+    expect(store.encodeDiff()).toEqual(before);
+    expect(sync.recovery).not.toBeNull();
+    await sync.dispose();
+  });
+
   it("loads the server copy, then sends local strokes in one batch", async () => {
     const server = fakeServer(initialized());
     const store = createDocStore();

@@ -1,12 +1,15 @@
 "use client";
 
 import * as Y from "yjs";
+import { createInspectionDoc, inspectDocument } from "@drawtogether/engine";
 import type * as Engine from "@drawtogether/engine";
 import type { RoomConnection } from "@/lib/rooms/connection";
 
 export type SyncProblem =
   /** The server refused a change (not your turn, view only…): it stays on this device only. */
   | { kind: "rejected"; message: string }
+  /** Latched until a fresh controller is opened after separately approved recovery. */
+  | { kind: "recovery"; message: string; code: string }
   /** Changes are waiting for the connection to come back. */
   | { kind: "pending" };
 
@@ -18,6 +21,22 @@ const SOLO_MAX_WAIT_MS = 10_000;
 /** Bodies above this are gzipped before sending (when the browser can). */
 const GZIP_OVER = 8 * 1024;
 const UNSENT_KEY = (id: string) => `dt-unsent:${id}`;
+
+const RECOVERY_CODES = new Set([
+  "CANVAS_RECOVERY_REQUIRED",
+  "CANVAS_SCHEMA_UNSUPPORTED",
+  "CANVAS_PROCESSING_REQUIRED",
+]);
+
+export class CanvasRecoveryError extends Error {
+  constructor(
+    readonly code: string,
+    message: string,
+  ) {
+    super(message);
+    this.name = "CanvasRecoveryError";
+  }
+}
 
 function b64ToBytes(s: string): Uint8Array {
   const bin = atob(s);
@@ -68,6 +87,7 @@ export class CanvasSync {
   private firstQueuedAt = 0;
   private disposed = false;
   private closing = false;
+  private recoveryError: CanvasRecoveryError | null = null;
   private readonly offs: (() => void)[] = [];
 
   constructor(
@@ -93,8 +113,73 @@ export class CanvasSync {
     return this.opts.mode === "solo";
   }
 
+  get recovery(): CanvasRecoveryError | null {
+    return this.recoveryError;
+  }
+
+  private recover(code: string, message: string): CanvasRecoveryError {
+    if (!this.recoveryError) {
+      this.recoveryError = new CanvasRecoveryError(code, message);
+      if (this.flushTimer) clearTimeout(this.flushTimer);
+      this.flushTimer = null;
+      // Keep the queue, unsent marker and IndexedDB. Recovery is never a data-clear action.
+      this.opts.onProblem?.({ kind: "recovery", code, message });
+    }
+    return this.recoveryError;
+  }
+
+  private async failure(res: Response) {
+    try {
+      const body = (await res.json()) as { error?: { code?: string; message?: string } };
+      const error = body.error;
+      if (error?.code && RECOVERY_CODES.has(error.code)) {
+        throw this.recover(
+          error.code,
+          error.message ?? "This canvas needs recovery and is read-only.",
+        );
+      }
+      return error?.message;
+    } catch (error) {
+      if (error instanceof CanvasRecoveryError) throw error;
+      return undefined;
+    }
+  }
+
+  /** Test the complete candidate before observers, renderer or IndexedDB see remote bytes. */
+  private applyRemote(update: Uint8Array) {
+    if (this.recoveryError) throw this.recoveryError;
+    const doc = createInspectionDoc();
+    try {
+      Y.applyUpdate(doc, this.opts.store.encodeDiff());
+      const allowEmpty = !this.opts.store.initialized;
+      let inspected = inspectDocument(doc, { allowEmpty });
+      if (inspected.status === "valid") {
+        Y.applyUpdate(doc, update);
+        inspected = inspectDocument(doc, { allowEmpty });
+      }
+      if (inspected.status !== "valid") {
+        throw this.recover(
+          inspected.status === "unsupported"
+            ? "CANVAS_SCHEMA_UNSUPPORTED"
+            : "CANVAS_RECOVERY_REQUIRED",
+          "This canvas is read-only and needs recovery or a supported version. Your local artwork is unchanged.",
+        );
+      }
+    } catch (error) {
+      if (error instanceof CanvasRecoveryError) throw error;
+      throw this.recover(
+        "CANVAS_RECOVERY_REQUIRED",
+        "This canvas needs recovery and is read-only. Your local artwork is unchanged.",
+      );
+    } finally {
+      doc.destroy();
+    }
+    this.opts.store.applyRemoteUpdate(update);
+  }
+
   /** Fetches what the server has and this copy lacks. Returns the server's state vector. */
   async pull(signal?: AbortSignal): Promise<Uint8Array> {
+    if (this.recoveryError) throw this.recoveryError;
     const { store, projectId } = this.opts;
     const headers: Record<string, string> = { "Content-Type": "application/octet-stream" };
     if (typeof DecompressionStream !== "undefined") headers["X-Accept-Body-Encoding"] = "gzip";
@@ -105,17 +190,21 @@ export class CanvasSync {
       credentials: "same-origin",
       signal,
     });
-    if (!res.ok) throw new Error(`sync failed (${res.status})`);
+    if (!res.ok) {
+      const message = await this.failure(res);
+      throw new Error(message ?? `sync failed (${res.status})`);
+    }
     const sent = new Uint8Array(await res.arrayBuffer());
     const update = res.headers.get("X-Body-Encoding") === "gzip" ? await gunzipped(sent) : sent;
     if (this.disposed) return new Uint8Array();
-    if (update.byteLength > 0) store.applyRemoteUpdate(update);
+    if (update.byteLength > 0) this.applyRemote(update);
     const sv = res.headers.get("X-State-Vector");
     return sv ? b64ToBytes(sv) : new Uint8Array();
   }
 
   /** Starts sending local changes and applying the room's. Call after the first pull. */
   start(serverSV: Uint8Array) {
+    if (this.recoveryError || this.disposed) return;
     const { store, projectId, connection } = this.opts;
     this.offs.push(
       store.onUpdate((u, remote) => {
@@ -123,6 +212,7 @@ export class CanvasSync {
         if (this.queue.length === 0) this.firstQueuedAt = Date.now();
         this.queue.push(u);
         this.markUnsent(true);
+        if (this.recoveryError) return;
         if (!this.solo) return this.schedule(ROOM_FLUSH_MS);
         // Debounced: each change pushes the save back, but never past the max wait.
         const waited = Date.now() - this.firstQueuedAt;
@@ -146,7 +236,12 @@ export class CanvasSync {
     if (connection) {
       this.offs.push(
         connection.onUpdate(projectId, (u) => {
-          if (!this.disposed) store.applyRemoteUpdate(u);
+          if (this.disposed || this.recoveryError) return;
+          try {
+            this.applyRemote(u);
+          } catch {
+            // applyRemote latched recovery without changing the live document.
+          }
         }),
         connection.onSynced(() => void this.catchUp()),
       );
@@ -167,7 +262,7 @@ export class CanvasSync {
 
   /** Queues what this copy has and the server (state vector `sv`) lacks. */
   private sendMissing(sv: Uint8Array) {
-    if (this.disposed || this.closing || sv.byteLength === 0) return;
+    if (this.disposed || this.closing || this.recoveryError || sv.byteLength === 0) return;
     const missing = this.opts.store.encodeDiff(sv);
     if (this.hasUnsent() || Y.decodeUpdate(missing).structs.length > 0) {
       this.queue.push(missing);
@@ -177,6 +272,7 @@ export class CanvasSync {
 
   /** After a reconnect: fetch what we missed, then resend anything still waiting. */
   private async catchUp() {
+    if (this.recoveryError) return;
     try {
       await this.pull();
       if (this.queue.length) this.schedule(0);
@@ -193,7 +289,7 @@ export class CanvasSync {
   }
 
   private schedule(ms: number) {
-    if (this.flushTimer || this.disposed || this.closing) return;
+    if (this.flushTimer || this.disposed || this.closing || this.recoveryError) return;
     this.flushTimer = setTimeout(() => {
       this.flushTimer = null;
       void this.flush();
@@ -203,6 +299,7 @@ export class CanvasSync {
   /** Sends everything queued as one update. Resolves when sent, refused or deferred. */
   async flush(opts: { keepalive?: boolean } = {}): Promise<void> {
     if (this.sending) await this.sending;
+    if (this.recoveryError) return;
     if (this.queue.length === 0) return;
     const batch = this.queue.splice(0);
     const update = batch.length === 1 ? batch[0] : Y.mergeUpdates(batch);
@@ -216,6 +313,10 @@ export class CanvasSync {
             ? await gzipped(update)
             : null;
         const body = packed ?? update;
+        if (this.recoveryError) {
+          this.queue.unshift(update);
+          return;
+        }
         const headers: Record<string, string> = { "Content-Type": "application/octet-stream" };
         if (packed) headers["X-Body-Encoding"] = "gzip";
         res = await this.fetch(`/api/projects/${this.opts.projectId}/updates`, {
@@ -229,14 +330,26 @@ export class CanvasSync {
         res = null;
       }
       if (res && res.ok) {
+        if (this.recoveryError) return;
         this.retryMs = 1000;
         if (this.queue.length === 0) this.markUnsent(false);
         this.opts.onProblem?.(null);
         return;
       }
-      if (!res || res.status === 429 || res.status >= 500) {
+      let refusal: string | undefined;
+      if (res && !res.ok) {
+        try {
+          refusal = await this.failure(res);
+        } catch {
+          this.queue.unshift(update);
+          this.markUnsent(true);
+          return;
+        }
+      }
+      if (this.recoveryError || !res || res.status === 429 || res.status >= 500) {
         // Offline or busy: keep it (in order) and try again later.
         this.queue.unshift(update);
+        if (this.recoveryError) return;
         this.opts.onProblem?.({ kind: "pending" });
         if (!this.disposed && !this.closing) {
           const wait = this.retryMs;
@@ -249,12 +362,7 @@ export class CanvasSync {
       let message = this.solo
         ? "Some changes couldn't be saved online"
         : "Some changes couldn't be shared";
-      try {
-        const body = (await res.json()) as { error?: { message?: string } };
-        if (body.error?.message) message = body.error.message;
-      } catch {
-        /* keep the generic message */
-      }
+      if (refusal) message = refusal;
       if (this.queue.length === 0) this.markUnsent(false);
       this.opts.onProblem?.({ kind: "rejected", message });
     })().finally(() => {

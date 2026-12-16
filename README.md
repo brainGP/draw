@@ -2,6 +2,8 @@
 
 Collaborative online digital art studio: pressure-sensitive painting, layers, and real-time multi-user canvases.
 
+> **Historical overview below:** the Phase 1–2 status and layout on this page predate the current drawing engine, HTTP/SSE sync and separate realtime service. For the C1/C2/C2-A stabilization scope, measured local validation and remaining release gaps, see [C2-A stabilization](docs/perf/C2A_STABILIZATION.md). Planning documents are not proof of deployed behavior.
+
 > **Status: Phases 1–2 are implemented.** Phase 1 covers Google sign-in, database sessions, protected routes and the profile page. Phase 2 covers the project lobby and project management, and the New canvas dialog opens a placeholder workspace. The drawing engine and collaboration are **planned** and not built yet. Real Google OAuth and MongoDB Atlas are **unverified** until you add `apps/web/.env.local`. See the status table in [PROJECT_OVERVIEW](docs/PROJECT_OVERVIEW.md#15-implemented-vs-planned).
 
 ## Setup

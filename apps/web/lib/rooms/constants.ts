@@ -1,5 +1,7 @@
 /** Draw-together rooms: limits shared by the server, the client and tests. */
 
+import { FREE_LIMITS } from "@/lib/billing/plans";
+
 export const ROOM_MODES = [
   "shared",
   "side-by-side",
@@ -87,8 +89,11 @@ export function expiryFor(status: string, now: Date | number): Date {
     t + (status === "lobby" ? LOBBY_IDLE_MS : status === "ended" ? ENDED_KEEP_MS : ROOM_IDLE_MS),
   );
 }
-/** Rooms one person can host at once (waiting, live or paused). */
-export const MAX_OPEN_ROOMS_PER_HOST = 5;
+/**
+ * Rooms one person can host at once (waiting, live or paused) on the Free plan. Pro allows
+ * more: room creation reads the host's plan through the owner gate (lib/billing/gate.ts).
+ */
+export const MAX_OPEN_ROOMS_PER_HOST = FREE_LIMITS.openRooms;
 /** After a relay swap, the previous artist's last changes are still accepted for this long. */
 export const ROUND_GRACE_MS = 5_000;
 

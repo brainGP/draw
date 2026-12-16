@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import * as Y from "yjs";
 import { mulberry32 } from "../src/core/prng";
 import { DEFAULT_LAYER_ID, YDocStore } from "../src/doc/store";
+import { inspectDocument } from "../src/doc/structure";
 import { brushP, newStore, strokeOp, USER } from "./fixtures/doc";
 
 /**
@@ -70,6 +71,9 @@ async function runScenario(seed: number) {
   const plan = (r: YDocStore) =>
     r.layers().map((l) => ({ ...l, ops: r.ops(l.id).map((o) => o.id) }));
   const first = plan(replicas[0]);
+  for (const r of replicas) {
+    expect(inspectDocument(r.doc)).toMatchObject({ status: "valid", layers: r.layerIds().length });
+  }
   for (const r of replicas.slice(1)) {
     expect(plan(r)).toEqual(first);
     expect(r.doc.toJSON()).toEqual(replicas[0].doc.toJSON());

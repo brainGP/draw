@@ -1,4 +1,5 @@
 import { Schema, model, models, type InferSchemaType, type Model } from "mongoose";
+import { guardCanvasWrites } from "@/lib/sync/canvas-write-guard";
 
 /**
  * The server copy of a solo canvas: its whole Yjs document (every stroke, fill and layer: the
@@ -27,6 +28,9 @@ const CanvasDocSchema = new Schema(
 
 // The daily job: canvases untouched for a while that it hasn't repacked yet.
 CanvasDocSchema.index({ packedAt: 1, updatedAt: 1 });
+
+// Every write must come from lib/sync/canvas-store.ts (see the guard).
+guardCanvasWrites(CanvasDocSchema, "canvasdocs");
 
 export type CanvasDocDoc = InferSchemaType<typeof CanvasDocSchema>;
 

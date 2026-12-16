@@ -9,7 +9,8 @@ import { Dialog, DialogContent } from "@/components/ui/dialog";
 import { FieldError, Input, Label } from "@/components/ui/field";
 import { useToast } from "@/components/ui/toast";
 import { ApiError } from "@/lib/api/errors";
-import { useCreateProject } from "@/lib/projects/client";
+import { useCreateProject, useQuota } from "@/lib/projects/client";
+import { canvasLimitHint } from "@/lib/projects/quota-copy";
 import {
   BACKGROUND_SWATCHES,
   CANVAS_MAX_PIXELS,
@@ -60,6 +61,8 @@ function NewCanvasForm({ atLimit, onDone }: { atLimit: boolean; onDone: () => vo
   const router = useRouter();
   const toast = useToast();
   const create = useCreateProject();
+  const quota = useQuota();
+  const limitHint = quota.data ? canvasLimitHint(quota.data.used, quota.data.limit) : null;
 
   const [name, setName] = useState("Untitled canvas");
   const [group, setGroup] = useState<Group>("square");
@@ -329,7 +332,7 @@ function NewCanvasForm({ atLimit, onDone }: { atLimit: boolean; onDone: () => vo
           id={ids.err}
           className="rounded-2xl bg-tangerine/20 p-4 text-sm font-medium"
         >
-          {serverError ?? "You've reached the limit of 100 canvases. Delete one to create another."}
+          {serverError ?? limitHint ?? "You've reached your canvas limit."}
         </p>
       )}
 

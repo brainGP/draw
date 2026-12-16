@@ -3,7 +3,7 @@ import { activeGlContexts, trackGlContext } from "./gl-budget";
 import { renderDpr, renderMaxDpr } from "./pixel-ratio";
 import type { ProjectDTO } from "@/lib/projects/schemas";
 import type { RoomConnection } from "@/lib/rooms/connection";
-import { CanvasSync } from "./canvas-sync";
+import { CanvasRecoveryError, CanvasSync } from "./canvas-sync";
 import { LiveSender, RemoteLiveLayer } from "./live-strokes";
 import { acquireRealtime } from "@/lib/realtime/socket";
 import { comboFromEvent, matchShortcut, shortcutStore, type ShortcutId } from "./shortcuts";
@@ -190,6 +190,8 @@ export class Studio {
   private readonly cleanups: (() => void)[] = [];
   private sync: CanvasSync | null = null;
   private lock: string | null = null;
+  /** Separate from relay/game locks, which must never clear a recovery restriction. */
+  private recoveryReason: string | null = null;
   private liveOverlay: HTMLCanvasElement | null = null;
   /** Bumped by every start() and dispose(); stale async work from an earlier run stops. */
   private gen = 0;
@@ -272,6 +274,7 @@ export class Studio {
   /* -------------------------------------------------------------- startup */
 
   async start(canvas: HTMLCanvasElement) {
+    this.recoveryReason = null;
     // React may mount, clean up and mount again (Strict Mode in development): each start is a
     // fresh run, and anything still pending from an earlier run checks `live()` and stops.
     const gen = ++this.gen;
@@ -279,6 +282,8 @@ export class Studio {
     this.set({
       status: "loading",
       error: null,
+      importing: false,
+      filling: false,
       // Kept in this browser (see the constructor).
       smoothing: loadSmoothing(),
       eraseAll: loadEraseAll(),
@@ -307,6 +312,13 @@ export class Studio {
       this.cleanups.push(persistence.onStatus((s) => this.set({ save: s })));
       const loadResult = await persistence.loaded;
       if (!live()) return;
+      const local = engine.inspectDocument(store.doc, { allowEmpty: true });
+      if (local.status !== "valid") {
+        this.enterRecovery(
+          "This canvas is read-only and needs recovery or a supported version. Your local artwork is unchanged.",
+        );
+        return;
+      }
 
       // Room canvas: bring the local copy up to date before anything else (the server made
       // its first state; initialize() below then changes nothing).
@@ -321,12 +333,21 @@ export class Studio {
               projectId: project.id,
               mode: room ? "room" : "solo",
               connection: room?.connection ?? null,
-              canWrite: () => this.opts.project.role !== "viewer" && this.lock === null,
-              onProblem: (p) =>
+              canWrite: () =>
+                this.opts.project.role !== "viewer" &&
+                this.lock === null &&
+                this.recoveryReason === null,
+              onProblem: (p) => {
+                if (!live()) return;
+                if (p?.kind === "recovery") {
+                  this.enterRecovery(p.message);
+                  return;
+                }
                 this.set({
                   sync: p?.kind === "pending" ? "pending" : "live",
                   ...(p?.kind === "rejected" ? { syncProblem: p.message } : {}),
-                }),
+                });
+              },
             })
           : null;
       this.sync = sync;
@@ -338,8 +359,12 @@ export class Studio {
             sync.pull(),
             new Promise<never>((_, rej) => setTimeout(() => rej(new Error("timeout")), 15_000)),
           ]);
-        } catch {
+        } catch (error) {
           if (!live()) return;
+          if (error instanceof CanvasRecoveryError || sync.recovery) {
+            this.enterRecovery(sync.recovery?.message ?? (error as Error).message);
+            return;
+          }
           // Nothing on this device, and the server may have the drawing: starting a blank
           // copy now would add a second "Layer 1" once both meet. A canvas never drawn on
           // (solo, no drawingStartedAt) is safe to start offline.
@@ -356,6 +381,7 @@ export class Studio {
         }
         if (!live()) return;
       }
+      if (this.recoveryReason) return;
       store.initialize(
         {
           width: project.canvasWidth,
@@ -548,7 +574,7 @@ export class Studio {
       const top = store.layers().at(-1)?.id ?? null;
       this.setActiveLayer(top);
       await this.applyBrush();
-      if (!live()) return;
+      if (!live() || this.recoveryReason) return;
       this.set({ status: "ready", loadResult, save: persistence.status });
       refresh();
       void this.firstPaint(live);
@@ -623,6 +649,7 @@ export class Studio {
   setLock(reason: string | null) {
     if (this.lock === reason) return;
     this.lock = reason;
+    if (this.recoveryReason) return;
     if (reason) {
       this.router?.finish();
       this.cancelLasso();
@@ -630,7 +657,8 @@ export class Studio {
       if (this.session) void this.commitSelection();
     }
     const viewer = this.opts.project.role === "viewer";
-    const readOnly = viewer || this.store?.readOnly === true || reason !== null;
+    const readOnly =
+      viewer || this.store?.readOnly === true || reason !== null || this.recoveryReason !== null;
     this.set({
       readOnly,
       blocked: this.blockReason(this.state.activeLayerId),
@@ -664,9 +692,44 @@ export class Studio {
 
   /* ------------------------------------------------------------ document */
 
+  private enterRecovery(message: string) {
+    this.recoveryReason = message;
+    // Cancel previews, never finish/commit an in-flight stroke or transform.
+    this.router?.cancel("api");
+    this.tool?.cancel();
+    this.cancelLasso();
+    this.cancelFill();
+    this.cancelSelection();
+    if (this.thumbTimer) clearTimeout(this.thumbTimer);
+    this.thumbTimer = null;
+    this.thumbDirty = false;
+    this.set({
+      status: "error",
+      error: message,
+      readOnly: true,
+      canUndo: false,
+      canRedo: false,
+      blocked: message,
+      syncProblem: message,
+    });
+  }
+
+  /** A deferred edit belongs to exactly one document/run and cannot outlive recovery. */
+  private captureEdit(): (() => boolean) | null {
+    const store = this.store;
+    const gen = this.gen;
+    const allowed = () =>
+      this.gen === gen &&
+      this.store === store &&
+      this.recoveryReason === null &&
+      !this.state.readOnly &&
+      !store?.readOnly;
+    return store && allowed() ? allowed : null;
+  }
+
   private refreshDoc() {
     const store = this.store;
-    if (!store) return;
+    if (!store || this.recoveryReason) return;
     const layers = store.layers().slice().reverse();
     let active = this.state.activeLayerId;
     if (!active || !layers.some((l) => l.id === active)) {
@@ -678,12 +741,17 @@ export class Studio {
       activeLayerId: active,
       canUndo: !this.state.readOnly && store.canUndo(),
       canRedo: !this.state.readOnly && store.canRedo(),
-      readOnly: this.opts.project.role === "viewer" || store.readOnly || this.lock !== null,
+      readOnly:
+        this.opts.project.role === "viewer" ||
+        store.readOnly ||
+        this.lock !== null ||
+        this.recoveryReason !== null,
       blocked: this.blockReason(active),
     });
   }
 
   private blockReason(layerId: string | null): string | null {
+    if (this.recoveryReason) return this.recoveryReason;
     if (this.opts.project.role === "viewer") return "View only";
     if (this.lock) return this.lock;
     if (this.store?.readOnly)
@@ -1752,13 +1820,15 @@ export class Studio {
   private async applyMarquee(rect: Sel.Rect, mode: "replace" | "add" | "remove") {
     const engine = this.engine;
     const store = this.store;
-    if (!engine || !store) return;
+    const canCommit = this.captureEdit();
+    if (!engine || !store || !canCommit) return;
     // Adding to (or taking from) a selection that was already changed: put it down first,
     // then carry on with the new ops it became.
     let current: SelIds = new Map();
     if (this.session && mode !== "replace") {
       current = (await this.commitSelection({ keep: true })) ?? new Map();
     } else if (this.session) await this.commitSelection();
+    if (!canCommit()) return;
     const picked: SelIds = new Map();
     const layers = this.inLayerOrder([...this.selectableLayers(), ...current.keys()]);
     const pickable = new Set(this.selectableLayers());
@@ -1910,6 +1980,8 @@ export class Studio {
       this.drawSelectionOverlay();
       return Studio.idsOf(s);
     }
+    const canCommit = this.captureEdit();
+    if (!canCommit) return null;
     // Keep drawing it where it was put until the new ops are on screen.
     this.settling = s;
     this.set({
@@ -1926,6 +1998,13 @@ export class Studio {
       console.error("transform failed", err);
       results.length = 0;
     }
+    if (!canCommit()) {
+      if (this.store === store) {
+        this.unhide(s);
+        if (this.settling === s) this.settling = null;
+      }
+      return null;
+    }
     // Someone else may have removed some meanwhile: skip those.
     for (const r of results) {
       const ok = new Set(this.knownOps(r.layerId).map((o) => o.id));
@@ -1933,7 +2012,7 @@ export class Studio {
     }
     let wrote = false;
     try {
-      if (results.some((r) => r.done.length) && !this.state.readOnly) {
+      if (results.some((r) => r.done.length) && canCommit()) {
         store.transact("local", (tx) => {
           for (const r of results)
             for (const x of r.done)
@@ -1991,9 +2070,10 @@ export class Studio {
   async duplicateSelection() {
     const engine = this.engine;
     const store = this.store;
-    if (!engine || !store || !this.session) return;
+    const canCommit = this.captureEdit();
+    if (!engine || !store || !this.session || !canCommit) return;
     const picked = await this.commitSelection({ keep: true });
-    if (!picked?.size) return;
+    if (!canCommit() || !picked?.size) return;
     const scale = this.renderer?.camera.scale || 1;
     const offset = Math.max(4, Math.round(16 / scale));
     const copies: { layerId: string; reps: Engine.Replacement[] }[] = [];
@@ -2013,6 +2093,7 @@ export class Studio {
       console.error("duplicate failed", err);
       return;
     }
+    if (!canCommit()) return;
     let wrote = false;
     this.tx((tx) => {
       for (const c of copies)
@@ -2032,8 +2113,11 @@ export class Studio {
   selectAll() {
     if (this.state.readOnly || !this.selectableLayers().length) return;
     if (this.state.tool !== "select") this.setTool("select");
+    const canCommit = this.captureEdit();
+    if (!canCommit) return;
     void (async () => {
       if (this.session) await this.commitSelection({ keep: true });
+      if (!canCommit()) return;
       const picked: SelIds = new Map();
       for (const layerId of this.selectableLayers()) {
         const ids = this.knownOps(layerId).map((o) => o.id);
@@ -2196,17 +2280,21 @@ export class Studio {
     const engine = this.engine;
     const store = this.store;
     const meta = store?.meta;
-    if (!engine || !store || !meta || this.state.readOnly || this.state.importing) return;
+    const canCommit = this.captureEdit();
+    if (!engine || !store || !meta || !canCommit || this.state.importing) return;
     if (this.state.layers.length >= MAX_LAYERS) {
       this.set({ toolNotice: `A canvas can have at most ${MAX_LAYERS} layers.` });
       return;
     }
     if (this.session) await this.commitSelection();
+    if (!canCommit()) return;
     this.set({ importing: true, toolNotice: null });
     try {
       const img = await prepareImage(file);
+      if (!canCommit()) return;
       const m = placement(img.w, img.h, meta.width, meta.height);
       const blobs = await Promise.all(img.pieces.map((p) => engine.prepareBlob(p.bytes, "patch")));
+      if (!canCommit()) return;
       const bottomUp = store.layers();
       const at = bottomUp.findIndex((l) => l.id === this.state.activeLayerId);
       const now = Date.now();
@@ -2240,6 +2328,7 @@ export class Studio {
       this.setTool("select");
       this.beginSelection(new Map([[layerId, ids]]));
     } catch (err) {
+      if (!canCommit()) return;
       if (!(err instanceof ImageImportError)) console.error("image import failed", err);
       this.set({
         toolNotice:
@@ -2248,7 +2337,7 @@ export class Studio {
             : "Couldn't add that image. It may be too big to share; try a smaller one.",
       });
     } finally {
-      this.set({ importing: false });
+      if (this.store === store) this.set({ importing: false });
     }
   }
 
@@ -2494,7 +2583,9 @@ export class Studio {
     const r = this.renderer;
     const engine = this.engine;
     const layerId = this.state.activeLayerId;
-    if (!r || !engine || !this.store || this.state.filling) return false;
+    const store = this.store;
+    const canCommit = this.captureEdit();
+    if (!r || !engine || !store || !canCommit || this.state.filling) return false;
     if (!layerId || this.blockReason(layerId)) return false;
     const W = this.opts.project.canvasWidth;
     const H = this.opts.project.canvasHeight;
@@ -2502,6 +2593,7 @@ export class Studio {
     this.set({ filling: true, toolNotice: null });
     try {
       await r.whenIdle();
+      if (!canCommit()) return false;
       // What's visible, at full size (or as big as this browser allows).
       let img: Uint8Array | null = null;
       let iw = 0;
@@ -2564,7 +2656,12 @@ export class Studio {
         soft: f.soften > 0,
         gap: f.gap,
       });
-      if (!pieces.length || this.state.activeLayerId !== layerId || this.blockReason(layerId))
+      if (
+        !canCommit() ||
+        !pieces.length ||
+        this.state.activeLayerId !== layerId ||
+        this.blockReason(layerId)
+      )
         return false;
       this.tx((tx) => {
         for (const p of pieces) tx.putBlobRef(p.hash, p.ref);
@@ -2575,6 +2672,7 @@ export class Studio {
       this.refreshDoc();
       return true;
     } catch (err) {
+      if (!canCommit()) return false;
       this.set({
         toolNotice:
           err instanceof Error && err.name === "FillTooDetailedError"
@@ -2585,7 +2683,7 @@ export class Studio {
         console.error("fill failed", err);
       return false;
     } finally {
-      this.set({ filling: false });
+      if (this.store === store) this.set({ filling: false });
     }
   }
 

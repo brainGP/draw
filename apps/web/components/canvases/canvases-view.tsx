@@ -29,8 +29,9 @@ import {
   useRestoreProject,
   type ListParams,
 } from "@/lib/projects/client";
-import { type ProjectScope, type SortKey } from "@/lib/projects/constants";
+import { TRASH_KEEP_DAYS, type ProjectScope, type SortKey } from "@/lib/projects/constants";
 import type { ProjectDTO } from "@/lib/projects/schemas";
+import { canvasLimitHint, restoreBlockedMessage } from "@/lib/projects/quota-copy";
 import { DrawTogether } from "@/components/rooms/draw-together";
 import { useDebounced } from "@/lib/use-debounced";
 import { useHydrated } from "@/lib/use-hydrated";
@@ -57,6 +58,8 @@ const VIEW_META: Record<View, { title: string; scope: ProjectScope }> = {
 
 /* -------------------------------------------------------------- the view */
 
+/** `details` of a refused restore (lib/projects/service.ts restoreProject). */
+type RestoreBlocked = { used?: number; limit?: number; keptUntil?: string };
 export function CanvasesView({
   firstName,
   userId = null,
@@ -113,6 +116,24 @@ export function CanvasesView({
 
   const fail = (err: unknown, fallback: string) =>
     toast.error(err instanceof ApiError ? err.message : fallback);
+  /** Restore failed: no free slot gets the full explanation, with the local date. */
+  const failRestore = (err: unknown) => {
+    const d = err instanceof ApiError ? (err.details as RestoreBlocked | undefined) : undefined;
+    if (
+      err instanceof ApiError &&
+      err.code === "PROJECT_LIMIT_REACHED" &&
+      typeof d?.used === "number" &&
+      typeof d?.limit === "number"
+    ) {
+      const until = d.keptUntil ? new Date(d.keptUntil) : null;
+      const day =
+        until && Number.isFinite(until.getTime())
+          ? until.toLocaleDateString(undefined, { day: "numeric", month: "long", year: "numeric" })
+          : undefined;
+      return toast.error(restoreBlockedMessage(d.used, d.limit, day));
+    }
+    return fail(err, "Could not restore the canvas");
+  };
 
   const setNewOpen = (open: boolean) => {
     const sp = new URLSearchParams(params);
@@ -147,7 +168,7 @@ export function CanvasesView({
           await restoreM.mutateAsync(project.id);
           toast.success(`Restored "${project.name}"`);
         } catch (err) {
-          fail(err, "Could not restore the canvas");
+          failRestore(err);
         }
         return;
     }
@@ -161,8 +182,7 @@ export function CanvasesView({
         await deleteM.mutateAsync(project.id);
         toast.success(`Moved "${project.name}" to Recently deleted`, {
           label: "Undo",
-          onClick: () =>
-            restoreM.mutateAsync(project.id).catch((err) => fail(err, "Could not restore")),
+          onClick: () => restoreM.mutateAsync(project.id).catch(failRestore),
         });
       } else {
         await purgeM.mutateAsync(project.id);
@@ -206,7 +226,11 @@ export function CanvasesView({
               size="lg"
               onClick={() => setNewOpen(true)}
               disabled={atLimit}
-              title={atLimit ? "You've reached the 100-canvas limit" : undefined}
+              title={
+                atLimit && quota.data
+                  ? (canvasLimitHint(quota.data.used, quota.data.limit) ?? undefined)
+                  : undefined
+              }
               className="relative hidden sm:inline-flex lg:hidden"
             >
               <Plus size={18} aria-hidden /> New canvas
@@ -222,7 +246,9 @@ export function CanvasesView({
           subtitle={
             view === "shared"
               ? "Canvases people shared with you, and your friends' drawings from rooms you joined: one card per room."
-              : "Deleted canvases stay here for 30 days, then they are deleted for good. Restore one to keep it."
+              : atLimit && quota.data
+                ? `Deleted canvases stay here for at least ${TRASH_KEEP_DAYS} days, then they are deleted for good. Restoring one needs a free canvas slot, and you're using ${quota.data.used} of ${quota.data.limit}.`
+                : `Deleted canvases stay here for ${TRASH_KEEP_DAYS} days, then they are deleted for good. Restore one to keep it.`
           }
         />
       )}

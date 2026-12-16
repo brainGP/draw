@@ -64,6 +64,13 @@ type DrawApi = {
   redo(): boolean;
   /** Time from an undo (or redo) to a complete, idle frame. */
   timeUndo(redo?: boolean): Promise<number>;
+  undoProfile(): {
+    synchronousMs: number;
+    settleMs: number;
+    frames: number;
+    lastFrameMs: number;
+    frameCpuMs: number[];
+  } | null;
   setLayerProps(index: number, patch: Partial<Engine.LayerProps>): void;
   /** Commits `n` short strokes through the brush tool directly (fast setup for timings). */
   bulkStrokes(n: number, region: [number, number, number, number]): void;
@@ -153,11 +160,14 @@ export function DrawHarness() {
       storeRef.current = store;
       const canvas = canvasRef.current!;
       const budget = engine.tierTileBudget(perf ? "T2" : "T3");
+      let undoProfile: ReturnType<DrawApi["undoProfile"]> = null;
+      let timedFrames: number[] | null = null;
       const renderer = new engine.Renderer(canvas, {
         store,
         blobs: gen.blobs,
         tileBudget: budget,
         forceRgba8StrokeBuffer: params.get("stroke8") === "1",
+        onFrame: (stats) => timedFrames?.push(stats.lastFrameMs),
       });
       cleanups.push(() => renderer.destroy());
       cleanups.push(engine.observeViewport(canvas, (s) => renderer.resize(s)));
@@ -294,12 +304,26 @@ export function DrawHarness() {
         redo: () => store.redo(),
         async timeUndo(redo = false) {
           await renderer.whenIdle();
+          const frames = renderer.stats().frames;
+          timedFrames = [];
           const t0 = performance.now();
           if (redo) store.redo();
           else store.undo();
+          const committed = performance.now();
           await renderer.whenIdle();
-          return performance.now() - t0;
+          const settled = performance.now();
+          const stats = renderer.stats();
+          undoProfile = {
+            synchronousMs: committed - t0,
+            settleMs: settled - committed,
+            frames: stats.frames - frames,
+            lastFrameMs: stats.lastFrameMs,
+            frameCpuMs: timedFrames,
+          };
+          timedFrames = null;
+          return settled - t0;
         },
+        undoProfile: () => undoProfile,
         bulkStrokes(n, [rx, ry, rw, rh]) {
           for (let i = 0; i < n; i++) {
             const x = rx + ((i * 37) % rw);

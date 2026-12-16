@@ -81,7 +81,9 @@ export const object =
   (shape: Record<string, Check>): Check =>
   (v, p, e) => {
     if (!isObj(v)) return push(e, p, "expected an object");
-    for (const k of Object.keys(v)) if (!(k in shape)) push(e, p ? `${p}.${k}` : k, "unknown key");
+    for (const k of Object.keys(v))
+      if (!Object.prototype.hasOwnProperty.call(shape, k))
+        push(e, p ? `${p}.${k}` : k, "unknown key");
     for (const [k, c] of Object.entries(shape)) c(v[k], p ? `${p}.${k}` : k, e);
   };
 

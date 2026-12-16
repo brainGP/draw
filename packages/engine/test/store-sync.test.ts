@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { YDocStore } from "../src/doc/store";
+import { inspectDocument } from "../src/doc/structure";
 
 function makeStore() {
   const s = new YDocStore();
@@ -11,6 +12,28 @@ function makeStore() {
 }
 
 describe("YDocStore sync helpers (rooms)", () => {
+  it("keeps required fields when undo cannot restore a concurrent map value", () => {
+    const a = makeStore();
+    a.doc.clientID = 10;
+    const b = new YDocStore();
+    b.applyRemoteUpdate(a.encodeDiff());
+    b.doc.clientID = 20;
+    const layer = a.layerIds()[0];
+    a.transact("local", (tx) => tx.updateLayer(layer, { visible: true }));
+    b.transact("local", (tx) => tx.updateLayer(layer, { visible: false }));
+    b.applyRemoteUpdate(a.encodeDiff(b.encodeStateVector()));
+    expect(b.layer(layer)?.visible).toBe(false);
+    b.undo();
+    expect(b.layer(layer)?.visible).toBe(false);
+    expect(inspectDocument(b.doc)).toMatchObject({ status: "valid", layers: 1 });
+    a.applyRemoteUpdate(b.encodeDiff(a.encodeStateVector()));
+    expect(a.layer(layer)).toEqual(b.layer(layer));
+    // An uncontested property edit still restores its previous value normally.
+    b.transact("local", (tx) => tx.updateLayer(layer, { visible: true }));
+    expect(b.undo()).toBe(true);
+    expect(b.layer(layer)?.visible).toBe(false);
+  });
+
   it("two copies converge through diffs; remote changes stay out of undo", () => {
     const a = makeStore();
     const b = new YDocStore();

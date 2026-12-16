@@ -26,6 +26,9 @@ export async function connectDB(): Promise<typeof mongoose> {
         // Index builds only create indexes on this app's own collections; never in prod
         // automatically, to avoid surprise builds on large collections.
         autoIndex: process.env.NODE_ENV !== "production",
+        // Tests check that every canvas-state write comes from the canvas store
+        // (test/helpers/replset.ts); off everywhere else.
+        monitorCommands: process.env.VITEST === "true",
       })
       .catch((err: unknown) => {
         cache.promise = null; // allow a retry on the next request

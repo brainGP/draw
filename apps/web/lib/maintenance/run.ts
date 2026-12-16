@@ -2,13 +2,15 @@ import "server-only";
 import { trusted, type Types } from "mongoose";
 import { connectDB } from "@/lib/db/connect";
 import { deleteProjectForGood } from "@/lib/projects/service";
+import { TRASH_KEEP_DAYS } from "@/lib/projects/constants";
 import {
+  canvasCleanupStatus,
   archiveRoomCanvas,
+  quietSoloCanvasIds,
   repackSoloCanvas,
-  roomCanvasHasDrawing,
+  roomCanvasCleanupStatus,
   type PackResult,
-} from "@/lib/sync/service";
-import { CanvasDoc } from "@/models/CanvasDoc";
+} from "@/lib/sync/canvas-store";
 import { Job } from "@/models/Job";
 import { Project } from "@/models/Project";
 import { Room } from "@/models/Room";
@@ -32,7 +34,7 @@ import { sendRoomReminders } from "./reminders";
 
 const DAY = 24 * 60 * 60 * 1000;
 export const QUIET_BEFORE_PACKING_MS = 30 * DAY;
-export const TRASH_KEEP_MS = 30 * DAY;
+export const TRASH_KEEP_MS = TRASH_KEEP_DAYS * DAY;
 /** An empty room canvas touched this recently is left for another day (someone may be on it). */
 const EMPTY_GRACE_MS = DAY;
 /**
@@ -141,7 +143,9 @@ export async function runMaintenance(opts: MaintenanceOptions = {}): Promise<Mai
       for (const p of page) {
         if (open.has(p.roomId.toString()) || !timeLeft()) continue;
         await each(async () => {
-          if (!(await roomCanvasHasDrawing(p._id))) {
+          const content = await roomCanvasCleanupStatus(p._id);
+          if (content === "preserve") return; // No closing/packing/deletion of uncertain content.
+          if (content === "empty") {
             // Nobody drew on it. Left a day after its last touch, then only if untouched
             // since it was read (same `updatedAt`), so a canvas someone just opened stays.
             const touched = Math.max(p.updatedAt.getTime(), epoch);
@@ -181,6 +185,7 @@ export async function runMaintenance(opts: MaintenanceOptions = {}): Promise<Mai
       for (const p of page) {
         if (!timeLeft()) break;
         await each(async () => {
+          if ((await canvasCleanupStatus(p._id)) === "preserve") return;
           if (packed(await archiveRoomCanvas(p._id))) r.roomCanvasesPacked++;
           // Marked even when there was nothing to gain, so it isn't read again daily.
           await Project.updateOne(
@@ -196,19 +201,18 @@ export async function runMaintenance(opts: MaintenanceOptions = {}): Promise<Mai
     // race, is no longer quiet), so it drops out; one that failed is skipped by id.
     const failed: Types.ObjectId[] = [];
     while (packing && timeLeft()) {
-      const page: { _id: Types.ObjectId }[] = await CanvasDoc.find({
-        packedAt: null,
-        updatedAt: trusted({ $lt: quietSince }),
-        ...(failed.length ? { _id: trusted({ $nin: failed }) } : {}),
-      })
-        .limit(batch)
-        .select({ _id: 1 })
-        .lean();
+      const page = (await quietSoloCanvasIds({ quietSince, exclude: failed, limit: batch })).map(
+        (_id) => ({ _id }),
+      );
       if (page.length === 0 || failed.length > batch) break;
       for (const d of page) {
         if (!timeLeft()) break;
         const before = r.errors;
         await each(async () => {
+          if ((await canvasCleanupStatus(d._id)) === "preserve") {
+            failed.push(d._id); // Skip this pass without writing a packed marker or spinning.
+            return;
+          }
           if (packed(await repackSoloCanvas(d._id, now))) r.soloCanvasesPacked++;
         });
         if (r.errors > before) failed.push(d._id);
@@ -232,6 +236,8 @@ export async function runMaintenance(opts: MaintenanceOptions = {}): Promise<Mai
         if (!timeLeft()) break;
         await each(async () => {
           // Still in the trash and still old (not restored meanwhile).
+          // Malformed/unsupported artwork requires recovery, never automatic deletion.
+          if ((await canvasCleanupStatus(p._id)) === "preserve") return;
           if (
             await deleteProjectForGood({
               _id: p._id,

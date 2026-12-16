@@ -221,6 +221,46 @@ test.describe("canvases page workflows", () => {
     expect((await res.json()).error.code).toBe("PROJECT_LIMIT_REACHED");
   });
 
+  test("at the limit, Recently deleted explains why a restore waits and how long it is kept", async ({
+    page,
+    makeUser,
+    signIn,
+    seedProject,
+  }) => {
+    const ada = await makeUser("Ada", { projectCount: 100 });
+    const deletedAt = new Date(Date.now() - 2 * 24 * 60 * 60 * 1000);
+    await seedProject(ada, { name: "Old sketch", deletedAt });
+    await signIn(page, ada);
+    await page.goto("/canvas?view=trash");
+    await expect(page.getByRole("heading", { name: "Recently deleted" })).toBeVisible();
+    await expect(
+      page.getByText(
+        "Deleted canvases stay here for at least 30 days, then they are deleted for good. Restoring one needs a free canvas slot, and you're using 100 of 100.",
+      ),
+    ).toBeVisible();
+
+    await page.getByRole("button", { name: "Actions for Old sketch" }).click();
+    await page.getByRole("menuitem", { name: "Restore" }).click();
+    // The day is shown in the browser's own format.
+    const keptUntil = new Date(deletedAt.getTime() + 30 * 24 * 60 * 60 * 1000).toISOString();
+    const day = await page.evaluate(
+      (iso) =>
+        new Date(iso).toLocaleDateString(undefined, {
+          day: "numeric",
+          month: "long",
+          year: "numeric",
+        }),
+      keptUntil,
+    );
+    await expect(
+      page.getByText(
+        `Restoring needs a free canvas slot, and you're using 100 of 100. Delete 1 canvas first, then restore this one. It stays in Recently deleted until at least ${day}; after that it can be deleted for good.`,
+      ),
+    ).toBeVisible();
+    // Still in the bin, untouched.
+    await expect(page.getByRole("button", { name: "Actions for Old sketch" })).toBeVisible();
+  });
+
   test("other users' canvases are not accessible", async ({
     page,
     makeUser,
