@@ -187,10 +187,19 @@ test.describe("canvases page workflows", () => {
     await page.goto("/canvas?view=trash");
     await page.getByRole("button", { name: "Actions for Old draft" }).click();
     await page.getByRole("menuitem", { name: "Delete forever" }).click();
+    const purged = page.waitForResponse((response) => {
+      const url = new URL(response.url());
+      return (
+        response.request().method() === "DELETE" &&
+        url.pathname === `/api/projects/${id}` &&
+        url.searchParams.get("permanent") === "true"
+      );
+    });
     await page
       .getByRole("dialog", { name: "Delete forever?" })
       .getByRole("button", { name: "Delete forever" })
       .click();
+    expect((await purged).status()).toBe(204);
     await expect(page.getByText("Nothing here")).toBeVisible();
     expect(await db.collection("projects").countDocuments({ _id: id })).toBe(0);
   });

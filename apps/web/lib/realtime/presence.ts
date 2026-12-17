@@ -49,19 +49,28 @@ export async function joinPresence(
   await touch(false);
   await bus.publish({ type: "presence", roomId, userId, key, online: true });
   let left = false;
+  let closing = false;
+  let leaving: Promise<void> | null = null;
+  let removed = false;
   return {
     key,
     async beat() {
-      if (left) return;
+      if (closing) return;
       await touch(true);
       await sweepPresence(roomId, bus);
     },
     async leave() {
       if (left) return;
-      left = true;
-      const removed = Number(await t.command(["ZREM", set, key]));
-      if (removed === 1)
-        await bus.publish({ type: "presence", roomId, userId, key, online: false });
+      closing = true;
+      if (leaving) return leaving;
+      leaving = (async () => {
+        removed = Number(await t.command(["ZREM", set, key])) === 1 || removed;
+        if (removed) await bus.publish({ type: "presence", roomId, userId, key, online: false });
+        left = true;
+      })().finally(() => {
+        leaving = null;
+      });
+      return leaving;
     },
   };
 }

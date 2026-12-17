@@ -2,6 +2,7 @@ import "server-only";
 import { promisify } from "node:util";
 import * as zlib from "node:zlib";
 import { ApiError } from "@/lib/api/errors";
+import { storedCodecWork } from "./codec-work";
 
 /**
  * Lossless compression for canvas documents.
@@ -25,32 +26,50 @@ const brotliDecompress = promisify(zlib.brotliDecompress);
 const gunzip = promisify(zlib.gunzip);
 const gzip = promisify(zlib.gzip);
 
+/** Small codec outputs can otherwise pin a full native output chunk per history row.
+ * Use dedicated exact-size storage, independent of Node's version-dependent pool size
+ * and interleaved native allocations. Keep large outputs as-is to avoid doubling
+ * their live memory; this changes backing storage only, never the bytes or codec.
+ */
+function compactOutput(bytes: Buffer): Buffer {
+  if (bytes.byteLength < 4096 && bytes.buffer.byteLength > bytes.byteLength * 2) {
+    const compact = Buffer.allocUnsafeSlow(bytes.byteLength);
+    bytes.copy(compact);
+    return compact;
+  }
+  return bytes;
+}
+
 /** A canvas never unpacks to more than this (guards against compression bombs). */
 export const MAX_CANVAS_RAW_BYTES = 64 * 1024 * 1024;
 
 export async function packState(raw: Uint8Array): Promise<{ codec: StoredCodec; bytes: Buffer }> {
-  if (zstdCompress) {
-    const bytes = await zstdCompress(raw, {
-      params: { [zlib.constants.ZSTD_c_compressionLevel]: 3 },
+  return storedCodecWork(async () => {
+    if (zstdCompress) {
+      const bytes = await zstdCompress(raw, {
+        params: { [zlib.constants.ZSTD_c_compressionLevel]: 3 },
+      });
+      return { codec: "zstd", bytes: compactOutput(bytes) };
+    }
+    const bytes = await brotliCompress(raw, {
+      params: {
+        [zlib.constants.BROTLI_PARAM_QUALITY]: 5,
+        [zlib.constants.BROTLI_PARAM_SIZE_HINT]: raw.byteLength,
+      },
     });
-    return { codec: "zstd", bytes };
-  }
-  const bytes = await brotliCompress(raw, {
-    params: {
-      [zlib.constants.BROTLI_PARAM_QUALITY]: 5,
-      [zlib.constants.BROTLI_PARAM_SIZE_HINT]: raw.byteLength,
-    },
+    return { codec: "br", bytes: compactOutput(bytes) };
   });
-  return { codec: "br", bytes };
 }
 
 export async function unpackState(codec: StoredCodec, bytes: Uint8Array): Promise<Uint8Array> {
-  const opts = { maxOutputLength: MAX_CANVAS_RAW_BYTES };
-  if (codec === "zstd") {
-    if (!zstdDecompress) throw new Error("This server can't read zstd canvases");
-    return new Uint8Array(await zstdDecompress(bytes, opts));
-  }
-  return new Uint8Array(await brotliDecompress(bytes, opts));
+  return storedCodecWork(async () => {
+    const opts = { maxOutputLength: MAX_CANVAS_RAW_BYTES };
+    if (codec === "zstd") {
+      if (!zstdDecompress) throw new Error("This server can't read zstd canvases");
+      return new Uint8Array(await zstdDecompress(bytes, opts));
+    }
+    return new Uint8Array(await brotliDecompress(bytes, opts));
+  });
 }
 
 /** Request header a client sets when it gzipped the body (Content-Encoding isn't used on requests). */

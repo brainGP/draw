@@ -18,6 +18,44 @@ npm run test:load -w web -- load/rooms.load.ts
 LOAD_OUT=/tmp/drawtogether-canvas-resources.json npm run test:load -w web -- load/canvas-validation.load.ts
 ```
 
+## F6 attribution probes
+
+See [F6 audit](../../../docs/perf/F6_AUDIT.md) and
+[implementation evidence](../../../docs/perf/F6_IMPLEMENTATION.md). These probes use synthetic
+artwork and existing dependencies. `database` starts only a throw-away local real MongoDB
+replica set; other scenarios need no services. They do not use a production database.
+
+```sh
+F6_SCENARIO=codec F6_ROWS=5000 F6_WIDTH=5001 F6_GROUP=64 LOAD_OUT=/tmp/f6-codec.json npm run test:load -w web -- load/f6-audit.load.ts --pool=forks --execArgv=--expose-gc
+F6_SCENARIO=database F6_ROWS=5000 F6_WIDTH=4 F6_CLIENTS=4 LOAD_OUT=/tmp/f6-db.json npm run test:load -w web -- load/f6-audit.load.ts --pool=forks --execArgv=--expose-gc
+F6_SCENARIO=queue F6_ROWS=5000 npm run test:load -w web -- load/f6-audit.load.ts --pool=forks --execArgv=--expose-gc
+F6_SCENARIO=lifecycle npm run test:load -w web -- load/f6-audit.load.ts --pool=forks --execArgv=--expose-gc
+F6_SCENARIO=document npm run test:load -w web -- load/f6-audit.load.ts --pool=forks --execArgv=--expose-gc
+# Real browser/IndexedDB lifecycle, after a production build; starts isolated local services:
+F6_BROWSER_OUT=/tmp/f6-browser.json npm run test:e2e -w web -- e2e/f6-memory.spec.ts --project=chromium
+```
+
+`F6_ROWS` is the number of operations (history also has one initialization row),
+`F6_WIDTH` is caller scheduling width, and `F6_CLIENTS` controls concurrent appends.
+These are workload choices, not admission limits. `F6_GROUP` isolates one merge fan-out;
+without it the codec probe compares flat/16/64/256 in order (JIT bias applies).
+`document` samples 100/1,000/5,000 operations without rendering. `queue` uses fake failing
+HTTP to measure retained local updates, not persistence. Unselected scenarios are skipped.
+Forced GC is for attribution and does not represent production latency behavior.
+
+For paired comparisons, run separately on an idle machine. From `apps/web`, replace the
+normal command with the following and keep the same scenario/workload environment:
+
+```sh
+../../node_modules/.bin/vitest run --config load/f6-reference.config.mts load/f6-audit.load.ts --pool=forks --execArgv=--expose-gc
+```
+
+The optional reference config reads four committed baseline source files with `git show`
+from `50605b9` and substitutes them only in the in-memory test transform. It logs every
+substitution and labels the result; it never checks out or rewrites repository files.
+It does not load the committed browser bundle. RSS includes fixtures/Vitest/native
+allocators; MongoDB RSS is sampled separately. No result establishes production capacity.
+
 | File                        | What it does                                                                                                                                                                                                                                                                             |
 | --------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `rooms.load.ts`             | Server load. `LOAD_SCENARIO=draw` (default): rooms of bots drawing non-stop, measuring live relay latency, request latency and server/Mongo CPU. `idle`: many connected people, a settings fan-out, then a reconnect storm. `game`: a full room voting or submitting at the same moment. |

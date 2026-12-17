@@ -7,16 +7,22 @@ import { Project, PROJECT_NAME_COLLATION, type ProjectDoc } from "@/models/Proje
 import { ProjectOpen } from "@/models/ProjectOpen";
 import { User } from "@/models/User";
 import { Room } from "@/models/Room";
+import { RoomLive } from "@/models/RoomLive";
+import { Job } from "@/models/Job";
 import { PARTICIPANT_COLORS } from "@/lib/rooms/constants";
 import { can, roleFor, type ProjectAction } from "./authz";
 import { entitlementsFor, type BillingSnapshot } from "@/lib/billing/entitlements";
 import { entitlementClock } from "@/lib/billing/clock";
-import { proAt } from "@/lib/billing/gate";
+import { proAt, gateOwner } from "@/lib/billing/gate";
 import { FREE_LIMITS, PRO_LIMITS } from "@/lib/billing/plans";
 import { MAX_COLLABORATORS, NAME_MAX, THUMBNAIL_MAX_BYTES, TRASH_KEEP_DAYS } from "./constants";
 import { canvasLimitHint, restoreBlockedMessage } from "./quota-copy";
-import { assertCopyAllowed, deleteCanvasState, type CanvasCopy } from "@/lib/sync/canvas-store";
-import { isCanvasRecoveryError } from "@/lib/sync/canvas-validation";
+import {
+  assertCopyAllowed,
+  canvasCleanupStatus,
+  deleteCanvasState,
+  type CanvasCopy,
+} from "@/lib/sync/canvas-store";
 import { decodeCursor, encodeCursor } from "./cursor";
 import {
   CreateProjectInput,
@@ -305,6 +311,14 @@ async function recordOpen(
   projectId: Types.ObjectId,
   session?: ClientSession,
 ): Promise<Date> {
+  if (!session) return withTxn((s) => recordOpen(userId, projectId, s));
+  // A request authorized before purge must not upsert orphan activity afterwards.
+  const parent = await Project.updateOne(
+    { _id: projectId, deletedAt: null },
+    { $inc: { canvasWriteRevision: 1 } },
+    { session, timestamps: false },
+  );
+  if (!parent.matchedCount) throw ApiError.notFound("Project not found");
   const openedAt = new Date();
   const run = () =>
     ProjectOpen.updateOne(
@@ -312,13 +326,7 @@ async function recordOpen(
       { $set: { openedAt } },
       { upsert: true, ...(session ? { session } : {}) },
     );
-  try {
-    await run();
-  } catch (err) {
-    // Two first-time opens can race on the unique index; the loser just updates.
-    if ((err as { code?: number }).code !== 11000) throw err;
-    await run();
-  }
+  await run();
   return openedAt;
 }
 
@@ -865,8 +873,8 @@ export async function renameProject(userId: string, projectId: string, raw: unkn
  * (lib/sync/service.ts `canvasCopier`, passed in by the route) copies the server copy of the
  * artwork: it is read and its layers counted first, the count is checked against the new
  * owner's layer limit in the duplicate transaction (refused: 403 LAYER_LIMIT, nothing is
- * created), and exactly what was counted is written after. An unreadable source is copied
- * without artwork, as before.
+ * created), and exactly what was counted is written in that same transaction. Failures
+ * abort the project, quota reservation and artwork together, never returning a blank copy.
  */
 export async function duplicateProject(
   userId: string,
@@ -874,7 +882,7 @@ export async function duplicateProject(
   raw: unknown,
   copyArtwork?: {
     prepare: (src: { _id: unknown; roomId?: unknown }) => Promise<CanvasCopy | null>;
-    write: (copy: CanvasCopy, to: Types.ObjectId) => Promise<boolean>;
+    write: (copy: CanvasCopy, to: Types.ObjectId, session?: ClientSession) => Promise<boolean>;
   },
 ): Promise<ProjectDTO> {
   const input = DuplicateProjectInput.parse(raw);
@@ -883,13 +891,7 @@ export async function duplicateProject(
   const suffix = " (copy)";
   const name = input.name ?? `${src.name.slice(0, NAME_MAX - suffix.length)}${suffix}`;
 
-  const art = copyArtwork
-    ? await copyArtwork.prepare(src).catch((err) => {
-        if (isCanvasRecoveryError(err)) throw err;
-        logWarn("duplicate: artwork not read", err);
-        return null;
-      })
-    : null;
+  const art = copyArtwork ? await copyArtwork.prepare(src) : null;
 
   const copy = await withTxn(async (session) => {
     await reserveSlot(me, session);
@@ -908,29 +910,16 @@ export async function duplicateProject(
           // The artwork is copied below (the server copy, as last saved). The thumbnail
           // isn't: the copy's first open renders one from the copied artwork.
           lastEditedBy: me,
+          drawingStartedAt: art ? new Date() : null,
         },
       ],
       { session },
     );
+    if (art && copyArtwork && !(await copyArtwork.write(art, doc._id, session)))
+      throw new ApiError(503, "COPY_FAILED", "The artwork could not be copied. Please retry.");
     const openedAt = await recordOpen(me, doc._id, session);
     return { project: doc.toObject() as LeanProject, openedAt };
   });
-  if (copyArtwork && art) {
-    const copied = await copyArtwork.write(art, copy.project._id as Types.ObjectId).catch((err) => {
-      logWarn("duplicate: artwork not copied", err);
-      return false;
-    });
-    if (copied) {
-      // It has a drawing now, so its size and background are fixed like the source's.
-      const now = new Date();
-      await Project.updateOne(
-        { _id: copy.project._id },
-        { $set: { drawingStartedAt: now } },
-        { timestamps: false },
-      );
-      copy.project.drawingStartedAt = now;
-    }
-  }
   return (
     await toDTOs([copy.project], userId, new Map([[copy.project._id.toString(), copy.openedAt]]))
   )[0];
@@ -996,41 +985,129 @@ export async function purgeProject(userId: string, projectId: string): Promise<v
   }
   // Atomic: the returned document is the state at deletion time, so its thumbnail id is the
   // one actually referenced then (not a stale copy read before a concurrent upload).
-  const removed = await Project.findOneAndDelete({
+  await deleteProjectForGood({
     _id: project._id,
     ownerId: project.ownerId,
     deletedAt: trusted({ $ne: null }),
-  }).lean<LeanProject>();
-  if (!removed) return; // already purged by a concurrent request
-  await removeProjectData(removed._id);
+  });
 }
 
 /** Everything a deleted project leaves behind: opens, artwork (room history or solo document), files. */
 async function removeProjectData(projectId: Types.ObjectId) {
+  const jobId = DELETE_JOB_PREFIX + projectId.toString();
+  const intent = await Job.findById(jobId)
+    .select({ lastResult: 1 })
+    .lean<{ lastResult?: { roomId?: string | null } }>();
   await ProjectOpen.deleteMany({ projectId });
   await deleteCanvasState(projectId);
+  await RoomLive.deleteMany({ projectId });
+  // Clear live membership pointers; historical game entries remain historical records.
+  if (intent?.lastResult?.roomId)
+    await Room.updateOne(
+      { _id: new Types.ObjectId(intent.lastResult.roomId), "participants.canvasId": projectId },
+      { $set: { "participants.$[p].canvasId": null }, $inc: { rev: 1 } },
+      { arrayFilters: [{ "p.canvasId": projectId }] },
+    );
   // The project no longer exists, so no file of it can be referenced: remove them all,
   // including any left by an upload that lost a race. In-flight uploads fail their
   // reference update and delete their own file.
-  await deleteProjectFiles(projectId.toString());
+  // Unlike best-effort thumbnail replacement GC, permanent cleanup must propagate
+  // errors so the durable retry intent is not removed prematurely.
+  const files = await storage.listByProject("thumbnails", projectId.toString());
+  // GridFS deletes metadata before chunks. Keep the IDs durably before touching
+  // either, so retry can remove orphan chunks even when metadata already vanished.
+  const saved = await Job.updateOne(
+    { _id: jobId },
+    { $addToSet: { "lastResult.fileIds": { $each: files.map((file) => file.id) } } },
+  );
+  if (!saved.matchedCount) return; // another cleanup completed this intent
+  const job = await Job.findById(jobId)
+    .select({ lastResult: 1 })
+    .lean<{ lastResult?: { fileIds?: string[] } }>();
+  for (const id of job?.lastResult?.fileIds ?? []) await storage.delete("thumbnails", id);
+}
+
+const DELETE_JOB_PREFIX = "project-delete:";
+
+/** Safe after a crash/partial failure: only a durable deletion intent authorizes retry. */
+export async function retryProjectDeletion(projectId: Types.ObjectId): Promise<void> {
+  const _id = DELETE_JOB_PREFIX + projectId.toString();
+  if (!(await Job.exists({ _id }))) return;
+  if (await Project.exists({ _id: projectId })) throw new Error("Deletion project still exists");
+  await removeProjectData(projectId);
+  await Job.deleteOne({ _id });
+}
+
+/** Indexed keyset page; retained/failed jobs cannot starve later jobs in this run. */
+export async function pendingProjectDeletions(after: string | null, limit: number) {
+  const rows = await Job.find({
+    _id: trusted({
+      $gt: after ?? DELETE_JOB_PREFIX,
+      $lt: DELETE_JOB_PREFIX + "\uffff",
+    }),
+  })
+    .sort({ _id: 1 })
+    .limit(limit)
+    .select({ _id: 1 })
+    .lean();
+  return rows.map(({ _id }) => ({
+    key: _id,
+    projectId: new Types.ObjectId(_id.slice(DELETE_JOB_PREFIX.length)),
+  }));
 }
 
 /**
  * For the daily job: deletes a project for good if it still matches `filter` (checked in the
  * same step as the delete, so a project changed meanwhile stays), with everything it leaves
- * behind. A project that wasn't in "Recently deleted" gives its owner's slot back. Not a user
- * action: callers decide what may go (an empty room canvas, the trash after 30 days).
+ * behind. A project that wasn't in "Recently deleted" gives its owner's slot back.
+ * Automatic callers must select a policy; explicit purge/account deletion omits it.
  */
 export async function deleteProjectForGood(
   filter: { _id: Types.ObjectId } & Record<string, unknown>,
+  automatic?: "empty-room" | "trash",
 ): Promise<boolean> {
+  const hint = await Project.findById(filter._id).select({ ownerId: 1 }).lean();
+  if (!hint) {
+    await retryProjectDeletion(filter._id);
+    return false;
+  }
   const removed = await withTxn(async (session) => {
-    const p = await Project.findOneAndDelete(filter, { session }).lean<LeanProject>();
+    // Room appends share this first owner write; solo saves conflict on the project
+    // deletion itself. A conflict retries and repeats classification before deleting.
+    if (!(await gateOwner(hint.ownerId, session))) return null;
+    const candidate = await Project.findOne({ ...filter, ownerId: hint.ownerId })
+      .session(session)
+      .lean<LeanProject>();
+    if (!candidate) return null;
+    if (automatic) {
+      if (
+        automatic === "empty-room" &&
+        (!candidate.roomId || (await Room.exists({ _id: candidate.roomId }).session(session)))
+      )
+        return null;
+      const state = await canvasCleanupStatus(candidate._id);
+      if (state === "preserve" || (automatic === "empty-room" && state !== "empty")) return null;
+    }
+    const p = await Project.findOneAndDelete(
+      { ...filter, ownerId: hint.ownerId },
+      { session },
+    ).lean<LeanProject>();
     if (p && !p.deletedAt) await releaseSlot(p.ownerId as Types.ObjectId, session);
+    if (p)
+      await Job.updateOne(
+        { _id: DELETE_JOB_PREFIX + p._id.toString() },
+        {
+          $setOnInsert: {
+            leaseUntil: new Date(0),
+            lastResult: { kind: "project-delete", roomId: p.roomId?.toString() ?? null },
+          },
+        },
+        { upsert: true, session },
+      );
     return p;
   });
   if (!removed) return false;
-  await removeProjectData(removed._id);
+  await retryProjectDeletion(removed._id);
   return true;
 }
 

@@ -1,12 +1,12 @@
 import "server-only";
 import { trusted, Types, type ClientSession } from "mongoose";
 import * as Y from "yjs";
-import { inspectDocumentState } from "@drawtogether/engine";
+import { inspectDocumentState, mergeDocumentUpdates } from "@drawtogether/engine";
 import { ApiError } from "@/lib/api/errors";
 import { gateOwner } from "@/lib/billing/gate";
 import {
-  assertLayersAllowed,
   LAYER_FLOOR,
+  assertLayersAllowed,
   layerLimitError,
   ownerLayerLimit,
 } from "@/lib/billing/layers";
@@ -91,7 +91,7 @@ async function mergeRows(rows: LeanUpdate[]): Promise<Uint8Array> {
   try {
     const parts = await Promise.all(rows.map(rowUpdate));
     if (parts.length === 0) return Y.mergeUpdates([]);
-    return parts.length === 1 ? parts[0] : Y.mergeUpdates(parts);
+    return mergeDocumentUpdates(parts);
   } catch {
     throw recoveryRequired();
   }
@@ -327,14 +327,21 @@ export async function saveSoloState(a: {
         return res.matchedCount === 1 ? current.rev + 1 : null;
       };
       try {
-        const rev =
-          after > before && after > LAYER_FLOOR
-            ? await inTxn(async (session) => {
-                const limit = await ownerLayerLimit(a.ownerId, session);
-                if (after > limit) throw layerLimitError(limit, after);
-                return write(session);
-              })
-            : await write();
+        // Even drawing-only saves must serialize with permanent deletion. CAS still
+        // rejects a stale snapshot; the next outer attempt reloads and validates it.
+        const rev = await inTxn(async (session) => {
+          if (after > before && after > LAYER_FLOOR) {
+            const limit = await ownerLayerLimit(a.ownerId, session);
+            if (after > limit) throw layerLimitError(limit, after);
+          }
+          const exists = await Project.updateOne(
+            { _id: a.projectId, ownerId: a.ownerId, roomId: null, deletedAt: null },
+            { $inc: { canvasWriteRevision: 1 } },
+            { session, timestamps: false },
+          );
+          if (!exists.matchedCount) throw ApiError.notFound("Canvas not found");
+          return write(session);
+        });
         if (rev !== null) return rev;
       } catch (err) {
         if ((err as { code?: number }).code === 11000) continue; // another device saved first
@@ -388,7 +395,7 @@ export type CanvasCopy = {
   readonly rawBytes: number;
 };
 
-/** Reads a canvas for a duplicate; null when it has no artwork or is too big to copy. */
+/** Reads a canvas for a duplicate; null only when empty. Oversize/recovery failures reject. */
 export async function prepareCanvasCopy(from: {
   _id: unknown;
   roomId?: unknown;
@@ -396,7 +403,7 @@ export async function prepareCanvasCopy(from: {
   const state = await canvasState(from);
   if (Y.decodeUpdate(state).structs.length === 0) return null;
   const { codec, bytes } = await packState(state);
-  if (bytes.byteLength > MAX_STORED_BYTES) return null;
+  if (bytes.byteLength > MAX_STORED_BYTES) throw tooBig();
   const copy: CanvasCopy = Object.freeze({
     layers: layersOf(state),
     codec,
@@ -412,16 +419,25 @@ export async function prepareCanvasCopy(from: {
  * against the new owner's limit in its transaction (lib/projects/service.ts, with
  * `assertCopyAllowed`) before calling this; the bytes written are the ones counted.
  */
-export async function writeCanvasCopy(copy: CanvasCopy, to: Types.ObjectId): Promise<boolean> {
+export async function writeCanvasCopy(
+  copy: CanvasCopy,
+  to: Types.ObjectId,
+  session?: ClientSession,
+): Promise<boolean> {
   if (!prepared.has(copy)) throw new Error("writeCanvasCopy: not a prepared copy");
   return runCanvasWrite("gated", "writeCanvasCopy", async () => {
-    await CanvasDoc.create({
-      _id: to,
-      codec: copy.codec,
-      state: copy.bytes,
-      rawBytes: copy.rawBytes,
-      rev: 1,
-    });
+    await CanvasDoc.create(
+      [
+        {
+          _id: to,
+          codec: copy.codec,
+          state: copy.bytes,
+          rawBytes: copy.rawBytes,
+          rev: 1,
+        },
+      ],
+      { session },
+    );
     return true;
   });
 }

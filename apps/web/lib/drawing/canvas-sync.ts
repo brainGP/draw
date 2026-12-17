@@ -1,7 +1,7 @@
 "use client";
 
 import * as Y from "yjs";
-import { createInspectionDoc, inspectDocument } from "@drawtogether/engine";
+import { createInspectionDoc, inspectDocument, mergeDocumentUpdates } from "@drawtogether/engine";
 import type * as Engine from "@drawtogether/engine";
 import type { RoomConnection } from "@/lib/rooms/connection";
 
@@ -298,11 +298,13 @@ export class CanvasSync {
 
   /** Sends everything queued as one update. Resolves when sent, refused or deferred. */
   async flush(opts: { keepalive?: boolean } = {}): Promise<void> {
-    if (this.sending) await this.sending;
+    // A different waiter can start the next batch while this waiter resumes.
+    // Recheck the lock instead of allowing two flushes to replace `sending`.
+    while (this.sending) await this.sending;
     if (this.recoveryError) return;
     if (this.queue.length === 0) return;
     const batch = this.queue.splice(0);
-    const update = batch.length === 1 ? batch[0] : Y.mergeUpdates(batch);
+    const update = mergeDocumentUpdates(batch);
     this.sending = (async () => {
       let res: Response | null = null;
       try {

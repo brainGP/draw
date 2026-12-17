@@ -1,7 +1,11 @@
 import "server-only";
 import { trusted, type Types } from "mongoose";
 import { connectDB } from "@/lib/db/connect";
-import { deleteProjectForGood } from "@/lib/projects/service";
+import {
+  deleteProjectForGood,
+  pendingProjectDeletions,
+  retryProjectDeletion,
+} from "@/lib/projects/service";
 import { TRASH_KEEP_DAYS } from "@/lib/projects/constants";
 import {
   canvasCleanupStatus,
@@ -91,7 +95,8 @@ export async function runMaintenance(opts: MaintenanceOptions = {}): Promise<Mai
     errors: 0,
   };
   await connectDB();
-  if (!(await takeLease())) {
+  const leaseUntil = await takeLease();
+  if (!leaseUntil) {
     r.ms = Date.now() - started;
     return r; // another run is at work
   }
@@ -111,6 +116,16 @@ export async function runMaintenance(opts: MaintenanceOptions = {}): Promise<Mai
   };
 
   try {
+    // Finish committed deletions whose related-data cleanup was interrupted.
+    for (let after: string | null = null; timeLeft();) {
+      const page = await pendingProjectDeletions(after, batch);
+      if (!page.length) break;
+      after = page[page.length - 1].key;
+      for (const job of page) {
+        if (!timeLeft()) break;
+        await each(() => retryProjectDeletion(job.projectId));
+      }
+    }
     // 1. Room canvases whose room has closed.
     for (let after: Types.ObjectId | null = null; timeLeft();) {
       const page: {
@@ -150,7 +165,7 @@ export async function runMaintenance(opts: MaintenanceOptions = {}): Promise<Mai
             // since it was read (same `updatedAt`), so a canvas someone just opened stays.
             const touched = Math.max(p.updatedAt.getTime(), epoch);
             if (touched >= now.getTime() - EMPTY_GRACE_MS) return;
-            if (await deleteProjectForGood({ _id: p._id, updatedAt: p.updatedAt }))
+            if (await deleteProjectForGood({ _id: p._id, updatedAt: p.updatedAt }, "empty-room"))
               r.emptyCanvasesDeleted++;
             return;
           }
@@ -223,15 +238,17 @@ export async function runMaintenance(opts: MaintenanceOptions = {}): Promise<Mai
     const trashBefore = new Date(now.getTime() - TRASH_KEEP_MS);
     // Trashed before the rules started: counts from that day.
     const purging = trashBefore.getTime() > epoch;
-    while (purging && timeLeft()) {
+    for (let after: Types.ObjectId | null = null; purging && timeLeft();) {
       const page: { _id: Types.ObjectId }[] = await Project.find({
         deletedAt: trusted({ $type: "date", $lt: trashBefore }),
+        ...(after ? { _id: trusted({ $gt: after }) } : {}),
       })
+        .sort({ _id: 1 })
         .limit(batch)
         .select({ _id: 1 })
         .lean();
       if (page.length === 0) break;
-      let gone = 0;
+      after = page[page.length - 1]._id;
       for (const p of page) {
         if (!timeLeft()) break;
         await each(async () => {
@@ -239,17 +256,18 @@ export async function runMaintenance(opts: MaintenanceOptions = {}): Promise<Mai
           // Malformed/unsupported artwork requires recovery, never automatic deletion.
           if ((await canvasCleanupStatus(p._id)) === "preserve") return;
           if (
-            await deleteProjectForGood({
-              _id: p._id,
-              deletedAt: trusted({ $type: "date", $lt: trashBefore }),
-            })
+            await deleteProjectForGood(
+              {
+                _id: p._id,
+                deletedAt: trusted({ $type: "date", $lt: trashBefore }),
+              },
+              "trash",
+            )
           ) {
             r.trashDeleted++;
-            gone++;
           }
         });
       }
-      if (gone === 0) break; // nothing could go (errors): don't spin on the same page
     }
 
     // 5. Reminder emails.
@@ -264,24 +282,24 @@ export async function runMaintenance(opts: MaintenanceOptions = {}): Promise<Mai
   } finally {
     r.ms = Date.now() - started;
     await Job.updateOne(
-      { _id: JOB_ID },
+      { _id: JOB_ID, leaseUntil },
       { $set: { leaseUntil: new Date(0), lastRunAt: now, lastResult: r } },
     ).catch(() => {});
   }
   return r;
 }
 
-/** Takes the job's lease, or returns false while another run holds it. */
-async function takeLease(): Promise<boolean> {
+/** Returns this acquisition's expiry, or null while another run holds the lease. */
+async function takeLease(): Promise<Date | null> {
   try {
     const got = await Job.findOneAndUpdate(
       { _id: JOB_ID, leaseUntil: trusted({ $lt: new Date() }) },
       { $set: { leaseUntil: new Date(Date.now() + LEASE_MS) } },
       { upsert: true, returnDocument: "after" },
     ).lean();
-    return !!got;
+    return got?.leaseUntil ?? null;
   } catch (err) {
-    if ((err as { code?: number }).code === 11000) return false; // held: the upsert collided
+    if ((err as { code?: number }).code === 11000) return null; // held: the upsert collided
     throw err;
   }
 }

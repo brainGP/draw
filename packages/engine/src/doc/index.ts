@@ -1,4 +1,5 @@
 export * from "./types";
+export { mergeDocumentUpdates } from "./updates";
 export {
   createInspectionDoc,
   inspectDocument,

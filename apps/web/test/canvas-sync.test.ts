@@ -317,3 +317,55 @@ describe("CanvasSync", () => {
     });
   });
 });
+
+it("serializes competing flush waiters and acknowledges only their own batch", async () => {
+  const store = initialized();
+  const seed = store.encodeDiff();
+  const bodies: Uint8Array[] = [];
+  const releases: (() => void)[] = [];
+  let active = 0,
+    peak = 0;
+  const sync = new CanvasSync({
+    store,
+    projectId: "flush-race",
+    connection: null,
+    fetchImpl: vi.fn(async (_url, init) => {
+      bodies.push(new Uint8Array(init!.body as Uint8Array));
+      peak = Math.max(peak, ++active);
+      // A local edit during the second request must not be acknowledged by it.
+      if (bodies.length === 2) draw(store, 40);
+      return new Promise<Response>((resolve) =>
+        releases.push(() => {
+          active--;
+          resolve(new Response(null, { status: 201 }));
+        }),
+      );
+    }),
+  });
+  sync.start(store.encodeStateVector());
+  draw(store);
+  const first = sync.flush();
+  await vi.waitFor(() => expect(bodies).toHaveLength(1));
+  const second = sync.flush(),
+    third = sync.flush();
+  draw(store, 20);
+  releases[0]();
+  await vi.waitFor(() => expect(bodies).toHaveLength(2));
+  expect(peak).toBe(1);
+  expect(sync.pending).toBe(true);
+  releases[1]();
+  await vi.waitFor(() => expect(bodies).toHaveLength(3));
+  expect(peak).toBe(1);
+  expect(sync.pending).toBe(true);
+  releases[2]();
+  await Promise.all([first, second, third]);
+  expect(sync.pending).toBe(false);
+  const remote = new Y.Doc();
+  Y.applyUpdate(remote, seed);
+  for (const update of [...bodies, ...bodies]) Y.applyUpdate(remote, update);
+  expect(count(remote)).toBe(3); // duplicate delivery does not duplicate artwork
+  await sync.dispose();
+  remote.destroy();
+  store.destroy();
+  store.doc.destroy();
+});

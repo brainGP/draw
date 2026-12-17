@@ -1,8 +1,10 @@
 import "server-only";
 import { trusted, Types } from "mongoose";
 import { connectDB } from "@/lib/db/connect";
-import { deleteProjectFiles } from "@/lib/projects/service";
-import { clearCanvasAuthor, deleteCanvasState } from "@/lib/sync/canvas-store";
+import { ApiError } from "@/lib/api/errors";
+import { gateOwner } from "@/lib/billing/gate";
+import { deleteProjectForGood } from "@/lib/projects/service";
+import { clearCanvasAuthor } from "@/lib/sync/canvas-store";
 import { Account } from "@/models/Account";
 import { Project } from "@/models/Project";
 import { ProjectOpen } from "@/models/ProjectOpen";
@@ -38,25 +40,24 @@ export async function deleteAccount(userId: string): Promise<void> {
     .select({ _id: 1 })
     .lean<{ _id: Types.ObjectId }[]>();
   for (const { _id: projectId } of owned) {
-    await Promise.all([
-      ProjectOpen.deleteMany({ projectId }),
-      deleteCanvasState(projectId),
-      RoomLive.deleteMany({ projectId }),
-      deleteProjectFiles(projectId.toString()),
-    ]);
-    await Project.deleteOne({ _id: projectId });
+    await deleteProjectForGood({ _id: projectId, ownerId: _id });
   }
 
   // 2. Rooms: hosted ones end; they leave every room.
+  const now = new Date();
   await Room.updateMany(
-    { hostId: _id, status: trusted({ $ne: "ended" }) },
+    {
+      hostId: _id,
+      status: trusted({ $ne: "ended" }),
+      expiresAt: trusted({ $type: "date", $gt: now }),
+    },
     {
       $set: {
         status: "ended",
-        endedAt: new Date(),
+        endedAt: now,
         roundEndsAt: null,
         pausedRemainingMs: null,
-        expiresAt: expiryFor("ended", new Date()),
+        expiresAt: expiryFor("ended", now),
       },
       $inc: { rev: 1 },
     },
@@ -90,6 +91,22 @@ export async function deleteAccount(userId: string): Promise<void> {
   ]);
 
   // 4. Sign-in: provider links, sessions, then the account itself.
-  await Promise.all([Account.deleteMany({ userId: _id }), Session.deleteMany({ userId: _id })]);
-  await User.deleteOne({ _id });
+  const m = await connectDB();
+  await m.connection.transaction(async (session) => {
+    // New canvases/hosted rooms reserve through this same owner document. If one
+    // appeared after our initial scan, leave login intact so deletion can be retried.
+    if (!(await gateOwner(_id, session))) return;
+    if (
+      (await Project.exists({ ownerId: _id }).session(session)) ||
+      (await Room.exists({
+        hostId: _id,
+        status: trusted({ $ne: "ended" }),
+        expiresAt: trusted({ $type: "date", $gt: new Date() }),
+      }).session(session))
+    )
+      throw new ApiError(503, "BUSY", "Account changed during deletion. Please retry.");
+    await Account.deleteMany({ userId: _id }, { session });
+    await Session.deleteMany({ userId: _id }, { session });
+    await User.deleteOne({ _id }, { session });
+  });
 }

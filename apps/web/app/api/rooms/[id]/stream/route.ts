@@ -162,6 +162,10 @@ export const GET = withRoute<Params>({}, async ({ req, params, user }) => {
       };
       cleanup = stop;
       req.signal.addEventListener("abort", stop);
+      if (req.signal.aborted) {
+        stop();
+        return;
+      }
 
       // Reconnect after 1.5–3 s: spread out, so a restart isn't met by everyone at once.
       write(`retry: ${1500 + Math.floor(Math.random() * 1500)}\n\n`);

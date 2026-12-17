@@ -146,6 +146,7 @@ export class YDocStore {
   private readonly blobsMap: Y.Map<BlobRef>;
   private readonly undoManager: Y.UndoManager;
   private readonly listeners = new Map<DocEventType, Set<(e: DocChange) => void>>();
+  private readonly subscriptions = new Set<() => void>();
 
   constructor(doc: Y.Doc = new Y.Doc({ gc: true })) {
     this.doc = doc;
@@ -182,13 +183,11 @@ export class YDocStore {
     );
     this.undoManager.on("stack-cleared", () => this.emit({ type: "historyChanged", local: true }));
 
-    this.metaMap.observe((e) =>
-      this.emit({ type: "metaChanged", local: this.isLocal(e.transaction) }),
-    );
-    this.layerOrder.observe((e) =>
-      this.emit({ type: "layersChanged", local: this.isLocal(e.transaction) }),
-    );
-    this.layersMap.observeDeep((events, tr) => {
+    const onMeta: Parameters<typeof this.metaMap.observe>[0] = (e) =>
+      this.emit({ type: "metaChanged", local: this.isLocal(e.transaction) });
+    const onOrder: Parameters<typeof this.layerOrder.observe>[0] = (e) =>
+      this.emit({ type: "layersChanged", local: this.isLocal(e.transaction) });
+    const onLayers: Parameters<typeof this.layersMap.observeDeep>[0] = (events, tr) => {
       const local = this.isLocal(tr);
       let layers = false;
       const opsLayers = new Set<string>();
@@ -203,7 +202,13 @@ export class YDocStore {
       }
       if (layers) this.emit({ type: "layersChanged", local });
       for (const id of opsLayers) this.emit({ type: "opsChanged", layerId: id, local });
-    });
+    };
+    this.metaMap.observe(onMeta);
+    this.layerOrder.observe(onOrder);
+    this.layersMap.observeDeep(onLayers);
+    this.subscriptions.add(() => this.metaMap.unobserve(onMeta));
+    this.subscriptions.add(() => this.layerOrder.unobserve(onOrder));
+    this.subscriptions.add(() => this.layersMap.unobserveDeep(onLayers));
   }
 
   private isLocal(tr: Y.Transaction) {
@@ -386,7 +391,12 @@ export class YDocStore {
   onUpdate(cb: (update: Uint8Array, remote: boolean) => void): () => void {
     const h = (u: Uint8Array, origin: unknown) => cb(u, origin === ORIGINS.remote);
     this.doc.on("update", h);
-    return () => this.doc.off("update", h);
+    const off = () => {
+      this.doc.off("update", h);
+      this.subscriptions.delete(off);
+    };
+    this.subscriptions.add(off);
+    return off;
   }
 
   /** Runs `fn` as one Yjs transaction. With origin "local" it becomes exactly one undo step. */
@@ -434,6 +444,8 @@ export class YDocStore {
   }
 
   destroy() {
+    for (const off of this.subscriptions) off();
+    this.subscriptions.clear();
     this.undoManager.destroy();
     this.listeners.clear();
   }
