@@ -64,6 +64,21 @@ export const INDEX_SPEC = {
   // The daily job (lib/maintenance): which reminders went out, and its own lease.
   reminders: [{ key: { sentAt: 1 }, options: { expireAfterSeconds: REMINDER_TTL_SECONDS } }],
   jobs: [],
+  // Pro periods (stage C3, models/Subscription.ts). A provider's subscription id is unique.
+  subscriptions: [
+    { key: { userId: 1 } },
+    {
+      key: { provider: 1, externalId: 1 },
+      options: {
+        unique: true,
+        partialFilterExpression: {
+          provider: { $type: "string" },
+          externalId: { $type: "string" },
+        },
+        name: "provider_external_unique",
+      },
+    },
+  ],
   roompresence: [
     { key: { roomId: 1 } },
     { key: { seenAt: 1 }, options: { expireAfterSeconds: ROOM_PRESENCE_TTL_SECONDS } },

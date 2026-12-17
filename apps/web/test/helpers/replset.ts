@@ -8,6 +8,7 @@ import { RoomLive } from "@/models/RoomLive";
 import { RoomPresence } from "@/models/RoomPresence";
 import { ProjectOpen } from "@/models/ProjectOpen";
 import { Session } from "@/models/Session";
+import { Subscription } from "@/models/Subscription";
 import { User } from "@/models/User";
 import { Job } from "@/models/Job";
 import { Reminder } from "@/models/Reminder";
@@ -86,6 +87,7 @@ export async function startReplSet(dbName = "drawtogether_test") {
     Project.syncIndexes(),
     Session.syncIndexes(),
     ProjectOpen.syncIndexes(),
+    Subscription.syncIndexes(),
     // Room collections are never created automatically (models set autoCreate: false).
     Room.createCollection().then(() => Room.syncIndexes()),
     CanvasUpdate.createCollection().then(() => CanvasUpdate.syncIndexes()),
@@ -109,6 +111,7 @@ export async function startReplSet(dbName = "drawtogether_test") {
         RoomPresence.deleteMany({}),
         Reminder.deleteMany({}),
         Job.deleteMany({}),
+        Subscription.deleteMany({}),
       ]);
       const db = mongoose.connection.db!;
       for (const c of await db.listCollections({}, { nameOnly: true }).toArray()) {

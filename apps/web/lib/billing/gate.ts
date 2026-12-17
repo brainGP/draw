@@ -93,8 +93,11 @@ export function assertBillingSnapshot(snapshot: unknown): asserts snapshot is Bi
 /**
  * Stores a person's plan (the only writer of `User.billing`). Also bumps the gate, so a
  * plan change conflicts with any plan-dependent addition in flight. Pass the caller's
- * session to make it part of a larger transaction. Billing events (later stages) call this;
- * nothing the browser sends ever reaches it. Rejects malformed snapshots before writing.
+ * session to make it part of a larger transaction. Subscription changes call this
+ * (lib/billing/subscriptions.ts, which derives the snapshot from the person's rows); nothing
+ * the browser sends ever reaches it. Rejects malformed snapshots before writing. Once a person
+ * has subscription rows, change their plan there: a direct call here is replaced the next time
+ * their rows are synced.
  */
 export async function setBillingSnapshot(
   userId: Types.ObjectId,

@@ -18,7 +18,9 @@ const UserSchema = new Schema(
     emailReminders: { type: Boolean, default: true },
     /**
      * The person's plan as the server knows it (lib/billing/entitlements.ts). Missing on every
-     * account from before billing, which means Free. Only lib/billing/gate.ts writes it.
+     * account from before billing, which means Free. Only lib/billing/gate.ts writes it. Since
+     * stage C3 step 2 it is derived from the person's subscription rows (models/Subscription.ts,
+     * lib/billing/subscriptions.ts) whenever they have any; with none, it stays as stored.
      */
     billing: {
       plan: { type: String, enum: PLAN_IDS },

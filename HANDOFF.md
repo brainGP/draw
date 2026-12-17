@@ -87,13 +87,29 @@ This work has had no independent review yet.
    changes" marker is shared between browser tabs.
 5. **Small items:** the normal Recently deleted banner says "for 30 days" where "at least 30 days" is
    accurate, and `quota-meter.tsx` can report `aria-valuenow` above `aria-valuemax`.
-6. **C3, step 1 of 3 done: a read-only plan page** at `/settings/plan` (`lib/billing/overview.ts`).
-   It shows the plan, canvases and open rooms used against the limits, and Free next to Pro. Only
-   enforced limits are shown, so sharing shows 50 for both until Pro's allowance is on. Nothing can
-   be bought there. Step 2 (a provider-agnostic subscription model) and step 3 (payments) are not
-   started. Trials need a decision first: `PLAN_IDS` has no trial plan, so one would be rejected.
-   Price and currency, the payment provider (Paddle eligibility for Mongolia, or QPay), refund
-   policy, data retention and the email provider are also open.
+6. **C3, steps 1 and 2 of 3 done.**
+   - Step 1: a read-only plan page at `/settings/plan` (`lib/billing/overview.ts`). It shows the
+     plan, canvases and open rooms used against the limits, and Free next to Pro. Only enforced
+     limits are shown, so sharing shows 50 for both until Pro's allowance is on. Nothing can be
+     bought there.
+   - Step 2: a provider-agnostic subscription record (`models/Subscription.ts`, collection
+     `subscriptions`, written only by `lib/billing/subscriptions.ts`). Each row is one period of
+     Pro: plan, status (`active`, `canceled` = won't renew but Pro stays until `endsAt`,
+     `revoked` = no Pro), `startsAt`/`endsAt`, and source (`manual` grant, `legacy`, or
+     `provider` with `provider` + `externalId`, unique together). `User.billing` (plan,
+     proUntil) is unchanged and still what every limit reads; `recordSubscription`,
+     `revokeSubscription` and `syncBilling` derive it from all the person's rows
+     (`lib/billing/periods.ts`) and store it with `setBillingSnapshot` in the same transaction.
+     Accounts with no rows keep their stored plan untouched; the first row recorded for someone
+     whose stored plan still gives Pro also stores it as a `legacy` row. Nothing calls these from
+     the app yet: no prices, checkout, webhooks or buttons. The owner runs
+     `npm run db:indexes -- --apply` before step 3 writes rows, so the unique provider index
+     exists.
+   - Open for step 3: price and currency, the payment provider (Paddle eligibility for Mongolia,
+     or QPay), refund policy, trials (`PLAN_IDS` has no trial plan), whether a failed payment
+     needs a `past_due` status with a grace period, what schedules `syncBilling` when a period
+     paid ahead starts after a gap, what account deletion does with subscription rows (they are
+     kept today), data retention and the email provider.
 
 ## Checks
 

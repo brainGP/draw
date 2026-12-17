@@ -9,6 +9,7 @@ import { RoomPresence, ROOM_PRESENCE_TTL_SECONDS } from "@/models/RoomPresence";
 import { Project } from "@/models/Project";
 import { ProjectOpen } from "@/models/ProjectOpen";
 import { Session } from "@/models/Session";
+import { Subscription } from "@/models/Subscription";
 import { Reminder } from "@/models/Reminder";
 import { Job } from "@/models/Job";
 import { User } from "@/models/User";
@@ -49,6 +50,7 @@ describe("scripts/index-spec.mjs", () => {
     RoomPresence,
     Reminder,
     Job,
+    Subscription,
   ] as unknown as Model<never>[];
 
   it("covers exactly the models' collections", () => {
@@ -72,6 +74,17 @@ describe("users", () => {
       partialFilterExpression: { username: { $type: "string" } },
     });
     expect((User as unknown as Model<never>).schema.get("autoIndex")).toBe(false);
+  });
+});
+
+describe("subscriptions", () => {
+  it("keeps a provider's subscription id unique, only where set, and is never indexed automatically", () => {
+    const spec = INDEX_SPEC.subscriptions.find((s) => "externalId" in s.key);
+    expect(spec?.options).toMatchObject({
+      unique: true,
+      partialFilterExpression: { provider: { $type: "string" }, externalId: { $type: "string" } },
+    });
+    expect((Subscription as unknown as Model<never>).schema.get("autoIndex")).toBe(false);
   });
 });
 
