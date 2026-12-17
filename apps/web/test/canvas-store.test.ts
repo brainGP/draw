@@ -842,7 +842,20 @@ describe("room history cost (F6: host-owned canvas, budget, update-path compacti
     expect(await rowsOf(w.projectId)).toBe(1);
   });
 
-  it("compaction skips (never refuses or rewrites) a history past the stored-bytes budget", async () => {
+  async function withCeiling<T>(
+    ceiling: Partial<typeof store.ROOM_REWRITE_CEILING>,
+    fn: () => Promise<T>,
+  ) {
+    const saved = { ...store.ROOM_REWRITE_CEILING };
+    Object.assign(store.ROOM_REWRITE_CEILING, ceiling);
+    try {
+      return await fn();
+    } finally {
+      Object.assign(store.ROOM_REWRITE_CEILING, saved);
+    }
+  }
+
+  it("compaction skips (never refuses or rewrites) a history past the rewrite ceiling", async () => {
     const host = await person("Host");
     const w = await hostRoom(host);
     const base = full(blank(host.id));
@@ -851,12 +864,83 @@ describe("room history cost (F6: host-owned canvas, budget, update-path compacti
         Array.from({ length: store.COMPACT_AT + 1 }, () => ({ ...w, update: Buffer.from(base) })),
       ),
     );
-    await withBudget({ maxStoredBytes: base.byteLength }, async () => {
+    await withCeiling({ maxStoredBytes: base.byteLength }, async () => {
       expect(layersOf(await roomState(w.projectId))).toBe(1);
     });
     expect(await rowsOf(w.projectId)).toBe(store.COMPACT_AT + 1);
-    expect(layersOf(await roomState(w.projectId))).toBe(1); // within budget: compacts now
+    await withCeiling({ maxMergedBytes: 1 }, async () => {
+      expect(layersOf(await roomState(w.projectId))).toBe(1);
+    });
+    expect(await rowsOf(w.projectId)).toBe(store.COMPACT_AT + 1);
+    expect(layersOf(await roomState(w.projectId))).toBe(1); // within the ceiling: compacts now
     expect(await rowsOf(w.projectId)).toBe(1);
+  });
+
+  it("archive packing skips a history past the rewrite ceiling, writing nothing", async () => {
+    const host = await person("Host");
+    const w = await hostRoom(host);
+    const base = full(blank(host.id));
+    await canvasFixture(() =>
+      CanvasUpdate.insertMany(
+        Array.from({ length: 3 }, () => ({ ...w, update: Buffer.from(base) })),
+      ),
+    );
+    await withCeiling({ maxStoredBytes: base.byteLength }, async () => {
+      expect(await store.archiveRoomCanvas(w.projectId)).toBeNull();
+    });
+    expect(await rowsOf(w.projectId)).toBe(3);
+    // sanitizeFilter refuses query operators here, so check the rows themselves.
+    const rows = await CanvasUpdate.find({ projectId: w.projectId }).lean();
+    expect(rows.filter((r) => r.codec)).toEqual([]);
+  });
+
+  it("a canvas over the append budget still compacts on read; appends stay refused until it fits", async () => {
+    const host = await person("Host");
+    const player = await person("Player");
+    const w = await hostRoom(host);
+    const base = full(blank(host.id));
+    await canvasFixture(() =>
+      CanvasUpdate.insertMany(
+        Array.from({ length: store.COMPACT_AT + 1 }, () => ({ ...w, update: Buffer.from(base) })),
+      ),
+    );
+    // Room for the compacted canvas and one stroke, far below the stored history.
+    const fits = base.byteLength * 4;
+    await withBudget({ maxStoredBytes: fits }, async () => {
+      await expect(stroke(w, host, player, draw(device(base), player.id))).rejects.toMatchObject({
+        status: 413,
+        code: "CANVAS_HISTORY_TOO_LARGE",
+      });
+      expect(await rowsOf(w.projectId)).toBe(store.COMPACT_AT + 1);
+      // Reading compacts it, although it is over the append budget.
+      expect(layersOf(await roomState(w.projectId))).toBe(1);
+      expect(await rowsOf(w.projectId)).toBe(1);
+      expect(await CanvasUpdate.countDocuments({ projectId: w.projectId, compacted: true })).toBe(
+        1,
+      );
+      // Back under the budget, the same stroke is accepted and kept.
+      await stroke(w, host, player, draw(device(base), player.id));
+    });
+    expect(await rowsOf(w.projectId)).toBe(2);
+    expect(opsOn(await roomState(w.projectId))).toBe(1);
+  });
+
+  it("a canvas over the append budget can still be packed by maintenance", async () => {
+    const host = await person("Host");
+    const w = await hostRoom(host);
+    const base = full(blank(host.id));
+    await canvasFixture(() =>
+      CanvasUpdate.insertMany(
+        Array.from({ length: 3 }, () => ({ ...w, update: Buffer.from(base) })),
+      ),
+    );
+    await withBudget({ maxStoredBytes: base.byteLength, maxMergedBytes: 1 }, async () => {
+      const packed = await store.archiveRoomCanvas(w.projectId);
+      expect(packed).toMatchObject({ rows: 3 });
+      expect(packed!.bytesAfter).toBeLessThan(packed!.bytesBefore);
+    });
+    expect(await rowsOf(w.projectId)).toBe(1);
+    expect(layersOf(await roomState(w.projectId))).toBe(1);
   });
 });
 

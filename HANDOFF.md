@@ -75,7 +75,9 @@ This work has had no independent review yet.
    The `hostroom` probe in `load/f6-audit.load.ts` (8 players, M2) showed that cost follows the
    total drawing, not rows: append p99 61 ms at 0.07 MB stored, 1.0 s at 1.8 MB, 5.2 s at 3.3 MB.
    **The budget values are provisional and need the owner's approval for production**: a room
-   canvas already over 2 MB stored stops taking strokes (its artwork stays readable). The real fix,
+   canvas already over 2 MB stored stops taking strokes (its artwork stays readable). Compaction
+   and archive packing check the separate `ROOM_REWRITE_CEILING` (24 MB stored, 32 MB merged), so
+   such a canvas can still shrink and take strokes again once it fits. The real fix,
    validating only the incoming update against a stored snapshot, is still out of scope.
 3. **Room reset script.** `apps/web/scripts/db-rooms-reset-expiry.mjs --apply` reopens rooms that have
    already closed, which breaks the C1 rule. Add a filter or accept it as a one-time exception, and

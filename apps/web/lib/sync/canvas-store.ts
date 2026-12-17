@@ -46,10 +46,13 @@ import { validateStoredState } from "./canvas-validation";
  *
  * Room history budget (F6): before any room append or rewrite unpacks and merges history,
  * the stored rows are counted and sized in the database (`roomHistorySize`). An append past
- * `ROOM_HISTORY_BUDGET` is refused with 413 CANVAS_HISTORY_TOO_LARGE and stores nothing; a
- * compaction/archive past the byte budget is skipped. The merged result is checked again,
- * because packed rows expand. The values are provisional and need owner approval for
- * production; they bound one canvas, not aggregate concurrency across canvases.
+ * `ROOM_HISTORY_BUDGET` is refused with 413 CANVAS_HISTORY_TOO_LARGE and stores nothing. The
+ * merged result is checked again, because packed rows expand. The values are provisional and
+ * need owner approval for production; they bound one canvas, not aggregate concurrency across
+ * canvases. Compaction and archive packing are checked against `ROOM_REWRITE_CEILING` instead,
+ * a separate, higher limit: a rewrite runs once per canvas (not per stroke) and only shrinks
+ * history, so a canvas over the append budget can still be compacted on read and packed by
+ * maintenance, which may bring it back under the budget. Past the ceiling a rewrite is skipped.
  *
  * Update-path compaction: an append that leaves more than COMPACT_AT rows compacts the canvas
  * right after its own transaction commits (never inside it), and, when compaction declines,
@@ -81,6 +84,19 @@ export const ROOM_HISTORY_BUDGET = {
   maxRows: 10_000,
   maxStoredBytes: 2_000_000,
   maxMergedBytes: 3_000_000,
+};
+
+/**
+ * Size ceiling for a room rewrite (compaction, archive packing), checked before history is
+ * unpacked or merged. Deliberately separate from, and higher than, `ROOM_HISTORY_BUDGET`: with
+ * the rewrite tied to the append budget, a canvas over it could never be compacted or packed
+ * again, so it stayed over the budget for good. A rewrite merges once and only shrinks history,
+ * so these are the pre-2 MB room limits; nothing rewritten can exceed `COMPACT_MAX_BYTES`.
+ * Mutable only so tests can lower it; production code never writes it.
+ */
+export const ROOM_REWRITE_CEILING = {
+  maxStoredBytes: 24_000_000,
+  maxMergedBytes: 32_000_000,
 };
 
 type LeanUpdate = {
@@ -211,12 +227,13 @@ async function roomRewrite<T>(
   return inTxn(async (session) => {
     await gateRoomCanvas(hint.ownerId, projectId, roomId, session, true);
     // Rewrites only shrink history; skip (rather than refuse) one too large to merge safely.
+    // The ceiling is not the append budget, so a canvas over the budget can still shrink.
     // A row-count overrun alone is exactly what compaction fixes, so it doesn't skip.
     const size = await roomHistorySize(projectId, session);
-    if (size.bytes > ROOM_HISTORY_BUDGET.maxStoredBytes) return null;
+    if (size.bytes > ROOM_REWRITE_CEILING.maxStoredBytes) return null;
     const rows = await roomRows(projectId, session);
     const state = await mergeRows(rows);
-    if (state.byteLength > ROOM_HISTORY_BUDGET.maxMergedBytes) return null;
+    if (state.byteLength > ROOM_REWRITE_CEILING.maxMergedBytes) return null;
     if (rows.length) validateStoredState(state);
     if (rows.length && inspectDocumentState(state).emptyCleanup === "preserve") return null;
     return fn(rows, state, session, roomId);
