@@ -1085,7 +1085,10 @@ export async function deleteProjectForGood(
         (!candidate.roomId || (await Room.exists({ _id: candidate.roomId }).session(session)))
       )
         return null;
-      const state = await canvasCleanupStatus(candidate._id);
+      // Classify inside this transaction's snapshot. Its first write (the owner gate above)
+      // conflicts with room appends, and the delete below with solo saves, so a change that
+      // lands after this read aborts and retries the whole classification.
+      const state = await canvasCleanupStatus(candidate._id, session);
       if (state === "preserve" || (automatic === "empty-room" && state !== "empty")) return null;
     }
     const p = await Project.findOneAndDelete(
