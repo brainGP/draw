@@ -25,6 +25,7 @@ function fakeServer(seed: YDocStore) {
   const state = {
     offline: false,
     refuse: false,
+    full: false,
     posts: 0,
     gzipped: 0,
     gzippedReplies: 0,
@@ -52,6 +53,17 @@ function fakeServer(seed: YDocStore) {
     }
     state.posts++;
     state.postTimes.push(Date.now());
+    if (state.full)
+      return Response.json(
+        {
+          error: {
+            code: "CANVAS_HISTORY_TOO_LARGE",
+            message:
+              "This canvas has too much history to take more changes. Its saved artwork is unchanged.",
+          },
+        },
+        { status: 413 },
+      );
     if (state.refuse)
       return Response.json(
         { error: { message: "It's not your turn on this canvas" } },
@@ -226,6 +238,53 @@ describe("CanvasSync", () => {
     expect(sync.pending).toBe(false);
     await sync.dispose();
     expect(server.state.posts).toBe(1);
+  });
+
+  it("a full canvas is reported once and nothing more is sent, while remote changes still arrive", async () => {
+    vi.useFakeTimers();
+    try {
+      const server = fakeServer(initialized());
+      const store = createDocStore();
+      const problems: unknown[] = [];
+      const sync = new CanvasSync({
+        store,
+        projectId: "p",
+        connection: null,
+        fetchImpl: server.fetchImpl,
+        onProblem: (p) => problems.push(p),
+      });
+      sync.start(await sync.pull());
+      server.state.full = true;
+      draw(store);
+      await sync.flush();
+      expect(problems).toEqual([
+        {
+          kind: "full",
+          message:
+            "This canvas has too much history to take more changes. Its saved artwork is unchanged.",
+        },
+      ]);
+      expect(sync.full).not.toBeNull();
+      expect(sync.pending).toBe(false);
+      expect(server.state.posts).toBe(1);
+      // Later local changes are neither sent nor retried, even after the timers run.
+      draw(store, 30);
+      await sync.flush();
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(server.state.posts).toBe(1);
+      expect(problems).toHaveLength(1);
+      // Someone else's change (stored before the canvas filled up) still arrives.
+      const other = createDocStore();
+      other.applyRemoteUpdate(Y.encodeStateAsUpdate(server.doc));
+      draw(other, 60);
+      Y.applyUpdate(server.doc, other.encodeDiff());
+      await sync.pull();
+      expect(count(store.doc)).toBe(3);
+      await sync.dispose();
+      expect(server.state.posts).toBe(1);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("starts without the server's state vector (first sync timed out) and still sends", async () => {

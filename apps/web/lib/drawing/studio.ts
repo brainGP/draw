@@ -93,6 +93,11 @@ export type StudioState = {
   sync: "off" | "loading" | "live" | "pending";
   /** The server refused a change (e.g. "It's not your turn on this canvas"), or null. */
   syncProblem: string | null;
+  /**
+   * Room canvases: the server's message once the canvas's history is full, or null. The canvas
+   * is read-only for the rest of the session; others' changes still show.
+   */
+  full: string | null;
   fill: FillSettings;
   /** A bucket fill is being worked out. */
   filling: boolean;
@@ -192,6 +197,8 @@ export class Studio {
   private lock: string | null = null;
   /** Separate from relay/game locks, which must never clear a recovery restriction. */
   private recoveryReason: string | null = null;
+  /** The canvas is full (see `StudioState.full`); like a lock, but nothing clears it. */
+  private fullReason: string | null = null;
   private liveOverlay: HTMLCanvasElement | null = null;
   /** Bumped by every start() and dispose(); stale async work from an earlier run stops. */
   private gen = 0;
@@ -247,6 +254,7 @@ export class Studio {
       spacePan: false,
       sync: opts.room ? "loading" : "off",
       syncProblem: null,
+      full: null,
       fill: { ...DEFAULT_FILL_SETTINGS },
       filling: false,
       toolNotice: null,
@@ -275,6 +283,7 @@ export class Studio {
 
   async start(canvas: HTMLCanvasElement) {
     this.recoveryReason = null;
+    this.fullReason = null;
     // React may mount, clean up and mount again (Strict Mode in development): each start is a
     // fresh run, and anything still pending from an earlier run checks `live()` and stops.
     const gen = ++this.gen;
@@ -336,11 +345,16 @@ export class Studio {
               canWrite: () =>
                 this.opts.project.role !== "viewer" &&
                 this.lock === null &&
-                this.recoveryReason === null,
+                this.recoveryReason === null &&
+                this.fullReason === null,
               onProblem: (p) => {
                 if (!live()) return;
                 if (p?.kind === "recovery") {
                   this.enterRecovery(p.message);
+                  return;
+                }
+                if (p?.kind === "full") {
+                  this.enterFull(p.message);
                   return;
                 }
                 this.set({
@@ -658,7 +672,11 @@ export class Studio {
     }
     const viewer = this.opts.project.role === "viewer";
     const readOnly =
-      viewer || this.store?.readOnly === true || reason !== null || this.recoveryReason !== null;
+      viewer ||
+      this.store?.readOnly === true ||
+      reason !== null ||
+      this.recoveryReason !== null ||
+      this.fullReason !== null;
     this.set({
       readOnly,
       blocked: this.blockReason(this.state.activeLayerId),
@@ -714,6 +732,27 @@ export class Studio {
     });
   }
 
+  /**
+   * The room canvas is full: stop drawing (previews are cancelled, nothing in flight is
+   * committed), keep showing the document and others' changes. Unlike recovery, not an error.
+   */
+  private enterFull(message: string) {
+    if (this.fullReason || this.recoveryReason) return;
+    this.fullReason = message;
+    this.router?.cancel("api");
+    this.tool?.cancel();
+    this.cancelLasso();
+    this.cancelFill();
+    this.cancelSelection();
+    this.set({
+      full: message,
+      readOnly: true,
+      canUndo: false,
+      canRedo: false,
+      blocked: message,
+    });
+  }
+
   /** A deferred edit belongs to exactly one document/run and cannot outlive recovery. */
   private captureEdit(): (() => boolean) | null {
     const store = this.store;
@@ -722,6 +761,7 @@ export class Studio {
       this.gen === gen &&
       this.store === store &&
       this.recoveryReason === null &&
+      this.fullReason === null &&
       !this.state.readOnly &&
       !store?.readOnly;
     return store && allowed() ? allowed : null;
@@ -745,13 +785,15 @@ export class Studio {
         this.opts.project.role === "viewer" ||
         store.readOnly ||
         this.lock !== null ||
-        this.recoveryReason !== null,
+        this.recoveryReason !== null ||
+        this.fullReason !== null,
       blocked: this.blockReason(active),
     });
   }
 
   private blockReason(layerId: string | null): string | null {
     if (this.recoveryReason) return this.recoveryReason;
+    if (this.fullReason) return this.fullReason;
     if (this.opts.project.role === "viewer") return "View only";
     if (this.lock) return this.lock;
     if (this.store?.readOnly)

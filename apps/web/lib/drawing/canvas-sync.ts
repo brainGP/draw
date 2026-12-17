@@ -11,7 +11,12 @@ export type SyncProblem =
   /** Latched until a fresh controller is opened after separately approved recovery. */
   | { kind: "recovery"; message: string; code: string }
   /** Changes are waiting for the connection to come back. */
-  | { kind: "pending" };
+  | { kind: "pending" }
+  /**
+   * Room canvases: the canvas's history is at its size budget (CANVAS_HISTORY_TOO_LARGE), so no
+   * change can be stored. Latched: nothing more is sent, and remote changes still arrive.
+   */
+  | { kind: "full"; message: string };
 
 /** Rooms: others see your strokes within ~120 ms. */
 const ROOM_FLUSH_MS = 120;
@@ -21,6 +26,9 @@ const SOLO_MAX_WAIT_MS = 10_000;
 /** Bodies above this are gzipped before sending (when the browser can). */
 const GZIP_OVER = 8 * 1024;
 const UNSENT_KEY = (id: string) => `dt-unsent:${id}`;
+
+/** The server's answer when a room canvas's history is at its budget (lib/sync/canvas-store). */
+export const CANVAS_FULL_CODE = "CANVAS_HISTORY_TOO_LARGE";
 
 const RECOVERY_CODES = new Set([
   "CANVAS_RECOVERY_REQUIRED",
@@ -88,6 +96,8 @@ export class CanvasSync {
   private disposed = false;
   private closing = false;
   private recoveryError: CanvasRecoveryError | null = null;
+  /** Set once the server says the canvas is full; nothing more is sent. */
+  private fullMessage: string | null = null;
   private readonly offs: (() => void)[] = [];
 
   constructor(
@@ -117,6 +127,11 @@ export class CanvasSync {
     return this.recoveryError;
   }
 
+  /** The server's message once the canvas is full, else null. */
+  get full(): string | null {
+    return this.fullMessage;
+  }
+
   private recover(code: string, message: string): CanvasRecoveryError {
     if (!this.recoveryError) {
       this.recoveryError = new CanvasRecoveryError(code, message);
@@ -128,7 +143,7 @@ export class CanvasSync {
     return this.recoveryError;
   }
 
-  private async failure(res: Response) {
+  private async failure(res: Response): Promise<{ code?: string; message?: string }> {
     try {
       const body = (await res.json()) as { error?: { code?: string; message?: string } };
       const error = body.error;
@@ -138,10 +153,10 @@ export class CanvasSync {
           error.message ?? "This canvas needs recovery and is read-only.",
         );
       }
-      return error?.message;
+      return { code: error?.code, message: error?.message };
     } catch (error) {
       if (error instanceof CanvasRecoveryError) throw error;
-      return undefined;
+      return {};
     }
   }
 
@@ -191,7 +206,7 @@ export class CanvasSync {
       signal,
     });
     if (!res.ok) {
-      const message = await this.failure(res);
+      const { message } = await this.failure(res);
       throw new Error(message ?? `sync failed (${res.status})`);
     }
     const sent = new Uint8Array(await res.arrayBuffer());
@@ -289,7 +304,8 @@ export class CanvasSync {
   }
 
   private schedule(ms: number) {
-    if (this.flushTimer || this.disposed || this.closing || this.recoveryError) return;
+    if (this.flushTimer || this.disposed || this.closing || this.recoveryError || this.fullMessage)
+      return;
     this.flushTimer = setTimeout(() => {
       this.flushTimer = null;
       void this.flush();
@@ -301,7 +317,7 @@ export class CanvasSync {
     // A different waiter can start the next batch while this waiter resumes.
     // Recheck the lock instead of allowing two flushes to replace `sending`.
     while (this.sending) await this.sending;
-    if (this.recoveryError) return;
+    if (this.recoveryError || this.fullMessage) return;
     if (this.queue.length === 0) return;
     const batch = this.queue.splice(0);
     const update = mergeDocumentUpdates(batch);
@@ -338,7 +354,7 @@ export class CanvasSync {
         this.opts.onProblem?.(null);
         return;
       }
-      let refusal: string | undefined;
+      let refusal: { code?: string; message?: string } = {};
       if (res && !res.ok) {
         try {
           refusal = await this.failure(res);
@@ -360,11 +376,24 @@ export class CanvasSync {
         }
         return;
       }
+      if (!this.solo && refusal.code === CANVAS_FULL_CODE) {
+        // The canvas is full: no change can be stored, now or later in this session. Stop
+        // sending (and drop what waits, which can never be sent) instead of refusing stroke
+        // after stroke behind a notice the person may have dismissed.
+        this.fullMessage =
+          refusal.message ?? "This canvas has too much history to take more changes.";
+        this.queue.length = 0;
+        if (this.flushTimer) clearTimeout(this.flushTimer);
+        this.flushTimer = null;
+        this.markUnsent(false);
+        this.opts.onProblem?.({ kind: "full", message: this.fullMessage });
+        return;
+      }
       // Refused (403 not your turn / view only, 400, 409, 413): it can't be sent.
       let message = this.solo
         ? "Some changes couldn't be saved online"
         : "Some changes couldn't be shared";
-      if (refusal) message = refusal;
+      if (refusal.message) message = refusal.message;
       if (this.queue.length === 0) this.markUnsent(false);
       this.opts.onProblem?.({ kind: "rejected", message });
     })().finally(() => {

@@ -1807,15 +1807,23 @@ function Notices({
       text: state.toolNotice,
       dismiss: () => studio.dismissToolNotice(),
     });
-  if (state.syncProblem && problemDismissed !== state.syncProblem)
+  if (state.full)
+    // Not dismissable: every change would be refused, so the reason has to stay in view.
+    items.push({
+      key: "full",
+      tone: "warn",
+      text: `${sentence(state.full)} Your last change wasn't shared and stays on this device only.`,
+    });
+  else if (state.syncProblem && problemDismissed !== state.syncProblem)
     items.push({
       key: "sync-problem",
       tone: "warn",
-      text: `${state.syncProblem}. That change stays on this device only.`,
+      text: `${sentence(state.syncProblem)} That change stays on this device only.`,
       dismiss: () => setProblemDismissed(state.syncProblem),
     });
   if (
     state.status === "ready" &&
+    !state.full &&
     state.blocked &&
     state.tool !== "hand" &&
     state.tool !== "eyedropper"
@@ -1867,6 +1875,9 @@ function Notices({
     </div>
   );
 }
+
+/** `text` as a sentence: one full stop at the end, whether or not the server added one. */
+const sentence = (text: string) => `${text.replace(/[.\s]+$/, "")}.`;
 
 const blockedText = (reason: string) =>
   reason === "View only"
