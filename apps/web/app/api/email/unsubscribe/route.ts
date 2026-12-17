@@ -39,7 +39,7 @@ export async function GET(req: Request) {
   const url = new URL(req.url);
   const action = `${url.pathname}${url.search}`.replace(/"/g, "&quot;");
   return page(
-    `<h1>Stop reminder emails?</h1><p>DrawTogether won't email you when your rooms go quiet. You can turn them back on from your Profile page.</p><form method="post" action="${action}"><button type="submit">Stop reminder emails</button></form>`,
+    `<h1>Stop reminder emails?</h1><p>CanvasTogether won't email you when your rooms go quiet. You can turn them back on from your Profile page.</p><form method="post" action="${action}"><button type="submit">Stop reminder emails</button></form>`,
   );
 }
 

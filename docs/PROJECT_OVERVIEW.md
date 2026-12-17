@@ -1,10 +1,10 @@
-# 1. Project Overview — DrawTogether
+# 1. Project Overview — CanvasTogether
 
 Related: [Architecture](SYSTEM_ARCHITECTURE.md) · [Roadmap](IMPLEMENTATION_ROADMAP.md) · [Decisions](TECHNICAL_DECISIONS.md)
 
 ## 1.1 Vision
 
-DrawTogether is a browser-based digital painting studio. It aims to feel like dedicated desktop painting software, with pressure-sensitive brushes, layers and a responsive canvas, and lets several people paint on the same canvas live. It is an original product: the interface and brushes are our own and do not imitate any specific existing application.
+CanvasTogether is a browser-based digital painting studio. It aims to feel like dedicated desktop painting software, with pressure-sensitive brushes, layers and a responsive canvas, and lets several people paint on the same canvas live. It is an original product: the interface and brushes are our own and do not imitate any specific existing application.
 
 ## 1.2 Target users
 

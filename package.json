@@ -1,5 +1,5 @@
 {
-  "name": "drawtogether",
+  "name": "canvastogether",
   "private": true,
   "workspaces": [
     "apps/*",

@@ -2,7 +2,7 @@
   "name": "@drawtogether/engine",
   "version": "0.0.0",
   "private": true,
-  "description": "DrawTogether WebGL2 drawing engine (framework-free). See docs/DRAWING_ENGINE_DESIGN.md.",
+  "description": "CanvasTogether WebGL2 drawing engine (framework-free). See docs/DRAWING_ENGINE_DESIGN.md.",
   "type": "module",
   "sideEffects": false,
   "exports": {

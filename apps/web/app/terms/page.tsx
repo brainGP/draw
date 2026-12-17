@@ -7,7 +7,7 @@ import { LEGAL_ENTITY, PADDLE_LINKS } from "@/lib/site/legal";
 export const metadata: Metadata = {
   title: "Terms of service",
   description:
-    "The rules for using DrawTogether: your account, your drawings, rooms, fair use and paying for Pro.",
+    "The rules for using CanvasTogether: your account, your drawings, rooms, fair use and paying for Pro.",
   alternates: { canonical: "/terms" },
 };
 
@@ -19,15 +19,16 @@ export default function TermsPage() {
       intro={
         <p>
           These terms are the agreement between you and {LEGAL_ENTITY.name}{" "}
-          (&quot;DrawTogether&quot;, &quot;we&quot;), which runs DrawTogether. Using DrawTogether
-          means you accept them, so please read them. The short version: your drawings are yours, be
-          kind in rooms, don&apos;t misuse the service, and Pro is paid through Paddle.
+          (&quot;CanvasTogether&quot;, &quot;we&quot;), which runs CanvasTogether. Using
+          CanvasTogether means you accept them, so please read them. The short version: your
+          drawings are yours, be kind in rooms, don&apos;t misuse the service, and Pro is paid
+          through Paddle.
         </p>
       }
     >
       <h2>Your account</h2>
       <ul>
-        <li>You need to be at least 13 to use DrawTogether.</li>
+        <li>You need to be at least 13 to use CanvasTogether.</li>
         <li>
           You sign in with Google, Facebook or Apple, and you&apos;re responsible for what happens
           with your account. Tell us if you think someone else is using it.
@@ -54,7 +55,7 @@ export default function TermsPage() {
       </ul>
 
       <h2>Fair use</h2>
-      <p>Don&apos;t use DrawTogether to:</p>
+      <p>Don&apos;t use CanvasTogether to:</p>
       <ul>
         <li>
           harass, threaten or bully anyone, or draw hateful, sexual or violent content in rooms;
@@ -74,7 +75,7 @@ export default function TermsPage() {
       <h2>The service</h2>
       <ul>
         <li>
-          We work to keep DrawTogether running and your drawings safe, but it is provided &quot;as
+          We work to keep CanvasTogether running and your drawings safe, but it is provided &quot;as
           is&quot;. It may sometimes be unavailable, and features may change. Keep exports of
           drawings that matter to you.
         </li>
@@ -87,7 +88,7 @@ export default function TermsPage() {
       <h2>Free and Pro</h2>
       <ul>
         <li>
-          DrawTogether is free to use. Free lets you keep {FREE_LIMITS.projects} canvases and host{" "}
+          CanvasTogether is free to use. Free lets you keep {FREE_LIMITS.projects} canvases and host{" "}
           {FREE_LIMITS.openRooms} rooms at once.
         </li>
         <li>
@@ -157,9 +158,9 @@ export default function TermsPage() {
 
       <h2>Liability</h2>
       <p>
-        As far as the law allows, DrawTogether isn&apos;t liable for indirect losses, or for losing
-        drawings because of things outside our reasonable control. Nothing here limits rights you
-        have by law that can&apos;t be limited.
+        As far as the law allows, CanvasTogether isn&apos;t liable for indirect losses, or for
+        losing drawings because of things outside our reasonable control. Nothing here limits rights
+        you have by law that can&apos;t be limited.
       </p>
 
       <h2>The law that applies</h2>
@@ -172,14 +173,14 @@ export default function TermsPage() {
       <h2>Changes</h2>
       <p>
         If these terms change, we update the date at the top, and let you know before important
-        changes apply. Continuing to use DrawTogether after that means you accept them.
+        changes apply. Continuing to use CanvasTogether after that means you accept them.
       </p>
       <p>
         How we handle your data is in the <Link href="/privacy">privacy policy</Link>.
       </p>
       <h2>Who we are</h2>
       <p>
-        DrawTogether is run by {LEGAL_ENTITY.name}, {LEGAL_ENTITY.address}.
+        CanvasTogether is run by {LEGAL_ENTITY.name}, {LEGAL_ENTITY.address}.
       </p>
       <ContactLine before="Questions? Write to " />
     </LegalPage>

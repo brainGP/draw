@@ -6,7 +6,7 @@ import { PADDLE_LINKS } from "@/lib/site/legal";
 export const metadata: Metadata = {
   title: "Delete your data",
   description:
-    "How to delete your DrawTogether account and data, including data from signing in with Facebook, Google or Apple.",
+    "How to delete your CanvasTogether account and data, including data from signing in with Facebook, Google or Apple.",
   alternates: { canonical: "/data-deletion" },
 };
 
@@ -18,9 +18,9 @@ export default function DataDeletionPage() {
       title="Delete your data"
       intro={
         <p>
-          You can delete your DrawTogether account and everything in it yourself, any time. It takes
-          a few seconds when billing is settled; an unfinished payment or provider outage can pause
-          deletion.
+          You can delete your CanvasTogether account and everything in it yourself, any time. It
+          takes a few seconds when billing is settled; an unfinished payment or provider outage can
+          pause deletion.
         </p>
       }
     >
@@ -72,16 +72,16 @@ export default function DataDeletionPage() {
 
       <h2>Signed in with Facebook?</h2>
       <p>
-        Deleting your account here removes everything DrawTogether got from Facebook. To also stop
+        Deleting your account here removes everything CanvasTogether got from Facebook. To also stop
         Facebook from sharing with us, open Facebook →{" "}
-        <strong>Settings &amp; privacy → Settings → Apps and websites</strong>, find DrawTogether,
+        <strong>Settings &amp; privacy → Settings → Apps and websites</strong>, find CanvasTogether,
         and remove it.
       </p>
 
       <h2>Signed in with Apple or Google?</h2>
       <p>
-        After deleting your account, you can also remove DrawTogether from your Apple ID (Settings →
-        your name → Sign in with Apple) or your Google account (Security → Your connections to
+        After deleting your account, you can also remove CanvasTogether from your Apple ID (Settings
+        → your name → Sign in with Apple) or your Google account (Security → Your connections to
         third-party apps &amp; services).
       </p>
 

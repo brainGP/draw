@@ -250,7 +250,7 @@ export async function makeTimelapse(opts: {
       c.textAlign = "right";
       c.fillStyle = DIM;
       c.font = `700 ${28 * u}px ${fonts.display}`;
-      c.fillText("DrawTogether", L.art.x + L.art.w, line + 2 * u);
+      c.fillText("CanvasTogether", L.art.x + L.art.w, line + 2 * u);
       c.textAlign = "left";
     };
 

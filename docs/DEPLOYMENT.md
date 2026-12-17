@@ -1,4 +1,4 @@
-# Deploying DrawTogether to Vercel
+# Deploying CanvasTogether to Vercel
 
 This guide covers the web app, `apps/web`. It's a single Next.js project: the pages (frontend) and the `/api/*` route handlers (backend) deploy together as one Vercel project, and the backend runs as Vercel Functions. MongoDB Atlas holds the data and Google provides sign-in.
 

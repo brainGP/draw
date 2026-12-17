@@ -1,21 +1,21 @@
 /** When the privacy policy, terms, refund policy and deletion instructions last changed. */
-export const LEGAL_UPDATED = "December 17, 2026";
+export const LEGAL_UPDATED = "December 18, 2026";
 
 /**
- * Who runs DrawTogether and sells Pro, as the terms, privacy policy and refund policy name
+ * Who runs CanvasTogether and sells Pro, as the terms, privacy policy and refund policy name
  * them. Paddle's domain review checks that the terms name the seller exactly as registered
  * with Paddle (a company, or a sole trader's own legal name).
  *
- * TODO(owner): replace the bracketed placeholders before Pro goes on sale. They show on the
- * pages as written, so a missed one is easy to spot.
+ * Owner-supplied public identity/address (2026-12-18). Confirm exact merchant identity
+ * against Paddle onboarding before enabling paid sales.
  */
 export const LEGAL_ENTITY = {
   /** The legal name registered with Paddle. */
-  name: "[LEGAL BUSINESS NAME]",
+  name: "Bat-Orgil",
   /** Registered or postal address, one line. */
-  address: "[REGISTERED ADDRESS]",
+  address: "Khan-Uul district, 17th comittee, Ulaanbaatar city 17001, Mongolia",
   /** The country whose law governs the terms, e.g. "Mongolia". */
-  governingLaw: "[COUNTRY]",
+  governingLaw: "Mongolia",
 } as const;
 
 /**

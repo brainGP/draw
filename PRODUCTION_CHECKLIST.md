@@ -95,3 +95,28 @@ Sources, checked 2026-12-17:
 [immediate cancellation](https://developer.paddle.com/api-reference/subscriptions/cancel-subscription/),
 [Vercel cron authorization](https://vercel.com/docs/cron-jobs/manage-cron-jobs),
 [Vercel cadence limits](https://vercel.com/docs/cron-jobs/usage-and-pricing).
+
+## CanvasTogether domain transition
+
+Public brand: **CanvasTogether**; canonical origin: **https://canvastogether.com**.
+Legal identity/address were supplied by the owner (Bat-Orgil, Mongolia) on 2026-12-18.
+The build guard remains active; a successful build is not merchant or legal approval.
+
+- [ ] Owner connects/verifies `canvastogether.com` in Vercel/DNS and HTTPS; optionally redirect
+      `www.canvastogether.com` to the primary domain. No domain registration/ownership was verified here.
+- [ ] Before rollout, verify OAuth callback/domain settings for Google, Facebook and Apple;
+      Paddle checkout default payment link `/pay`, approved domain, and webhook URL on the new domain.
+- [ ] Update external provider app display names and account-managed branding to CanvasTogether.
+- [ ] Deploy the reviewed Fly origin allowlist only with separate approval. Source accepts the new
+      primary/www origins and temporarily keeps the old Vercel alias so existing tabs still work.
+- [ ] Verify `REALTIME_URL`, CSP and shared ticket secret still point to the existing realtime service.
+      Fly app `drawtogether`, workspace scopes, Redis keys, MongoDB/IndexedDB names and stored artwork
+      identifiers are intentionally retained. Renaming these is a separate migration, not branding.
+- [ ] Confirm live canonical links, sitemap, manifest, social cards and room invitations on the new
+      domain after a separately authorized deployment. Source/build evidence alone is not deployment proof.
+
+**Local artwork during domain migration:** browser IndexedDB, cookies and queued edits are
+origin-scoped. Keeping the database name does not transfer offline artwork from the old Vercel
+origin to canvastogether.com. Do not force-redirect the old origin or clear its storage. Keep it
+working while users sync pending drawings or export backups, then verify their canvases after
+sign-in on the new domain. A cross-origin offline-data migration was not implemented here.

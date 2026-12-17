@@ -6,7 +6,7 @@ import { LEGAL_ENTITY, PADDLE_LINKS } from "@/lib/site/legal";
 
 export const metadata: Metadata = {
   title: "Refund policy",
-  description: `How refunds for DrawTogether Pro work: a full refund if you ask within ${REFUND_DAYS} days of a payment.`,
+  description: `How refunds for CanvasTogether Pro work: a full refund if you ask within ${REFUND_DAYS} days of a payment.`,
   alternates: { canonical: "/refund" },
 };
 
@@ -29,7 +29,7 @@ export default function RefundPage() {
     >
       <h2>Who you buy from</h2>
       <p>
-        DrawTogether is run by {LEGAL_ENTITY.name}. Our order process is conducted by our online
+        CanvasTogether is run by {LEGAL_ENTITY.name}. Our order process is conducted by our online
         reseller Paddle.com. Paddle.com is the Merchant of Record for all our orders, so the
         payment, your receipt and any refund come from Paddle. Paddle&apos;s{" "}
         <a href={PADDLE_LINKS.buyerTerms} rel="noopener noreferrer">

@@ -1,7 +1,7 @@
 /**
  * In-app browsers: the web views Instagram, Facebook, TikTok and others open links in.
  * Google refuses to sign in inside them ("disallowed_useragent"), and they limit storage
- * and other features, so DrawTogether asks people to continue in their real browser.
+ * and other features, so CanvasTogether asks people to continue in their real browser.
  */
 export type InAppBrowser = { app: string; os: "ios" | "android" | "other" };
 

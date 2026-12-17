@@ -554,7 +554,7 @@ export class Studio {
                 (this.strokeCounts.recovered[r.recovered] ?? 0) + 1;
               // Kept, not lost: noted so input problems on a device stay visible in development.
               if (process.env.NODE_ENV !== "production")
-                console.info(`DrawTogether: stroke kept after ${r.recovered}`, r);
+                console.info(`CanvasTogether: stroke kept after ${r.recovered}`, r);
             }
             this.rememberColor();
           } else {
@@ -564,7 +564,7 @@ export class Studio {
             this.strokeCounts.reasons[why] = (this.strokeCounts.reasons[why] ?? 0) + 1;
             // Expected discards (the user's own Escape, undo, tool switch, pinch) stay quiet.
             if (process.env.NODE_ENV !== "production" && !USER_CANCELS.has(why))
-              console.warn(`DrawTogether: a stroke was discarded (${why})`, r);
+              console.warn(`CanvasTogether: a stroke was discarded (${why})`, r);
           }
         },
         onError: (err) => console.error("drawing error", err),
@@ -806,7 +806,7 @@ export class Studio {
     if (this.opts.project.role === "viewer") return "View only";
     if (this.lock) return this.lock;
     if (this.store?.readOnly)
-      return "This canvas was saved by a newer version of DrawTogether and opens read-only";
+      return "This canvas was saved by a newer version of CanvasTogether and opens read-only";
     if (!layerId) return "Add a layer to draw";
     const l = this.store?.layer(layerId);
     if (l?.locked) return "This layer is locked";

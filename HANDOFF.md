@@ -1,4 +1,4 @@
-# DrawTogether handoff (2026-12-17)
+# CanvasTogether handoff (2026-12-17)
 
 For whoever continues this work, human or AI. Where this file and the code disagree, trust the code.
 Older design docs in `docs/` describe some plans that were never built.
@@ -218,3 +218,13 @@ npm run test:e2e -w web      # browser tests, about 15 minutes, needs a producti
 
 Tests start their own local MongoDB and Redis. Production builds read environment variables, so point
 them at a local address; `docs/perf/C2_LIFECYCLE_INTEGRITY.md` has the exact guarded build command.
+
+## Brand transition (2026-12-18)
+
+CanvasTogether uses `https://canvastogether.com` as the canonical production origin. The owner
+supplied Bat-Orgil's public Mongolia address; legal identity placeholders are now filled and the
+existing build guard stays enabled. Contact email is still owner-configured, not guessed.
+See PRODUCTION_CHECKLIST.md for the domain/provider rollout steps. No infrastructure rename,
+DNS/provider setting change or deployment accompanies these source changes. Existing technical
+`drawtogether` namespaces remain for data compatibility. Public brand assets use `canvastogether-*`;
+old asset URLs remain aliases with updated artwork for existing consumers.

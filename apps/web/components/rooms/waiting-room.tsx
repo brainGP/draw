@@ -89,7 +89,7 @@ export function WaitingRoom({
     try {
       await navigator.share({
         title: room.name,
-        text: `Draw with me on DrawTogether. Room code ${formatRoomCode(room.code)}`,
+        text: `Draw with me on CanvasTogether. Room code ${formatRoomCode(room.code)}`,
         url: link,
       });
     } catch {

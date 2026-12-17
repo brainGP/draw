@@ -56,7 +56,7 @@ const TOGETHER_STARS: Sparkle[] = [
  * The canvases page's "Draw together" section: start a room, join one with a code, and jump back
  * into rooms you're already in.
  */
-export function DrawTogether({ me = null }: { me?: string | null }) {
+export function CanvasTogether({ me = null }: { me?: string | null }) {
   const [open, setOpen] = useState<RoomMode | null>(null);
   // Next keeps this page mounted but hidden while you're in a room (cacheComponents uses
   // <Activity>), so close the "Start a room" dialog on the way out: coming back shows the
@@ -153,7 +153,7 @@ function JoinByCode() {
   const [code, setCode] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  // Hidden (not unmounted) after joining, see DrawTogether: start empty when you come back
+  // Hidden (not unmounted) after joining, see CanvasTogether: start empty when you come back
   // instead of showing the old code still "joining".
   useLayoutEffect(
     () => () => {

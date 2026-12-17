@@ -27,7 +27,7 @@ function checked(result: DocumentInspection, stored: boolean): number {
     throw new ApiError(
       409,
       "CANVAS_SCHEMA_UNSUPPORTED",
-      "This canvas needs a newer version of DrawTogether. Its saved artwork is unchanged.",
+      "This canvas needs a newer version of CanvasTogether. Its saved artwork is unchanged.",
       details,
     );
   }

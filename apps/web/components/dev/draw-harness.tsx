@@ -529,7 +529,7 @@ export function DrawHarness() {
       device: "FILL IN (e.g. Wacom Intuos Pro M)",
       browser: "FILL IN (e.g. Chrome 140 on Windows 11)",
       expected: { pressure: "FILL IN: real | binary", tilt: "FILL IN (optional): real | none" },
-      recordedWith: "DrawTogether /dev/draw trace recorder (M3)",
+      recordedWith: "CanvasTogether /dev/draw trace recorder (M3)",
       events,
     };
     const url = URL.createObjectURL(

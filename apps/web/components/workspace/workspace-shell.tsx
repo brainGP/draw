@@ -608,7 +608,7 @@ export function WorkspaceShell({
               }
             >
               {state.status === "unsupported"
-                ? "DrawTogether needs WebGL 2. Try an up-to-date Chrome, Edge, Firefox or Safari, or turn on hardware acceleration."
+                ? "CanvasTogether needs WebGL 2. Try an up-to-date Chrome, Edge, Firefox or Safari, or turn on hardware acceleration."
                 : // The studio's own explanations start with "Couldn't"; anything else is a
                   // technical message, so a plain sentence instead.
                   state.error?.startsWith("Couldn't")

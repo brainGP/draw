@@ -5,7 +5,7 @@ import { LEGAL_ENTITY, PADDLE_LINKS } from "@/lib/site/legal";
 
 export const metadata: Metadata = {
   title: "Privacy policy",
-  description: "What DrawTogether keeps about you, why, who sees it, and how to delete it.",
+  description: "What CanvasTogether keeps about you, why, who sees it, and how to delete it.",
   alternates: { canonical: "/privacy" },
 };
 
@@ -16,16 +16,16 @@ export default function PrivacyPage() {
       title="Privacy policy"
       intro={
         <p>
-          DrawTogether is a place to draw, alone or with friends. We keep only what that needs: your
-          account, your drawings and the rooms you draw in, and, if you buy Pro, a record of your
-          subscription. No ads, no tracking, and we never sell your data.
+          CanvasTogether is a place to draw, alone or with friends. We keep only what that needs:
+          your account, your drawings and the rooms you draw in, and, if you buy Pro, a record of
+          your subscription. No ads, no tracking, and we never sell your data.
         </p>
       }
     >
       <h2>Who we are</h2>
       <p>
-        DrawTogether is run by {LEGAL_ENTITY.name}, {LEGAL_ENTITY.address}. We decide how your data
-        is used here, and we answer for it.
+        CanvasTogether is run by {LEGAL_ENTITY.name}, {LEGAL_ENTITY.address}. We decide how your
+        data is used here, and we answer for it.
       </p>
       <ContactLine before="For anything about your data, write to " />
 
@@ -65,7 +65,7 @@ export default function PrivacyPage() {
         <a href={PADDLE_LINKS.privacy} rel="noopener noreferrer">
           privacy notice
         </a>
-        . We never see your card or bank details. We tell Paddle which DrawTogether account the
+        . We never see your card or bank details. We tell Paddle which CanvasTogether account the
         purchase is for, and Paddle tells us about the subscription: its plan, its Paddle reference,
         when each period starts and ends, whether it&apos;s active, canceled or past due, and
         refunds and chargebacks. We keep that as a record of your subscription.
@@ -112,7 +112,7 @@ export default function PrivacyPage() {
           that room.
         </li>
         <li>
-          Services that run DrawTogether for us process data on our behalf: Vercel (hosting),
+          Services that run CanvasTogether for us process data on our behalf: Vercel (hosting),
           MongoDB Atlas (database), Upstash (passing live strokes and who is in a room between our
           servers) and Fly.io (the live drawing connection in rooms). Our servers are mainly in
           South Korea and Japan, so your data may be processed outside the country you live in.
@@ -167,7 +167,7 @@ export default function PrivacyPage() {
 
       <h2>Children</h2>
       <p>
-        DrawTogether isn&apos;t meant for children under 13, and they shouldn&apos;t create an
+        CanvasTogether isn&apos;t meant for children under 13, and they shouldn&apos;t create an
         account. If you think a child has, contact us and we&apos;ll delete it.
       </p>
 

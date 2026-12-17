@@ -10,7 +10,7 @@ import { RoomSkeleton } from "@/components/rooms/room-skeleton";
 
 const INVITE_TITLE = "You're invited to draw together";
 const INVITE_TEXT =
-  "Open the link, sign in with Google, and draw with friends on DrawTogether, live.";
+  "Open the link, sign in with Google, and draw with friends on CanvasTogether, live.";
 
 /** The same title and preview image for every room: link previews show no room data. */
 export const metadata: Metadata = {
@@ -20,7 +20,7 @@ export const metadata: Metadata = {
     title: INVITE_TITLE,
     description: INVITE_TEXT,
     images: [
-      { url: "/og/invite", width: 1200, height: 630, alt: "DrawTogether: draw online, together" },
+      { url: "/og/invite", width: 1200, height: 630, alt: "CanvasTogether: draw online, together" },
     ],
   },
   twitter: {

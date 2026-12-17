@@ -1,5 +1,5 @@
 /**
- * The DrawTogether mark: a paintbrush on a black tile, painting two brush strokes (yellow and
+ * The CanvasTogether mark: a paintbrush on a black tile, painting two brush strokes (yellow and
  * pink: two people drawing together), with bristle streaks, split dry-brush ends, paint drops
  * and a sparkle. Plain SVG with fixed colours, so the same drawing
  * serves the header, the browser tab icon and share images.

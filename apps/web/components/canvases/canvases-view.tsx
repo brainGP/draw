@@ -32,7 +32,7 @@ import {
 import { TRASH_KEEP_DAYS, type ProjectScope, type SortKey } from "@/lib/projects/constants";
 import type { ProjectDTO } from "@/lib/projects/schemas";
 import { canvasLimitHint, restoreBlockedMessage } from "@/lib/projects/quota-copy";
-import { DrawTogether } from "@/components/rooms/draw-together";
+import { CanvasTogether } from "@/components/rooms/draw-together";
 import { useDebounced } from "@/lib/use-debounced";
 import { useHydrated } from "@/lib/use-hydrated";
 import { usePref } from "@/lib/use-pref";
@@ -253,7 +253,7 @@ export function CanvasesView({
         />
       )}
 
-      {view === "home" && <DrawTogether me={userId} />}
+      {view === "home" && <CanvasTogether me={userId} />}
 
       {/* Recent */}
       {showRecent && recentItems.length > 0 && items.length > 4 && (

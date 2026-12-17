@@ -1,4 +1,6 @@
-# DrawTogether
+# CanvasTogether
+
+Canonical domain: **https://canvastogether.com**. Deployment/domain verification is managed separately.
 
 Collaborative online digital art studio: pressure-sensitive painting, layers, and real-time multi-user canvases.
 

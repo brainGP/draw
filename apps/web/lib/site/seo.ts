@@ -5,7 +5,7 @@ import { CANVAS_MAX_SIDE } from "@/lib/projects/constants";
  * "draw with friends") in the title, description, headings and FAQ. Written for people
  * first: every sentence is true of the app as it is.
  */
-export const SEO_TITLE = "Draw Online: Free Drawing Canvas · DrawTogether";
+export const SEO_TITLE = "Draw Online: Free Drawing Canvas · CanvasTogether";
 export const SEO_DESCRIPTION =
   "Draw online for free on a big canvas, right in your browser. Pressure-sensitive brushes, layers, and live drawing with friends. Nothing to download.";
 
@@ -26,7 +26,7 @@ export const SEO_KEYWORDS = [
 export const FAQ: { q: string; a: string }[] = [
   {
     q: "Can I draw online for free?",
-    a: "Yes. DrawTogether is free: sign in and you get up to 100 canvases of your own, saved to your account.",
+    a: "Yes. CanvasTogether is free: sign in and you get up to 100 canvases of your own, saved to your account.",
   },
   {
     q: "Do I need to download anything?",

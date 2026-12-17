@@ -241,7 +241,7 @@ test("when the app swallows the hand-off to Safari, the sheet shows the two taps
 
 test("search engines get the drawing keywords, structured data and the FAQ", async ({ page }) => {
   await page.goto("/");
-  await expect(page).toHaveTitle("Draw Online: Free Drawing Canvas · DrawTogether");
+  await expect(page).toHaveTitle("Draw Online: Free Drawing Canvas · CanvasTogether");
   await expect(page.getByRole("heading", { level: 1 })).toHaveText("Draw online, together.");
   const description = await page.locator('meta[name="description"]').getAttribute("content");
   expect(description).toMatch(/Draw online/);
@@ -260,4 +260,27 @@ test("search engines get the drawing keywords, structured data and the FAQ", asy
   for (const q of questions) await expect(faq.getByText(q, { exact: true })).toBeVisible();
   await faq.getByText(questions[2], { exact: true }).click();
   await expect(faq.getByText(/Start a room and share its 8-character code/)).toBeVisible();
+});
+
+test("CanvasTogether header fits 320px and 375px, signed in and signed out", async ({
+  page,
+  makeUser,
+  signIn,
+}) => {
+  const user = await makeUser("Small Screen Brand");
+  for (const signedIn of [false, true]) {
+    if (signedIn) await signIn(page, user);
+    for (const width of [320, 375]) {
+      await page.setViewportSize({ width, height: 900 });
+      await page.goto("/");
+      const header = page.getByRole("banner");
+      await expect(header.getByRole("link", { name: "CanvasTogether", exact: true })).toBeVisible();
+      await expect(
+        header.getByRole("link", { name: signedIn ? "Your canvases" : "Sign in", exact: true }),
+      ).toBeVisible();
+      expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(
+        width,
+      );
+    }
+  }
 });

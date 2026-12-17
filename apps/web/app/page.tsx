@@ -60,7 +60,7 @@ const JSON_LD = {
       "@type": "WebSite",
       "@id": `${site}#website`,
       name: SITE_NAME,
-      alternateName: ["Draw Together", "DrawTogether online drawing"],
+      alternateName: ["Canvas Together", "CanvasTogether online drawing"],
       url: site,
       inLanguage: "en",
     },
@@ -105,7 +105,7 @@ export default function LandingPage() {
           // Static content defined above (no user input).
           dangerouslySetInnerHTML={{ __html: JSON.stringify(JSON_LD).replace(/</g, "\\u003c") }}
         />
-        <header className="mx-auto flex h-20 w-full max-w-[1440px] items-center justify-between px-5 sm:px-10">
+        <header className="mx-auto flex h-20 w-full max-w-[1440px] items-center justify-between px-3 sm:px-10">
           <Brand />
           <Suspense fallback={<div className="h-11 w-28" aria-hidden />}>
             <HeaderAction />
@@ -251,7 +251,7 @@ export default function LandingPage() {
         </main>
 
         <footer className="mx-auto flex w-full max-w-[1440px] flex-wrap items-center justify-between gap-4 px-5 py-10 text-sm text-dim sm:px-10">
-          <span>DrawTogether · Draw with friends, live, in your browser.</span>
+          <span>CanvasTogether · Draw with friends, live, in your browser.</span>
           <nav aria-label="Legal" className="flex flex-wrap gap-x-5 gap-y-2">
             {LEGAL_LINKS.map((l) => (
               <Link key={l.href} href={l.href} className="font-semibold hover:text-fg">

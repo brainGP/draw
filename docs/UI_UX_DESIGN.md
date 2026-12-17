@@ -64,7 +64,7 @@ Every page uses the same building blocks from `apps/web/components/ui/` instead 
 
 ```
 ┌───────────────────────────────────────────────────────────────────────────┐
-│ ◧ DrawTogether  │ Project name ▾ │ ● Saved │      (A)(B)(C) +2 │Share│Export│ ↶ ↷ │  TopBar 44px
+│ ◧ CanvasTogether  │ Project name ▾ │ ● Saved │      (A)(B)(C) +2 │Share│Export│ ↶ ↷ │  TopBar 44px
 ├──┬────────────────────────────────────────────────────────────┬───────────┤
 │B │ Tool options: [Ink pen ▾] Size ━━●━ 12  Opacity ━━━●  Flow ━●  Smooth ●│  Options 36px
 │E ├────────────────────────────────────────────────────────────┤ COLOR     │

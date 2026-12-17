@@ -19,7 +19,7 @@ The site (Vercel Production) and this service must use:
 If the Redis database or prefix differ, nothing fails loudly: sockets connect, tickets pass, and strokes are published where the site doesn't listen. Others then see a stroke only once it's saved, about 2 s after the pen lifts. To make this visible, both sides report an opaque **fingerprint** of Redis database + prefix + secret (an HMAC, no host or secret in it):
 
 ```sh
-curl -s https://draw-henna-one.vercel.app/api/health   # … "realtime":{"redis":"<12 hex>"}
+curl -s https://canvastogether.com/api/health   # … "realtime":{"redis":"<12 hex>"}
 curl -s https://drawtogether.fly.dev/healthz            # … "redis":"<12 hex>"
 ```
 
@@ -45,7 +45,7 @@ You run these. Secrets are typed into your own terminal, never into chat, files 
 cd apps/realtime
 fly machine start --wait $(fly machine list -q -a drawtogether)   # both up, for `spread`
 read -rs "REALTIME_TICKET_SECRET?Secret: "; echo; export REALTIME_TICKET_SECRET
-REALTIME_URL=wss://drawtogether.fly.dev ORIGIN=https://draw-henna-one.vercel.app npm run spike:check
+REALTIME_URL=wss://drawtogether.fly.dev ORIGIN=https://canvastogether.com npm run spike:check
 unset REALTIME_TICKET_SECRET
 ```
 

@@ -6,7 +6,7 @@ export type Config = {
   redisUrl: string;
   redisPrefix: string;
   ticketSecret: string;
-  /** Browser origins allowed to connect (the Next.js app), e.g. https://drawtogether.app. */
+  /** Browser origins allowed to connect (the Next.js app), e.g. https://canvastogether.com. */
   allowedOrigins: Set<string>;
   /** Fly sets these; locally they're absent and routing is off. */
   machineId: string;

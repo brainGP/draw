@@ -16,7 +16,7 @@ const outfit = Outfit({
 
 export const metadata: Metadata = {
   metadataBase: siteUrl(),
-  title: { default: SEO_TITLE, template: "%s · DrawTogether" },
+  title: { default: SEO_TITLE, template: `%s · ${SITE_NAME}` },
   description: SITE_DESCRIPTION,
   applicationName: SITE_NAME,
   keywords: SEO_KEYWORDS,

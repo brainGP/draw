@@ -26,7 +26,7 @@ describe("legal pages", () => {
     }
   });
 
-  it("names who runs DrawTogether", () => {
+  it("names who runs CanvasTogether", () => {
     for (const value of Object.values(LEGAL_ENTITY)) expect(value.trim()).not.toBe("");
   });
   it("uses the approved 30-day refund window", () => {
@@ -56,5 +56,11 @@ describe("legal pages", () => {
     // The current drafts must fail the exact guard that prebuild invokes, not pass as nonempty.
     if (Object.values(LEGAL_ENTITY).some((v) => v.includes("[")))
       expect(() => assertLegalEntity()).toThrow();
+  });
+  it("accepts the owner-supplied legal identity without disabling the release guard", () => {
+    expect(LEGAL_ENTITY.name).toBe("Bat-Orgil");
+    expect(LEGAL_ENTITY.address).toContain("17001");
+    expect(LEGAL_ENTITY.governingLaw).toBe("Mongolia");
+    expect(() => assertLegalEntity()).not.toThrow();
   });
 });

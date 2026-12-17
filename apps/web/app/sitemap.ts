@@ -3,7 +3,7 @@ import { LEGAL_LINKS } from "@/lib/site/legal";
 import { siteUrl } from "@/lib/site/url";
 
 /** When the landing page last changed meaningfully (tells crawlers to come back). */
-const SITE_UPDATED = new Date("2026-12-13");
+const SITE_UPDATED = new Date("2026-12-18");
 
 export default function sitemap(): MetadataRoute.Sitemap {
   const base = siteUrl();

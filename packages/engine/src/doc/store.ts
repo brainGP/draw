@@ -59,7 +59,7 @@ type DocEventType = DocChange["type"];
 
 export class DocReadOnlyError extends Error {
   constructor(
-    message = "This canvas was saved by a newer version of DrawTogether; update the app to edit it.",
+    message = "This canvas was saved by a newer version of CanvasTogether; update the app to edit it.",
   ) {
     super(message);
     this.name = "DocReadOnlyError";

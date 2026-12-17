@@ -10,7 +10,7 @@ kill_timeout = 30                  # time to send `reconnect` and drain before t
 [env]
   PORT = "8080"
   REDIS_PREFIX = "dt-prod:"         # must equal Vercel Production's REDIS_PREFIX (same Upstash database)
-  ALLOWED_ORIGINS = "https://draw-henna-one.vercel.app"
+  ALLOWED_ORIGINS = "https://canvastogether.com,https://www.canvastogether.com,https://draw-henna-one.vercel.app"
   IDLE_STOP_MS = "60000"           # no socket open for 1 min: exit, and the machine stops
 
 [http_service]

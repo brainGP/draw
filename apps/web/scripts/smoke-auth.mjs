@@ -114,7 +114,7 @@ try {
     const res = await get("/");
     check(
       "landing page renders",
-      res.status === 200 && (await res.text()).includes("DrawTogether"),
+      res.status === 200 && (await res.text()).includes("CanvasTogether"),
     );
   }
   {

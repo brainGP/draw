@@ -1,6 +1,6 @@
 @import "tailwindcss";
 
-/* Design tokens: DESIGN.md (bright, playful identity), adapted for DrawTogether.
+/* Design tokens: DESIGN.md (bright, playful identity), adapted for CanvasTogether.
    Brand colours are fills; text on a colour field is always Midnight. Semantic tokens
    (app/panel/elev/line/fg/dim/accent) keep their names so every component follows. */
 :root {
