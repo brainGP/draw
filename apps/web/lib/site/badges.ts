@@ -38,4 +38,5 @@ export const BANNER_BADGES = {
     "The artist behind the art",
     "Signed, sealed, sketched",
   ],
+  plan: ["What you can make", "Room to create", "Your drawing allowance", "Plenty of paper"],
 } as const;

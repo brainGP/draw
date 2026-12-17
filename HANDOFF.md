@@ -87,8 +87,13 @@ This work has had no independent review yet.
    changes" marker is shared between browser tabs.
 5. **Small items:** the normal Recently deleted banner says "for 30 days" where "at least 30 days" is
    accurate, and `quota-meter.tsx` can report `aria-valuenow` above `aria-valuemax`.
-6. **C3, not started.** Trials need a decision first: `PLAN_IDS` has no trial plan, so one would be
-   rejected. Paddle eligibility, refund policy, data retention and the email provider are also open.
+6. **C3, step 1 of 3 done: a read-only plan page** at `/settings/plan` (`lib/billing/overview.ts`).
+   It shows the plan, canvases and open rooms used against the limits, and Free next to Pro. Only
+   enforced limits are shown, so sharing shows 50 for both until Pro's allowance is on. Nothing can
+   be bought there. Step 2 (a provider-agnostic subscription model) and step 3 (payments) are not
+   started. Trials need a decision first: `PLAN_IDS` has no trial plan, so one would be rejected.
+   Price and currency, the payment provider (Paddle eligibility for Mongolia, or QPay), refund
+   policy, data retention and the email provider are also open.
 
 ## Checks
 

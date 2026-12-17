@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { usePathname, useSearchParams } from "next/navigation";
 import { useState } from "react";
-import { Home, Menu, Plus, Trash2, UserRound, Users, X } from "lucide-react";
+import { Gem, Home, Menu, Plus, Trash2, UserRound, Users, X } from "lucide-react";
 import { Dialog as D } from "radix-ui";
 import { Brand } from "@/components/brand";
 import { QuotaMeter } from "@/components/dashboard/quota-meter";
@@ -17,6 +17,7 @@ const ITEMS = [
   { href: "/canvas?view=shared", view: "shared", label: "Shared with me", icon: Users },
   { href: "/canvas?view=trash", view: "trash", label: "Recently deleted", icon: Trash2 },
   { href: "/settings", view: null, label: "Profile", icon: UserRound },
+  { href: "/settings/plan", view: null, label: "Plan", icon: Gem },
 ] as const;
 
 function useIsActive() {
