@@ -82,8 +82,10 @@ export default function RefundPage() {
       <h2>What happens after a refund</h2>
       <ul>
         <li>
-          Pro ends as soon as the refund goes through, and the subscription is canceled, so you
-          aren&apos;t charged again.
+          Pro ends when the approved full refund is processed. We also request immediate
+          cancellation with Paddle to stop renewal. If Paddle is temporarily unavailable, we retry
+          cancellation; you can still open Manage or cancel in Plan. Contact us or Paddle if you see
+          another charge.
         </li>
         <li>
           Nothing you made is removed. Your account goes back to Free; you keep every canvas, and

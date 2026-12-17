@@ -129,14 +129,18 @@ export default function PrivacyPage() {
       <ul>
         <li>Your account and canvases: until you delete them.</li>
         <li>
-          &quot;Recently deleted&quot; canvases stay restorable until you delete them for good.
+          &quot;Recently deleted&quot; canvases stay restorable for at least 30 days unless you
+          delete them for good sooner. After that retention period they can be removed by automatic
+          maintenance.
         </li>
         <li>
-          Sign-ins end after 30 days without use and after 90 days at the latest. Room codes stop
-          working after 7 days; live drawing data lasts a few minutes.
+          Sign-ins end after 30 days without use and after 90 days at the latest. Waiting rooms
+          expire after 24 hours of inactivity; started rooms after 30 days of inactivity. Ended room
+          records are retained for 7 days. Live drawing previews last a few minutes.
         </li>
         <li>
-          When you delete your account, everything above that is yours is deleted right away (see{" "}
+          Account deletion can pause while a payment settles or Paddle cancellation is confirmed.
+          Once it proceeds, your account and artwork are deleted (see{" "}
           <Link href="/data-deletion">how to delete your data</Link>), except the record of a Pro
           subscription, which we keep as long as we need it for refunds, disputes, tax and
           accounting. Paddle keeps its own records of your payments. Copies in database backups, if

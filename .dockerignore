@@ -1,0 +1,14 @@
+# Only the locked realtime build inputs enter Docker's context. No env, caches or user data.
+**
+!package.json
+!package-lock.json
+!apps/
+!apps/realtime/
+!apps/realtime/package.json
+!apps/realtime/src/
+!apps/realtime/src/**
+!apps/web/
+!apps/web/package.json
+!packages/
+!packages/engine/
+!packages/engine/package.json

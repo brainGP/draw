@@ -20,7 +20,7 @@ function paddleUnavailable(): ApiError {
 async function paddleFetch(
   config: PaddleConfig,
   path: string,
-  init: { method?: "GET" | "POST"; body?: unknown } = {},
+  init: { method?: "GET" | "POST" | "PATCH"; body?: unknown } = {},
 ): Promise<unknown> {
   let res: Response;
   try {
@@ -71,12 +71,13 @@ export async function createCheckoutTransaction(
   config: PaddleConfig,
   userId: string,
   interval: BillingInterval,
+  checkoutId: string,
 ): Promise<string> {
   const data = (await paddleFetch(config, "/transactions", {
     method: "POST",
     body: {
       items: [{ price_id: config.prices[interval], quantity: 1 }],
-      custom_data: { userId },
+      custom_data: { userId, checkoutId },
     },
   })) as { id?: unknown } | undefined;
   if (typeof data?.id !== "string" || !TRANSACTION_ID.test(data.id)) throw paddleUnavailable();
@@ -120,4 +121,52 @@ export function isPaddleLink(link: string): boolean {
   } catch {
     return false;
   }
+}
+
+/** Read authoritative provider state. Never infer cancellation from local entitlement expiry. */
+export async function getPaddleSubscription(config: PaddleConfig, id: string) {
+  if (!SUBSCRIPTION_ID.test(id)) throw paddleUnavailable();
+  const data = (await paddleFetch(config, `/subscriptions/${id}`)) as
+    { id?: unknown; status?: unknown } | undefined;
+  if (data?.id !== id || typeof data.status !== "string") throw paddleUnavailable();
+  return { id, status: data.status };
+}
+
+/** Retry-safe even when the first POST succeeded but its response was lost. */
+export async function cancelPaddleSubscription(config: PaddleConfig, id: string): Promise<void> {
+  if ((await getPaddleSubscription(config, id)).status === "canceled") return;
+  try {
+    const data = (await paddleFetch(config, `/subscriptions/${id}/cancel`, {
+      method: "POST",
+      body: { effective_from: "immediately" },
+    })) as { id?: unknown; status?: unknown } | undefined;
+    if (data?.id !== id || data.status !== "canceled") throw paddleUnavailable();
+  } catch (err) {
+    // Another worker (or our lost response) may already have canceled it.
+    if ((await getPaddleSubscription(config, id)).status !== "canceled") throw err;
+  }
+}
+
+export async function getPaddleTransaction(config: PaddleConfig, id: string) {
+  if (!TRANSACTION_ID.test(id)) throw paddleUnavailable();
+  const data = (await paddleFetch(config, `/transactions/${id}`)) as
+    { id?: unknown; status?: unknown; subscription_id?: unknown } | undefined;
+  if (data?.id !== id || typeof data.status !== "string") throw paddleUnavailable();
+  return {
+    id,
+    status: data.status,
+    subscriptionId:
+      typeof data.subscription_id === "string" && SUBSCRIPTION_ID.test(data.subscription_id)
+        ? data.subscription_id
+        : null,
+  };
+}
+
+/** Cancel an unpaid checkout. Paid/in-flight transactions must settle before deletion. */
+export async function cancelPaddleTransaction(config: PaddleConfig, id: string): Promise<void> {
+  const data = (await paddleFetch(config, `/transactions/${id}`, {
+    method: "PATCH",
+    body: { status: "canceled" },
+  })) as { id?: unknown; status?: unknown } | undefined;
+  if (data?.id !== id || data.status !== "canceled") throw paddleUnavailable();
 }

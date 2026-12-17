@@ -2,6 +2,10 @@ import "server-only";
 import { trusted, Types } from "mongoose";
 import { connectDB } from "@/lib/db/connect";
 import { ApiError } from "@/lib/api/errors";
+import {
+  assertBillingDeletionReady,
+  prepareAccountBillingDeletion,
+} from "@/lib/billing/paddle/lifecycle";
 import { gateOwner } from "@/lib/billing/gate";
 import { deleteProjectForGood } from "@/lib/projects/service";
 import { clearCanvasAuthor } from "@/lib/sync/canvas-store";
@@ -34,6 +38,8 @@ import { User } from "@/models/User";
 export async function deleteAccount(userId: string): Promise<void> {
   await connectDB();
   const _id = new Types.ObjectId(userId);
+
+  await prepareAccountBillingDeletion(_id);
 
   // 1. Their canvases, one by one (each takes its files and canvas data with it).
   const owned = await Project.find({ ownerId: _id })
@@ -96,6 +102,7 @@ export async function deleteAccount(userId: string): Promise<void> {
     // New canvases/hosted rooms reserve through this same owner document. If one
     // appeared after our initial scan, leave login intact so deletion can be retried.
     if (!(await gateOwner(_id, session))) return;
+    await assertBillingDeletionReady(_id, session);
     if (
       (await Project.exists({ ownerId: _id }).session(session)) ||
       (await Room.exists({

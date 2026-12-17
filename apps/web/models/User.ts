@@ -31,6 +31,21 @@ const UserSchema = new Schema(
      * transactions, so the two can't commit past each other (lib/billing/gate.ts).
      */
     entitlementGate: { type: Number },
+    /** Durable checkout reservation; never expires automatically after an ambiguous API failure. */
+    billingCheckout: {
+      type: new Schema(
+        {
+          token: { type: String, required: true },
+          interval: { type: String, enum: ["month", "year"], required: true },
+          environment: { type: String, enum: ["sandbox", "production"], required: true },
+          transactionId: { type: String, default: null },
+        },
+        { _id: false },
+      ),
+      default: null,
+    },
+    /** Blocks purchases from the first deletion attempt through all retryable cleanup steps. */
+    billingDeletionRequested: { type: Boolean, default: false },
   },
   // Indexes are created by `npm run db:indexes`, never on connect (production safety).
   { timestamps: true, collection: "users", autoIndex: false },

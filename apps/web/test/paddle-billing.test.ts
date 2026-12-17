@@ -10,6 +10,10 @@ import {
 } from "@/lib/billing/paddle/webhook";
 import { recordSubscription } from "@/lib/billing/subscriptions";
 import { Subscription } from "@/models/Subscription";
+import { Project } from "@/models/Project";
+import { runMaintenance } from "@/lib/maintenance/run";
+import { deleteAccount } from "@/lib/users/delete-account";
+import { retryPaddleCancellations } from "@/lib/billing/paddle/lifecycle";
 import { User } from "@/models/User";
 import { makeUser, startReplSet } from "./helpers/replset";
 
@@ -269,6 +273,7 @@ afterAll(async () => {
 beforeEach(async () => {
   await db.reset();
   vi.restoreAllMocks();
+  vi.spyOn(globalThis, "fetch").mockRejectedValue(new Error("Unexpected provider call in test"));
   billingLimiter.reset();
   currentUser.value = null;
 });
@@ -360,6 +365,7 @@ describe("POST /api/billing/paddle/webhook", () => {
     await deliver("adjustment.created", { ...refund, status: "approved", type: "partial" });
     expect((await billingOf(ada))?.plan).toBe("pro_monthly");
 
+    fakePaddle({ [`/subscriptions/${pid("sub", 1)}`]: { id: pid("sub", 1), status: "canceled" } });
     expect((await deliver("adjustment.updated", { ...refund, status: "approved" })).status).toBe(
       200,
     );
@@ -382,8 +388,9 @@ describe("POST /api/billing/paddle/webhook", () => {
     expect(res.status).toBe(503);
   });
 
-  it("answers 200 and changes nothing for events it doesn't use", async () => {
+  it("answers 200 for unused events, and cancels late purchases for missing accounts", async () => {
     const ada = await makeUser("Ada");
+    fakePaddle({ [`/subscriptions/${pid("sub", 1)}`]: { id: pid("sub", 1), status: "canceled" } });
     expect(
       (await deliver("subscription.created", paddleSub(ada, { custom_data: {} }))).status,
     ).toBe(200);
@@ -456,7 +463,10 @@ describe("POST /api/billing/checkout", () => {
       {
         url: "https://sandbox-api.paddle.com/transactions",
         method: "POST",
-        body: { items: [{ price_id: pid("pri", 2), quantity: 1 }], custom_data: { userId: ada } },
+        body: {
+          items: [{ price_id: pid("pri", 2), quantity: 1 }],
+          custom_data: { userId: ada, checkoutId: expect.any(String) },
+        },
         auth: `Bearer ${ENV.PADDLE_API_KEY}`,
       },
     ]);
@@ -542,5 +552,294 @@ describe("POST /api/billing/portal", () => {
       },
     });
     expect((await open()).status).toBe(502);
+  });
+});
+
+describe("durable purchase and cancellation lifecycle", () => {
+  const buy = () =>
+    checkout.POST(
+      req("/api/billing/checkout", { method: "POST", json: { interval: "month" } }),
+      noParams,
+    );
+  const subPath = `/subscriptions/${pid("sub", 1)}`;
+  const refund = {
+    action: "refund",
+    type: "full",
+    status: "approved",
+    subscription_id: pid("sub", 1),
+  };
+
+  it("serializes concurrent checkout requests and reuses the single provider transaction", async () => {
+    await signIn("Ada");
+    let release!: () => void;
+    let entered!: () => void;
+    const started = new Promise<void>((r) => {
+      entered = r;
+    });
+    const held = new Promise<void>((r) => {
+      release = r;
+    });
+    let creates = 0;
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (_url, init) => {
+      if (init?.method === "POST") {
+        creates++;
+        entered();
+        await held;
+      }
+      return Response.json({ data: { id: pid("txn", 8), status: "draft" } });
+    });
+    const first = buy();
+    await started;
+    try {
+      expect((await buy()).status).toBe(409);
+    } finally {
+      release();
+    }
+    expect((await first).status).toBe(200);
+    expect((await buy()).status).toBe(200);
+    expect(creates).toBe(1);
+  });
+
+  it("does not replace an ambiguous create; a signed transaction event recovers its id", async () => {
+    const ada = await signIn("Ada");
+    const calls = fakePaddle({});
+    expect((await buy()).status).toBe(502);
+    expect((await buy()).status).toBe(409);
+    expect(calls).toHaveLength(1);
+    const user = await User.findById(ada).lean();
+    const token = user!.billingCheckout!.token;
+    await deliver("transaction.created", {
+      id: pid("txn", 8),
+      custom_data: { userId: ada, checkoutId: token },
+    });
+    const recovered = fakePaddle({
+      [`/transactions/${pid("txn", 8)}`]: { id: pid("txn", 8), status: "draft" },
+    });
+    expect((await buy()).status).toBe(200);
+    expect(recovered.map((c) => c.method)).toEqual(["GET"]);
+  });
+
+  it("does not release a new reservation for an unrelated signed transaction event", async () => {
+    const ada = await signIn("Ada");
+    fakePaddle({});
+    await buy();
+    await deliver("transaction.created", {
+      id: pid("txn", 8),
+      custom_data: { userId: ada, checkoutId: "old-intent" },
+    });
+    expect((await User.findById(ada).lean())!.billingCheckout!.transactionId).toBeNull();
+  });
+
+  it("durably revokes on refund before provider failure, then maintenance confirms cancellation", async () => {
+    const ada = await makeUser("Ada");
+    await deliver("subscription.created", paddleSub(ada));
+    const calls = fakePaddle({ [subPath]: { id: pid("sub", 1), status: "active" } });
+    expect((await deliver("adjustment.updated", refund)).status).toBe(500);
+    expect(await billingOf(ada)).toEqual({ plan: "free", proUntil: null });
+    expect(await Subscription.findOne({ provider: "paddle" }).lean()).toMatchObject({
+      status: "revoked",
+      providerCancellationPending: true,
+      providerCanceledAt: null,
+    });
+    expect(calls.some((c) => c.method === "POST" && c.url.endsWith("/cancel"))).toBe(true);
+    const retried = fakePaddle({
+      [subPath]: { id: pid("sub", 1), status: "active" },
+      [`${subPath}/cancel`]: { id: pid("sub", 1), status: "canceled" },
+    });
+    const maintained = await runMaintenance({ budgetMs: 60_000, batch: 1 });
+    expect(maintained.ran).toBe(true);
+    expect(maintained.errors).toBe(0);
+    expect(retried.find((c) => c.method === "POST")?.body).toEqual({
+      effective_from: "immediately",
+    });
+    expect(await Subscription.findOne({ provider: "paddle" }).lean()).toMatchObject({
+      status: "revoked",
+      providerCancellationPending: false,
+      providerCanceledAt: expect.any(Date),
+    });
+    fakePaddle({ [subPath]: { id: pid("sub", 1), status: "canceled" } });
+    expect((await deliver("adjustment.updated", refund)).status).toBe(200);
+    expect(await retryPaddleCancellations(Date.now() + 60_000, 1)).toBe(0);
+  });
+
+  it("preserves artwork and login on failed cancellation, fences purchases and permits deletion retry", async () => {
+    const ada = await signIn("Ada");
+    await deliver("subscription.created", paddleSub(ada));
+    const project = await Project.create({
+      ownerId: new Types.ObjectId(ada),
+      name: "Keep",
+      canvasWidth: 1000,
+      canvasHeight: 800,
+    });
+    fakePaddle({ [subPath]: { id: pid("sub", 1), status: "active" } });
+    await expect(deleteAccount(ada)).rejects.toMatchObject({ status: 502 });
+    expect(await Project.exists({ _id: project._id })).toBeTruthy();
+    expect(await User.exists({ _id: ada })).toBeTruthy();
+    expect((await buy()).status).toBe(409);
+    fakePaddle({ [subPath]: { id: pid("sub", 1), status: "canceled" } });
+    await deleteAccount(ada);
+    expect(await User.exists({ _id: ada })).toBeNull();
+    expect(await Project.exists({ _id: project._id })).toBeNull();
+    // Financial evidence stays; it is not a continuing-renewal record.
+    expect(await Subscription.findOne({ userId: ada }).lean()).toMatchObject({
+      providerCanceledAt: expect.any(Date),
+    });
+  });
+
+  it("cancels an abandoned checkout before deleting the account", async () => {
+    const ada = await signIn("Ada");
+    fakePaddle({ "/transactions": { id: pid("txn", 8), status: "draft" } });
+    await buy();
+    const calls = fakePaddle({
+      [`/transactions/${pid("txn", 8)}`]: { id: pid("txn", 8), status: "canceled" },
+    });
+    await deleteAccount(ada);
+    expect(calls[0]?.method).toBe("GET");
+    expect(await User.exists({ _id: ada })).toBeNull();
+  });
+
+  it("blocks deletion before any artwork changes while checkout creation is unassessable", async () => {
+    const ada = await signIn("Ada");
+    fakePaddle({});
+    await buy();
+    const project = await Project.create({
+      ownerId: new Types.ObjectId(ada),
+      name: "Keep",
+      canvasWidth: 1000,
+      canvasHeight: 800,
+    });
+    await expect(deleteAccount(ada)).rejects.toMatchObject({ status: 409 });
+    expect(await Project.exists({ _id: project._id })).toBeTruthy();
+  });
+
+  it("keeps provider management accessible after local revocation or expiry", async () => {
+    const ada = await signIn("Ada");
+    await deliver("subscription.created", paddleSub(ada));
+    await Subscription.updateOne({ userId: ada }, { $set: { status: "revoked", endsAt: at(-1) } });
+    fakePaddle({
+      [subPath]: { id: pid("sub", 1), customer_id: pid("ctm", 4) },
+      [`/customers/${pid("ctm", 4)}/portal-sessions`]: {
+        urls: { general: { overview: "https://sandbox-customer-portal.paddle.com/example" } },
+      },
+    });
+    expect(
+      (await portal.POST(req("/api/billing/portal", { method: "POST" }), noParams)).status,
+    ).toBe(200);
+    expect((await buy()).status).toBe(409);
+  });
+  it("turns late subscriptions during deletion into cancellation work, never new Pro", async () => {
+    const ada = await makeUser("Ada");
+    await User.updateOne({ _id: ada }, { $set: { billingDeletionRequested: true } });
+    fakePaddle({ [subPath]: { id: pid("sub", 1), status: "active" } });
+    expect((await deliver("subscription.created", paddleSub(ada))).status).toBe(500);
+    expect((await billingOf(ada))?.plan).toBe("free");
+    expect(await Subscription.findOne({ userId: ada }).lean()).toMatchObject({
+      status: "revoked",
+      providerCancellationPending: true,
+    });
+    fakePaddle({ [subPath]: { id: pid("sub", 1), status: "canceled" } });
+    expect((await deliver("subscription.updated", paddleSub(ada))).status).toBe(200);
+    expect(await Subscription.findOne({ userId: ada }).lean()).toMatchObject({
+      status: "revoked",
+      providerCanceledAt: expect.any(Date),
+      providerCancellationPending: false,
+    });
+  });
+
+  it("cancels a still-unpaid transaction before deleting, and blocks paid-but-unsettled checkouts", async () => {
+    const ada = await signIn("Ada");
+    fakePaddle({ "/transactions": { id: pid("txn", 8), status: "draft" } });
+    await buy();
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (_url, init) =>
+      Response.json({
+        data: {
+          id: pid("txn", 8),
+          status: init?.method === "PATCH" ? "canceled" : "paid",
+        },
+      }),
+    );
+    await expect(deleteAccount(ada)).rejects.toMatchObject({ status: 409 });
+    expect(await User.exists({ _id: ada })).toBeTruthy();
+    const methods: string[] = [];
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (_url, init) => {
+      methods.push(init?.method ?? "GET");
+      return Response.json({
+        data: { id: pid("txn", 8), status: init?.method === "PATCH" ? "canceled" : "draft" },
+      });
+    });
+    await deleteAccount(ada);
+    expect(methods).toEqual(["GET", "PATCH"]);
+    expect(await User.exists({ _id: ada })).toBeNull();
+  });
+
+  it("does not accept a scheduled cancellation as terminal provider cancellation", async () => {
+    const ada = await signIn("Ada");
+    await deliver(
+      "subscription.created",
+      paddleSub(ada, { scheduled_change: { action: "cancel", effective_at: iso(at(DAY)) } }),
+    );
+    expect((await Subscription.findOne({ userId: ada }).lean())!.status).toBe("canceled");
+    fakePaddle({
+      [subPath]: { id: pid("sub", 1), status: "active" },
+      [`${subPath}/cancel`]: { id: pid("sub", 1), status: "active" },
+    });
+    await expect(deleteAccount(ada)).rejects.toMatchObject({ status: 502 });
+    expect(await User.exists({ _id: ada })).toBeTruthy();
+    expect((await Subscription.findOne({ userId: ada }).lean())!.providerCanceledAt).toBeNull();
+  });
+  it("acknowledges a refund on retained financial records after account deletion", async () => {
+    const ada = await signIn("Ada");
+    await deliver("subscription.created", paddleSub(ada));
+    fakePaddle({ [subPath]: { id: pid("sub", 1), status: "canceled" } });
+    await deleteAccount(ada);
+    expect((await deliver("adjustment.updated", refund)).status).toBe(200);
+    expect(await Subscription.findOne({ userId: ada }).lean()).toMatchObject({
+      status: "revoked",
+      providerCancellationPending: false,
+    });
+  });
+  it("fails closed for malformed cancellation evidence", async () => {
+    const ada = await signIn("Ada");
+    await deliver("subscription.created", paddleSub(ada));
+    await Subscription.collection.updateOne(
+      { userId: new Types.ObjectId(ada) },
+      { $set: { providerCanceledAt: "not-a-date" } },
+    );
+    fakePaddle({ [subPath]: { id: pid("sub", 1), status: "active" } });
+    expect((await buy()).status).toBe(409);
+    expect((await deliver("adjustment.updated", refund)).status).toBe(500);
+    expect(await Subscription.findOne({ userId: ada }).lean()).toMatchObject({
+      status: "revoked",
+      providerCancellationPending: true,
+    });
+    await expect(deleteAccount(ada)).rejects.toMatchObject({ status: 502 });
+    expect(await User.exists({ _id: ada })).toBeTruthy();
+  });
+  it("confirms the old checkout is canceled before allowing a different price", async () => {
+    await signIn("Ada");
+    let creates = 0;
+    const calls: { method: string; body: unknown }[] = [];
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (_url, init) => {
+      const method = init?.method ?? "GET";
+      calls.push({ method, body: init?.body ? JSON.parse(String(init.body)) : null });
+      if (method === "POST")
+        return Response.json({ data: { id: pid("txn", ++creates), status: "draft" } });
+      return Response.json({
+        data: { id: pid("txn", 1), status: method === "PATCH" ? "canceled" : "draft" },
+      });
+    });
+    expect((await buy()).status).toBe(200);
+    const year = () =>
+      checkout.POST(
+        req("/api/billing/checkout", { method: "POST", json: { interval: "year" } }),
+        noParams,
+      );
+    expect((await year()).status).toBe(409);
+    expect(creates).toBe(1);
+    expect(calls.map((c) => c.method)).toEqual(["POST", "GET", "PATCH"]);
+    expect(calls[2].body).toEqual({ status: "canceled" });
+    expect((await year()).status).toBe(200);
+    expect(creates).toBe(2);
+    expect(calls[3].body).toMatchObject({ items: [{ price_id: pid("pri", 2) }] });
   });
 });

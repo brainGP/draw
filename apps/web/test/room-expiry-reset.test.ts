@@ -67,37 +67,82 @@ describe("resetting room close times (one time, before the TTL index)", () => {
     const r = await script("db-rooms-reset-expiry.mjs", []);
     expect(r.code).toBe(0);
     expect(r.out).toContain("Dry run: nothing changed.");
-    expect(r.out).toMatch(/lobby\s+1 rooms, 1 past their old close time/);
+    expect(r.out).toContain("2 rooms skipped");
     expect(r.out).not.toContain("AAAA1111");
     expect(r.out).not.toContain("Room ");
     expect((await rooms.find({ expiresAt: past }).toArray()).length).toBe(2);
   });
 
-  it("gives every room a close time from now under today's rules; nothing else changes", async () => {
+  it("refreshes only known, strictly unexpired BSON dates and preserves all skipped bytes", async () => {
     const past = new Date(Date.now() - 20 * DAY);
-    const soon = new Date(Date.now() + 2 * DAY);
-    const docs = [
+    const soon = new Date(Date.now() + DAY);
+    const invalid = [
       old("lobby", past, "AAAA1111"),
       old("live", past, "BBBB2222"),
-      old("paused", soon, "CCCC3333"),
       old("ended", past, "DDDD4444"),
+      old("unknown", soon, "EEEE5555"),
+      { ...old("live", soon, "FFFF6666"), expiresAt: null },
+      { ...old("live", soon, "GGGG7777"), expiresAt: soon.toISOString() },
+      Object.fromEntries(
+        Object.entries(old("live", soon, "HHHH8888")).filter(([key]) => key !== "expiresAt"),
+      ),
     ];
-    await rooms.insertMany(docs);
-    const before = Date.now();
+    const eligible = old("paused", soon, "CCCC3333");
+    await rooms.insertMany([...invalid, eligible]);
+    const before = await rooms
+      .find({ _id: { $ne: eligible._id } })
+      .sort({ _id: 1 })
+      .toArray();
+    const dry = await script("db-rooms-reset-expiry.mjs", []);
+    expect(dry.out).toContain("paused: 1 eligible rooms");
+    expect(dry.out).toContain("7 rooms skipped");
     const r = await script("db-rooms-reset-expiry.mjs", ["--apply"]);
     expect(r.code).toBe(0);
-    expect(r.out).toContain("Done: 4 rooms changed; 0 still past their close time");
-    const after = await rooms.find({}).toArray();
-    const want = { lobby: DAY, live: 30 * DAY, paused: 30 * DAY, ended: 7 * DAY } as const;
-    for (const d of docs) {
-      const now = after.find((a) => a._id.equals(d._id))!;
-      const ms = (now.expiresAt as Date).getTime() - before;
-      const w = want[d.status as keyof typeof want];
-      expect(ms).toBeGreaterThanOrEqual(w - 60_000);
-      expect(ms).toBeLessThanOrEqual(w + 60_000);
-      // Only the close time changed.
-      expect({ ...now, expiresAt: null }).toEqual({ ...d, expiresAt: null });
-    }
+    expect(r.out).toContain("Done: 1 eligible rooms changed");
+    expect(
+      await rooms
+        .find({ _id: { $ne: eligible._id } })
+        .sort({ _id: 1 })
+        .toArray(),
+    ).toEqual(before);
+    expect((await rooms.findOne({ _id: eligible._id }))!.expiresAt.getTime()).toBeGreaterThan(
+      Date.now() + 29 * DAY,
+    );
+  });
+
+  it("reports plan-aware host caps using the shared catalog, with strict billing dates", async () => {
+    const users = mongoose.connection.getClient().db(DB).collection("users");
+    const free = new mongoose.Types.ObjectId(),
+      pro = new mongoose.Types.ObjectId(),
+      malformed = new mongoose.Types.ObjectId();
+    await users.insertMany([
+      { _id: free },
+      { _id: pro, billing: { plan: "pro_yearly", proUntil: new Date(Date.now() + DAY) } },
+      {
+        _id: malformed,
+        billing: { plan: "pro_yearly", proUntil: new Date(Date.now() + DAY).toISOString() },
+      },
+    ]);
+    await rooms.insertMany(
+      [free, pro, malformed].flatMap((hostId, i) =>
+        Array.from({ length: 5 }, (_, j) => ({
+          ...old("live", new Date(Date.now() + DAY), `${i}-${j}`),
+          hostId,
+        })),
+      ),
+    );
+    const r = await script("db-rooms-reset-expiry.mjs", []);
+    expect(r.code).toBe(0);
+    expect(r.out).toContain("2 hosts at their configured 5-room limit");
+    expect(r.out).not.toContain("15-room limit"); // Pro's five open rooms aren't full.
+    await rooms.insertMany(
+      Array.from({ length: 10 }, (_, j) => ({
+        ...old("live", new Date(Date.now() + DAY), `extra-${j}`),
+        hostId: pro,
+      })),
+    );
+    const fullPro = await script("db-rooms-reset-expiry.mjs", []);
+    expect(fullPro.out).toContain("1 hosts at their configured 15-room limit");
   });
 
   it("refuses production without --allow-db=draw", async () => {
@@ -108,7 +153,7 @@ describe("resetting room close times (one time, before the TTL index)", () => {
 });
 
 describe("the index script never lets the rooms TTL index delete rooms at once", () => {
-  it("blocks it while rooms are past their close time, creates it after the reset", async () => {
+  it("keeps TTL blocked after reset preserves expired rooms; only explicit handling unblocks it", async () => {
     await rooms.insertMany([
       old("live", new Date(Date.now() - 3 * DAY), "AAAA1111"),
       old("lobby", new Date(Date.now() + DAY), "BBBB2222"),
@@ -127,10 +172,14 @@ describe("the index script never lets the rooms TTL index delete rooms at once",
 
     expect((await script("db-rooms-reset-expiry.mjs", ["--apply"])).code).toBe(0);
     r = await script("db-indexes.mjs", ["--apply"]);
+    expect(r.code).toBe(4); // Refresh never revives the expired fixture.
+    // Explicitly remove this isolated test fixture, modeling separately approved handling.
+    await rooms.deleteOne({ code: "AAAA1111" });
+    r = await script("db-indexes.mjs", ["--apply"]);
     expect(r.code).toBe(0);
     expect(r.out).toContain('created   rooms {"expiresAt":1}');
     idx = await rooms.indexes();
     expect(idx.find((i) => i.key.expiresAt === 1)?.expireAfterSeconds).toBe(0);
-    expect(await rooms.countDocuments()).toBe(2);
+    expect(await rooms.countDocuments()).toBe(1);
   });
 });

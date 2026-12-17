@@ -45,3 +45,15 @@ export function contactEmail(env: Record<string, string | undefined> = process.e
   const v = env.CONTACT_EMAIL?.trim();
   return v && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v) ? v : null;
 }
+
+/** Release gate: do not guess the owner's legal identity or ship bracketed draft values. */
+export function assertLegalEntity(entity: Record<string, string> = LEGAL_ENTITY): void {
+  for (const field of ["name", "address", "governingLaw"]) {
+    const value = entity[field];
+    if (!value?.trim() || /\[|\]|\b(?:TODO|TBD|PLACEHOLDER)\b/i.test(value)) {
+      throw new Error(
+        `Legal identity incomplete: fill LEGAL_ENTITY.${field} before a production build.`,
+      );
+    }
+  }
+}

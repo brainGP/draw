@@ -1,7 +1,7 @@
 import { ApiError } from "@/lib/api/errors";
 import { billingLimiter } from "@/lib/api/rate-limit";
 import { withRoute } from "@/lib/api/route";
-import { paddleProSubscription } from "@/lib/billing/overview";
+import { paddleManagementSubscription } from "@/lib/billing/overview";
 import { createPortalLink } from "@/lib/billing/paddle/api";
 import { paddleConfigOrNull } from "@/lib/billing/paddle/config";
 
@@ -14,8 +14,8 @@ export const POST = withRoute({ auth: true }, async ({ user }) => {
   billingLimiter.check(user!.id);
   const config = paddleConfigOrNull();
   if (!config) throw new ApiError(503, "SERVICE_UNAVAILABLE", "Billing isn't set up yet.");
-  const current = await paddleProSubscription(user!.id);
-  if (!current) throw ApiError.notFound("There's no Pro subscription to manage.");
+  const current = await paddleManagementSubscription(user!.id);
+  if (!current?.externalId) throw ApiError.notFound("There's no Pro subscription to manage.");
   const url = await createPortalLink(config, current.externalId);
   return Response.json({ url }, { headers: { "Cache-Control": "private, no-store" } });
 });

@@ -12,7 +12,15 @@ const headers = securityHeaders(headerOptions);
 // set, so its headers replace the general ones of the same name on that path.
 const checkoutHeaders = securityHeaders({ ...headerOptions, checkout: true });
 
+// A separate ignored cache lets isolated local browser checks coexist with the owner's dev server.
+// Restrict it to development and a dedicated child directory; production keeps its usual output.
+const devDistDir =
+  process.env.NODE_ENV === "development" ? process.env.DRAWTOGETHER_DEV_DIST_DIR : undefined;
+if (devDistDir && !/^\.next\/[a-z0-9-]+$/.test(devDistDir)) {
+  throw new Error("DRAWTOGETHER_DEV_DIST_DIR must name a dedicated .next/<name> directory");
+}
 const nextConfig: NextConfig = {
+  distDir: devDistDir ?? ".next",
   cacheComponents: true,
   partialPrefetching: true,
   poweredByHeader: false,

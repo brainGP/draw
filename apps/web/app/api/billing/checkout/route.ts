@@ -2,8 +2,7 @@ import { z } from "zod";
 import { ApiError } from "@/lib/api/errors";
 import { billingLimiter } from "@/lib/api/rate-limit";
 import { withRoute } from "@/lib/api/route";
-import { paddleProSubscription } from "@/lib/billing/overview";
-import { createCheckoutTransaction } from "@/lib/billing/paddle/api";
+import { checkoutForUser } from "@/lib/billing/paddle/lifecycle";
 import { paddleConfigOrNull } from "@/lib/billing/paddle/config";
 
 const NO_STORE = { "Cache-Control": "private, no-store" };
@@ -22,11 +21,7 @@ export const POST = withRoute(
     billingLimiter.check(user!.id);
     const config = paddleConfigOrNull();
     if (!config) throw new ApiError(503, "SERVICE_UNAVAILABLE", "Pro isn't for sale yet.");
-    const current = await paddleProSubscription(user!.id);
-    if (current) {
-      throw ApiError.conflict("You already have Pro. You can manage it on the plan page.");
-    }
-    const transactionId = await createCheckoutTransaction(config, user!.id, body.interval);
+    const transactionId = await checkoutForUser(config, user!.id, body.interval);
     return Response.json({ transactionId }, { headers: NO_STORE });
   },
 );

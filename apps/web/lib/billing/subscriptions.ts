@@ -1,5 +1,5 @@
 import "server-only";
-import { Types, type ClientSession } from "mongoose";
+import { trusted, Types, type ClientSession } from "mongoose";
 import { connectDB } from "@/lib/db/connect";
 import { Subscription, type SubscriptionStatus } from "@/models/Subscription";
 import { User } from "@/models/User";
@@ -123,7 +123,7 @@ async function withSession<T>(
   return result!;
 }
 
-type UserRow = { billing?: BillingSnapshot };
+type UserRow = { billing?: BillingSnapshot; billingDeletionRequested?: boolean };
 
 /**
  * Derives the person's snapshot from all their rows and stores it. With no rows, nothing is
@@ -177,7 +177,10 @@ async function adoptLegacy(
 }
 
 async function loadUser(userId: Types.ObjectId, session: ClientSession) {
-  return User.findById(userId).select({ billing: 1 }).session(session).lean<UserRow>();
+  return User.findById(userId)
+    .select({ billing: 1, billingDeletionRequested: 1 })
+    .session(session)
+    .lean<UserRow>();
 }
 
 /**
@@ -221,9 +224,12 @@ export async function recordSubscription(
     }
     await adoptLegacy(input.userId, user, now, s);
 
+    const deleting = input.source === "provider" && user.billingDeletionRequested;
     const fields = {
       plan: input.plan,
-      status: input.status,
+      // A late checkout during deletion is a durable cancellation task, never a fresh grant.
+      status: deleting ? "revoked" : input.status,
+      ...(deleting ? { providerCancellationPending: true } : {}),
       startsAt: input.startsAt,
       endsAt: input.endsAt,
     };
@@ -319,6 +325,13 @@ export async function revokeProviderSubscription(
       .session(s)
       .lean<{ _id: Types.ObjectId }>();
     if (!row) return null;
+    if (provider === "paddle") {
+      await Subscription.updateOne(
+        { _id: row._id, providerCanceledAt: trusted({ $not: { $type: "date" } }) },
+        { $set: { providerCancellationPending: true } },
+        { session: s },
+      );
+    }
     return revokeSubscription(row._id, s);
   });
 }

@@ -18,26 +18,12 @@ export type PlanLimits = {
   readonly layers: number;
 };
 
-export const FREE_LIMITS: PlanLimits = Object.freeze({
-  projects: 100,
-  openRooms: 5,
-  collaborators: 50,
-  layers: 64,
-});
+// Shared with the standalone room administration scripts; values and entitlement rules are unchanged.
+import { FREE_LIMITS as FREE, PRO_LIMITS as PRO, PAID_PLANS } from "./plan-limits.mjs";
+export { PAID_PLANS };
+export const FREE_LIMITS: PlanLimits = FREE;
+export const PRO_LIMITS: PlanLimits = PRO;
 
-export const PRO_LIMITS: PlanLimits = Object.freeze({
-  projects: 300,
-  openRooms: 15,
-  collaborators: 100,
-  // Stays 64 until the low-end device benchmark passes and the change is approved.
-  layers: 64,
-});
-
-/**
- * Paid plans. A person has Pro only on one of these, and only until `proUntil`. Pro sells
- * monthly and yearly (stage C3, step 3); `pro_3m` stays valid for anything already stored.
- */
-export const PAID_PLANS = ["pro_monthly", "pro_yearly", "pro_3m"] as const;
 export type PaidPlan = (typeof PAID_PLANS)[number];
 export type PlanId = "free" | PaidPlan;
 export const PLAN_IDS: readonly PlanId[] = ["free", ...PAID_PLANS];
@@ -57,4 +43,4 @@ export const PRO_PRICES = Object.freeze({
 export type BillingInterval = keyof typeof PRO_PRICES;
 
 /** Full refunds are given within this many days of a payment, and not after. */
-export const REFUND_DAYS = 7;
+export const REFUND_DAYS = 30;

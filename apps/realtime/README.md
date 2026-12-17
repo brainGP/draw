@@ -36,7 +36,7 @@ You run these. Secrets are typed into your own terminal, never into chat, files 
    fly secrets set -a drawtogether REDIS_URL="$R" REALTIME_TICKET_SECRET="$S"; unset R S
    ```
    Setting secrets restarts the Machines; no deploy is needed. `fly secrets list` shows names and digests only.
-2. **Code or `fly.toml` changed:** `fly deploy` from `apps/realtime` (never from the repo root: it needs this folder's `fly.toml` and Dockerfile). Turn off deploys from GitHub in the Fly dashboard; they build the whole monorepo and fail.
+2. **Code or `fly.toml` changed:** `fly deploy . --config apps/realtime/fly.toml --dockerfile apps/realtime/Dockerfile` from the repository root (the locked workspace build needs the root `package-lock.json`). Run it only after separate deployment approval; no deployment or account setting change is part of the local checks.
 3. **Vercel Production:** `REDIS_PREFIX`, `REALTIME_TICKET_SECRET`, then `REALTIME_URL` last, and redeploy (variables, and the page's CSP, only change on a deployment). Production only: Preview keeps its own `REDIS_PREFIX` (for example `dt-preview:`) and never gets `REALTIME_URL`. Never set `AUTH_URL` on Vercel (sign-in would send people to localhost).
 
 ## Checking it
@@ -71,7 +71,7 @@ Six lines, all `PASS`: routing, spread, strokes, security, latency, config. It u
 | Others see a stroke only after it's finished (~2 s)                    | Fly's Redis database or prefix differ from the site's (`config` FAIL, fingerprints differ) | Step 1 with the site's `REDIS_URL`; check `REDIS_PREFIX` on both sides                               |
 | No `drawtogether.fly.dev` socket in DevTools, or it keeps reconnecting | Secret differs (`security`/`strokes` FAIL), or `REALTIME_URL` unset or not yet deployed    | Step 1 with the site's secret; redeploy Vercel. Drawing keeps working through `POST /live` meanwhile |
 | Sign-in goes to `localhost`                                            | `AUTH_URL` set on Vercel                                                                   | Delete it, redeploy                                                                                  |
-| `fly deploy`: "missing an app name"                                    | Run from the repo root                                                                     | `cd apps/realtime` first                                                                             |
+| `fly deploy`: "missing an app name"                                    | Config path omitted                                                                        | Use the explicit root-context command above                                                          |
 
 **Turning it off** (rooms go back to `POST /live`, live previews keep working):
 
@@ -107,3 +107,17 @@ End to end with the site: `REALTIME_URL=ws://localhost:3299 npm run build` in `a
 | Ticket           | 60 s, one socket, one room, spent once                                                                                      |
 | Heartbeat        | ping every 30 s; no pong → terminated                                                                                       |
 | Publishing       | only for someone with the room open not reached on this machine (re-checked every 1 s, trusted 1.5 s; 5 s while publishing) |
+
+## Local image acceptance (no Fly deployment)
+
+From the repository root, with a local Docker engine installed and running:
+
+```sh
+node --experimental-strip-types apps/realtime/scripts/docker-smoke.mjs
+```
+
+This builds with `docker build --file apps/realtime/Dockerfile --tag <unique-test-tag> .`,
+uses disposable Redis/app containers, and checks `/healthz` and a signed WebSocket hello.
+It pins a local Unix socket instead of using a possibly remote Docker context. No production
+secret is read: a random test secret is forwarded privately. Only this invocation's fixture
+containers are removed; image/build caches remain. Missing Docker is BLOCKED, not runtime PASS.

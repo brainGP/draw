@@ -1,5 +1,6 @@
 import "server-only";
 import { trusted, type Types } from "mongoose";
+import { retryPaddleCancellations } from "@/lib/billing/paddle/lifecycle";
 import { connectDB } from "@/lib/db/connect";
 import {
   deleteProjectForGood,
@@ -116,6 +117,7 @@ export async function runMaintenance(opts: MaintenanceOptions = {}): Promise<Mai
   };
 
   try {
+    r.errors += await retryPaddleCancellations(deadline, batch);
     // Finish committed deletions whose related-data cleanup was interrupted.
     for (let after: string | null = null; timeLeft();) {
       const page = await pendingProjectDeletions(after, batch);

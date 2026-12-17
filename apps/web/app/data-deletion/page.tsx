@@ -19,19 +19,22 @@ export default function DataDeletionPage() {
       intro={
         <p>
           You can delete your DrawTogether account and everything in it yourself, any time. It takes
-          a few seconds and happens right away.
+          a few seconds when billing is settled; an unfinished payment or provider outage can pause
+          deletion.
         </p>
       }
     >
-      <h2>Paying for Pro? Cancel it first</h2>
+      <h2>Pro and payments</h2>
       <p>
-        Deleting your account doesn&apos;t stop Paddle from renewing Pro. Cancel it first in{" "}
-        <Link href="/settings/plan">Plan</Link> (Manage or cancel). If you&apos;ve already deleted
-        your account, cancel at{" "}
+        Deleting your account first cancels Pro immediately and confirms with Paddle that it
+        won&apos;t renew. If a payment is still processing or cancellation cannot be confirmed,
+        deletion pauses before artwork cleanup: keep your account and retry later. You can also
+        manage Pro without deleting your account in <Link href="/settings/plan">Plan</Link>. For an
+        account deleted before this safeguard was added, contact{" "}
         <a href={PADDLE_LINKS.support} rel="noopener noreferrer">
           paddle.net
         </a>{" "}
-        with the email address on your Paddle receipt.
+        with the email address on your Paddle receipt to check any remaining subscription.
       </p>
 
       <h2>Delete your account</h2>

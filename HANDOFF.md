@@ -38,7 +38,7 @@ Read `apps/web/AGENTS.md` before changing Next.js code.
 | Collaborators | 50   | 100 | 50 for everyone; Pro's isn't on |
 
 - Code: `apps/web/lib/billing/` (`plans`, `entitlements`, `gate`, `clock`, `layers`).
-- Nothing sells or grants Pro yet. Anything missing or malformed counts as Free.
+- C1 limits are complete. C3 checkout/webhooks now exist (see below); live sales remain blocked by the legal-identity release gate and provider readiness. Missing or malformed billing counts as Free.
 - Pro is decided at one moment inside each transaction attempt, and every retry decides again. An
   addition that commits after Pro ends still stands. No commit-time limit is promised.
 - Downgrades never delete or lock anything. They only block new additions.
@@ -87,9 +87,11 @@ This work has had no independent review yet.
    (never above 99%) to everyone who can draw; at the budget the read-only "full" notice
    replaces it. The figure only changes when this browser syncs or stores a stroke, so someone
    who only watches others draw sees it go up on their next sync, not live.
-3. **Room reset script.** `apps/web/scripts/db-rooms-reset-expiry.mjs --apply` reopens rooms that have
-   already closed, which breaks the C1 rule. Add a filter or accept it as a one-time exception, and
-   repeat the dry run right before using it.
+3. **Room reset script corrected.** It refreshes only known statuses with a BSON date strictly in
+   the future, including a server-time check during apply. Expired/missing/malformed/unknown rows
+   stay unchanged; reporting and apply share the predicate. `$max` preserves newer activity.
+   Host-cap reporting imports the shared plan catalog (Free 5, Pro 15). Never run production
+   `--apply` without separate approval; skipped expired rows need separate explicit handling.
 4. **Known limits of the lifecycle work:** old orphaned data isn't cleaned up, late thumbnail uploads
    can leave files behind, canvases with deleted content may never be compacted, and the "unsent
    changes" marker is shared between browser tabs.
@@ -110,7 +112,7 @@ This work has had no independent review yet.
      Accounts with no rows keep their stored plan untouched; the first row recorded for someone
      whose stored plan still gives Pro also stores it as a `legacy` row.
    - Step 3: Pro sold through Paddle Billing (`lib/billing/paddle/`). Owner's decisions: $5 a
-     month and $48 a year in US dollars, no free trial, a full refund if asked within 7 days of a
+     month and $48 a year in US dollars, no free trial, a full refund if asked within 30 days of a
      payment and none after (the plan page says so, and that local law can give longer: EU, EEA,
      UK and Swiss buyers get 14 days on a first subscription payment whatever the policy says).
      - Buying: the plan page's buttons call `POST /api/billing/checkout`, which creates a Paddle
@@ -134,12 +136,35 @@ This work has had no independent review yet.
           yearly, no trial.
        2. Checkout > Checkout settings: default payment link `https://<your domain>/pay`
           (`http://localhost:3000/pay` works for sandbox).
-       3. Developer tools > Notifications: a destination
-          `https://<your domain>/api/billing/paddle/webhook` with `subscription.created`,
-          `.activated`, `.updated`, `.past_due`, `.paused`, `.resumed`, `.canceled`, `.trialing`,
-          `.imported`, `adjustment.created` and `adjustment.updated`. For local tests Paddle needs
-          a public URL (a tunnel).
-       4. Developer tools > Authentication: an API key and a client-side token.
+       3. Developer tools > Notifications: sandbox destination ending
+          `/api/billing/paddle/webhook`, API version 1. Check **every** event below:
+          - [ ] `subscription.created`
+          - [ ] `subscription.activated`
+          - [ ] `subscription.updated`
+          - [ ] `subscription.past_due`
+          - [ ] `subscription.paused`
+          - [ ] `subscription.resumed`
+          - [ ] `subscription.canceled`
+          - [ ] `subscription.trialing`
+          - [ ] `subscription.imported`
+          - [ ] `adjustment.created`
+          - [ ] `adjustment.updated`
+          - [ ] `transaction.created`
+          - [ ] `transaction.updated`
+                Use that destination's signing secret. Real local delivery needs an owner-approved
+                HTTPS tunnel/relay for this route only; none is configured by these changes.
+       4. Developer tools > Authentication: sandbox server API key checkboxes:
+          - [ ] Transactions Write — `transaction.write` (includes `transaction.read`):
+                `POST /transactions`, `GET /transactions/{id}`, `PATCH /transactions/{id}`.
+          - [ ] Subscriptions Write — `subscription.write` (includes `subscription.read`):
+                `GET /subscriptions/{id}`, `POST /subscriptions/{id}/cancel` (immediately).
+          - [ ] Customer portal sessions Write — `customer_portal_session.write`:
+                `POST /customers/{id}/portal-sessions`.
+          - [ ] Separate sandbox browser token (`test_…`); never expose the API key.
+                Webhook ingestion uses the HMAC signing secret; it needs no notification-management
+                API scope. No customer/catalog/adjustment-write scope is called by the app. The optional
+                sandbox probe's transaction/subscription list GETs use the same read permissions.
+                Exact endpoint/scope table and dashboard checklist: `PRODUCTION_CHECKLIST.md`.
        5. Set, in `apps/web/.env.local` and in Vercel: `PADDLE_ENVIRONMENT` (`sandbox` or
           `production`), `PADDLE_API_KEY`, `PADDLE_CLIENT_TOKEN`, `PADDLE_WEBHOOK_SECRET` (the
           destination's secret key), `PADDLE_PRO_PRODUCT_ID` (`pro_…`),
@@ -147,9 +172,12 @@ This work has had no independent review yet.
           the plan page sells nothing and the routes answer 503.
        6. Run `npm run db:indexes -- --apply` before the first purchase, so the unique provider
           index exists.
-       7. Test cards: Paddle's sandbox docs. A refund in Paddle should also cancel the
-          subscription there, or Paddle keeps charging; the app takes Pro away on the approved
-          refund either way.
+       7. Test cards: Paddle's sandbox docs. Approved full refunds/chargebacks revoke local Pro
+          and durably queue immediate provider cancellation. Webhook retries and the existing
+          maintenance job retry cancellation; terminal provider confirmation is stored separately.
+          Verify the real maintenance scheduler and the sandbox flow before live activation.
+       8. Also subscribe to `transaction.created` and `transaction.updated`: their signed
+          `custom_data.checkoutId` recovers a checkout whose create response was lost.
      - Legal pages: `/terms`, `/refund` (refund policy) and `/privacy` cover Pro, Paddle as
        Merchant of Record and the services that process data; they are linked from every
        footer (`LEGAL_LINKS` in `lib/site/legal.ts`, also the sitemap) and from the plan page's
@@ -157,21 +185,34 @@ This work has had no independent review yet.
        `LEGAL_ENTITY` in `lib/site/legal.ts` (legal name as registered with Paddle, address,
        governing law; the placeholders show on the pages), set `CONTACT_EMAIL`, and add the
        email provider to `/privacy` before reminder emails are switched on. Paddle's seller
-       policy guidance asks for a refund window of 14 to 90 days; `REFUND_DAYS` is 7.
+       policy guidance asks for a refund window of 14 to 90 days; `REFUND_DAYS` is 30. `npm run build` now stops in prebuild until the owner replaces every legal identity placeholder. Live Paddle configuration also refuses placeholders.
      - Before going live: Paddle's domain review wants pricing, Terms (with the business name),
        Refund Policy and Privacy pages reachable from the site's navigation; then live keys,
        live prices and the live webhook destination. The CSP's Paddle hosts come from Paddle's
        docs; check the browser console on `/pay` in sandbox.
-   - Still open: what schedules `syncBilling` when a period paid ahead starts after a gap, what
-     account deletion does with subscription rows (they are kept today; Paddle keeps charging a
-     deleted account), data retention and the email provider.
+   - Purchase intent is durable on User and serialized with the owner gate. Retries reuse one
+     transaction; a create with an uncertain result never expires into another purchase. Such an
+     intent may require signed transaction-event recovery or separately approved operator recovery.
+   - Account deletion fences new purchases, cancels known unpaid checkouts/provider subscriptions,
+     and verifies terminal cancellation before deleting artwork. Uncertain payment/provider failure
+     preserves the account for retry. The final transaction rechecks concurrently arriving rows.
+     Financial subscription records remain; their retention policy still needs legal review.
+   - Maintenance schedule is now declared in `apps/web/vercel.json`: daily `0 19 * * *`
+     (19:00 UTC / next-day 03:00 Ulaanbaatar). Existing Bearer CRON_SECRET guard and lease apply.
+     Source configuration is verified locally; actual registration/invocation needs a separately
+     approved deployment and owner log check. Daily fallback is not an immediate cancellation SLA.
+   - Sandbox acceptance steps: `docs/PADDLE_SANDBOX_RUNBOOK.md`; guarded preflight and optional
+     isolated manual harness live in `apps/web/scripts/paddle-sandbox-*.mjs`.
+   - Still open: scheduled `syncBilling` across future-period gaps, provider-wide reconciliation of
+     historical/untracked purchases, actual scheduler invocation, data retention and email provider.
+     See `docs/BILLING_RELEASE_SAFETY.md` for the current patch, evidence and launch checklist.
 
 ## Checks
 
 Run from the repository root:
 
 ```sh
-npm run check                # types, lint, formatting, unit and API tests
+env -u REALTIME_TICKET_SECRET npm run check # types, lint, formatting, unit and API tests
 npm run test:e2e -w web      # browser tests, about 15 minutes, needs a production build first
 ```
 

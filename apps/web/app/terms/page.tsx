@@ -121,16 +121,18 @@ export default function TermsPage() {
           then stays until the end of the time you paid for and doesn&apos;t renew.
         </li>
         <li>
-          If a renewal payment fails, Paddle tries again for a while. Pro stays for up to 30 days
-          after the payment was due; if it still doesn&apos;t go through, the subscription ends.
+          If a renewal payment fails, Paddle may retry it. Pro can stay for up to 30 days after the
+          payment was due, limited by the billing period, and can end sooner if Paddle cancels the
+          subscription.
         </li>
         <li>
           If the price of Pro changes, we tell you before your next renewal at the new price, so you
           can cancel first if you want to.
         </li>
         <li>
-          When Pro ends for any reason, nothing you made is removed. Your account goes back to Free,
-          and only adding more waits until you&apos;re under Free&apos;s limits again.
+          When Pro ends without deleting your account, nothing you made is removed. Your account
+          goes back to Free, and only adding more waits until you&apos;re under Free&apos;s limits
+          again.
         </li>
       </ul>
 
@@ -145,9 +147,12 @@ export default function TermsPage() {
       <h2>Ending</h2>
       <p>
         You can stop any time and <Link href="/data-deletion">delete your account</Link> in Profile.
-        If you pay for Pro, cancel it in <Link href="/settings/plan">Plan</Link> first: deleting
-        your account doesn&apos;t stop Paddle from renewing it. We may end or suspend accounts that
-        seriously or repeatedly break these terms.
+        Deleting your account cancels Pro immediately. We confirm cancellation with Paddle before
+        starting artwork cleanup. If a payment is still processing or cancellation cannot be
+        confirmed, deletion pauses; keep your account and retry later. Deleting an account does not
+        itself request a refund: use the <Link href="/refund">refund policy</Link> if you want a
+        payment returned. We may end or suspend accounts that seriously or repeatedly break these
+        terms.
       </p>
 
       <h2>Liability</h2>

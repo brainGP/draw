@@ -55,6 +55,10 @@ const SubscriptionSchema = new Schema(
      * `source` is provider, and on provider rows recorded without an event time.
      */
     providerEventAt: { type: Date, default: null },
+    /** Refund cancellation outbox: committed together with local revocation. */
+    providerCancellationPending: { type: Boolean, default: false },
+    /** Only set after Paddle confirms immediate, terminal cancellation. */
+    providerCanceledAt: { type: Date, default: null },
   },
   // Indexes are created by `npm run db:indexes`, never on connect (production safety).
   { timestamps: true, collection: "subscriptions", autoIndex: false },

@@ -74,3 +74,13 @@ export async function paddleProSubscription(userId: string): Promise<PaddleProSu
     .lean<PaddleProSubscription>();
   return row ? { externalId: row.externalId, status: row.status, endsAt: row.endsAt } : null;
 }
+
+/** Management remains available after local expiry/revocation while cancellation is retried. */
+export async function paddleManagementSubscription(userId: string) {
+  if (!/^[a-f0-9]{24}$/i.test(userId)) return null;
+  await connectDB();
+  return Subscription.findOne({ userId: new Types.ObjectId(userId), provider: "paddle" })
+    .sort({ providerCanceledAt: 1, updatedAt: -1 })
+    .select({ externalId: 1, providerCanceledAt: 1 })
+    .lean();
+}

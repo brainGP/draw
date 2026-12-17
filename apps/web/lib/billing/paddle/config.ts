@@ -1,4 +1,5 @@
 import "server-only";
+import { assertLegalEntity } from "@/lib/site/legal";
 import { z } from "zod";
 import type { BillingInterval } from "@/lib/billing/plans";
 
@@ -87,6 +88,13 @@ export function paddleConfig(env: NodeJS.ProcessEnv = process.env): PaddleConfig
   }
   if (e.PADDLE_PRICE_PRO_MONTHLY === e.PADDLE_PRICE_PRO_YEARLY) {
     throw new PaddleConfigError("Paddle isn't set up: the monthly and yearly prices are the same");
+  }
+  if (!sandbox) {
+    try {
+      assertLegalEntity();
+    } catch {
+      throw new PaddleConfigError("Legal identity is incomplete; live payments are disabled.");
+    }
   }
   return {
     environment: e.PADDLE_ENVIRONMENT,

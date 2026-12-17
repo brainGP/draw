@@ -8,6 +8,9 @@ import {
   type SubscriptionInput,
 } from "@/lib/billing/subscriptions";
 import type { SubscriptionStatus } from "@/models/Subscription";
+import { User } from "@/models/User";
+import { Subscription } from "@/models/Subscription";
+import { finishPaddleCancellation, recoverCheckoutTransaction } from "./lifecycle";
 import { SUBSCRIPTION_ID } from "./api";
 import type { PaddleConfig } from "./config";
 
@@ -233,17 +236,50 @@ const ADJUSTMENT_EVENTS = new Set(["adjustment.created", "adjustment.updated"]);
  */
 export async function handlePaddleEvent(
   event: PaddleEvent,
-  config: Pick<PaddleConfig, "productId">,
+  config: PaddleConfig,
 ): Promise<HandleResult> {
   const type = typeof event.event_type === "string" ? event.event_type : "";
   const eventAt = date(event.occurred_at);
   if (!eventAt) return { outcome: "ignored", reason: "no occurred_at" };
 
+  if (type === "transaction.created" || type === "transaction.updated") {
+    await recoverCheckoutTransaction(event.data);
+    return { outcome: "applied" };
+  }
   if (SUBSCRIPTION_EVENTS.has(type)) {
     const input = mapPaddleSubscription(event.data, eventAt, config);
     if ("skip" in input) return { outcome: "ignored", reason: input.skip };
     const result = await recordSubscription(input);
-    if (!result) return { outcome: "ignored", reason: "account not found" };
+    if (!result) {
+      // A late legacy checkout must not keep charging a now-deleted account.
+      await finishPaddleCancellation(config, input.source === "provider" ? input.externalId : "");
+      return { outcome: "ignored", reason: "account not found; provider canceled" };
+    }
+    const data = event.data as { status?: unknown; custom_data?: { checkoutId?: unknown } };
+    if (data.status === "canceled") {
+      await Subscription.updateOne(
+        {
+          provider: PADDLE_PROVIDER,
+          externalId: input.source === "provider" ? input.externalId : "",
+        },
+        { $set: { providerCanceledAt: new Date(), providerCancellationPending: false } },
+      );
+    }
+    if (
+      await Subscription.exists({
+        provider: PADDLE_PROVIDER,
+        externalId: input.source === "provider" ? input.externalId : "",
+        providerCancellationPending: true,
+      })
+    ) {
+      await finishPaddleCancellation(config, input.source === "provider" ? input.externalId : "");
+    }
+    if (typeof data.custom_data?.checkoutId === "string") {
+      await User.updateOne(
+        { _id: input.userId, "billingCheckout.token": data.custom_data.checkoutId },
+        { $set: { billingCheckout: null } },
+      );
+    }
     return result.applied
       ? { outcome: "applied" }
       : { outcome: "ignored", reason: "older than the last event, or revoked" };
@@ -266,7 +302,10 @@ export async function handlePaddleEvent(
     }
     const result = await revokeProviderSubscription(PADDLE_PROVIDER, subId);
     // The refund came before its subscription was recorded: Paddle retries, and by then it is.
-    if (!result) throw new RetryLater("refunded subscription not recorded yet");
+    if (!result && !(await Subscription.exists({ provider: PADDLE_PROVIDER, externalId: subId }))) {
+      throw new RetryLater("refunded subscription not recorded yet");
+    }
+    await finishPaddleCancellation(config, subId);
     return { outcome: "applied" };
   }
 

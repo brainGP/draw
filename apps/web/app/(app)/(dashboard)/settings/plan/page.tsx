@@ -8,7 +8,11 @@ import { cardClasses } from "@/components/ui/card";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Heading } from "@/components/ui/typography";
 import { requireUser } from "@/lib/auth/session";
-import { getPlanOverview, paddleProSubscription } from "@/lib/billing/overview";
+import {
+  getPlanOverview,
+  paddleProSubscription,
+  paddleManagementSubscription,
+} from "@/lib/billing/overview";
 import { paddleConfigOrNull } from "@/lib/billing/paddle/config";
 import {
   FREE_LIMITS,
@@ -70,9 +74,10 @@ async function Plan({
   searchParams: PageProps<"/settings/plan">["searchParams"];
 }) {
   const user = await requireUser("/settings/plan");
-  const [overview, paddle, query] = await Promise.all([
+  const [overview, paddle, management, query] = await Promise.all([
     getPlanOverview(user.id),
     paddleProSubscription(user.id),
+    paddleManagementSubscription(user.id),
     searchParams,
   ]);
   const forSale = paddleConfigOrNull() !== null;
@@ -121,7 +126,7 @@ async function Plan({
         <p className="mt-1 text-sm text-dim" data-testid="plan-status">
           {status}
         </p>
-        {paddle && (
+        {management && (
           <div className="mt-4">
             <ManageProButton />
           </div>
@@ -153,16 +158,31 @@ async function Plan({
           Free and Pro
         </Heading>
         <div className="mt-4 overflow-x-auto">
-          <table className="w-full min-w-[20rem] text-left text-sm" data-testid="plan-compare">
+          <table
+            className="w-full table-fixed text-left text-xs sm:table-auto sm:text-sm"
+            data-testid="plan-compare"
+          >
             <thead>
               <tr className="text-dim">
-                <th scope="col" className="pb-2 font-semibold">
+                <th scope="col" className="w-1/2 pb-2 font-semibold sm:w-auto">
                   <span className="sr-only">Allowance</span>
                 </th>
-                <th scope="col" className={cn("pb-2 font-semibold", !pro && "text-fg")}>
+                <th
+                  scope="col"
+                  className={cn(
+                    "px-1 pb-2 text-center font-semibold sm:text-left",
+                    !pro && "text-fg",
+                  )}
+                >
                   Free{!pro && " (yours)"}
                 </th>
-                <th scope="col" className={cn("pb-2 font-semibold", pro && "text-fg")}>
+                <th
+                  scope="col"
+                  className={cn(
+                    "px-1 pb-2 text-center font-semibold sm:text-left",
+                    pro && "text-fg",
+                  )}
+                >
                   Pro{pro && " (yours)"}
                 </th>
               </tr>
@@ -174,8 +194,12 @@ async function Plan({
                     {r.label}
                     <span className="block text-xs font-normal text-dim">{r.unit}</span>
                   </th>
-                  <td className="py-2 pr-4 tabular-nums">{allowed(FREE_LIMITS, r.key)}</td>
-                  <td className="py-2 tabular-nums">{allowed(PRO_LIMITS, r.key)}</td>
+                  <td className="px-1 py-2 text-center tabular-nums sm:text-left">
+                    {allowed(FREE_LIMITS, r.key)}
+                  </td>
+                  <td className="px-1 py-2 text-center tabular-nums sm:text-left">
+                    {allowed(PRO_LIMITS, r.key)}
+                  </td>
                 </tr>
               ))}
             </tbody>
@@ -187,7 +211,7 @@ async function Plan({
         </p>
       </section>
 
-      {(forSale || paddle) && (
+      {(forSale || management) && (
         <section className={cardClasses({ className: "settle-in mt-3" })} data-testid="plan-buy">
           <Heading as="h2" size="section">
             {pro ? "Paying for Pro" : "Get Pro"}
@@ -197,7 +221,7 @@ async function Plan({
             {PRO_PRICES.year.per}, in US dollars. Paddle handles the payment and shows the final
             total, with any tax, before you pay. No free trial: Free is there to try things out.
           </p>
-          {!pro && forSale && (
+          {!pro && forSale && (!management || management.providerCanceledAt) && (
             <div className="mt-4">
               <BuyProButtons
                 options={[
