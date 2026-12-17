@@ -31,6 +31,10 @@ F6_SCENARIO=database F6_ROWS=5000 F6_WIDTH=4 F6_CLIENTS=4 LOAD_OUT=/tmp/f6-db.js
 F6_SCENARIO=queue F6_ROWS=5000 npm run test:load -w web -- load/f6-audit.load.ts --pool=forks --execArgv=--expose-gc
 F6_SCENARIO=lifecycle npm run test:load -w web -- load/f6-audit.load.ts --pool=forks --execArgv=--expose-gc
 F6_SCENARIO=document npm run test:load -w web -- load/f6-audit.load.ts --pool=forks --execArgv=--expose-gc
+# Host-owned room canvas: players drawing at once (owner gate, history budget, update-path compaction):
+F6_SCENARIO=hostroom F6_PLAYERS=8 F6_ROWS=5000 F6_STROKES=30 F6_PACE_MS=2000 LOAD_OUT=/tmp/f6-hostroom.json npm run test:load -w web -- load/f6-audit.load.ts --pool=forks --execArgv=--expose-gc
+# Same, crossing a lowered stored-bytes budget (every refusal must be a clean 413):
+F6_SCENARIO=hostroom F6_PLAYERS=8 F6_ROWS=1000 F6_STROKES=30 F6_PACE_MS=0 F6_EDGE_MARGIN=20000 LOAD_OUT=/tmp/f6-hostroom-edge.json npm run test:load -w web -- load/f6-audit.load.ts --pool=forks --execArgv=--expose-gc
 # Real browser/IndexedDB lifecycle, after a production build; starts isolated local services:
 F6_BROWSER_OUT=/tmp/f6-browser.json npm run test:e2e -w web -- e2e/f6-memory.spec.ts --project=chromium
 ```
@@ -39,7 +43,7 @@ F6_BROWSER_OUT=/tmp/f6-browser.json npm run test:e2e -w web -- e2e/f6-memory.spe
 `F6_WIDTH` is caller scheduling width, and `F6_CLIENTS` controls concurrent appends.
 These are workload choices, not admission limits. `F6_GROUP` isolates one merge fan-out;
 without it the codec probe compares flat/16/64/256 in order (JIT bias applies).
-`document` samples 100/1,000/5,000 operations without rendering. `queue` uses fake failing
+`document` samples 100/1,000/5,000 operations without rendering. `hostroom` has `F6_PLAYERS` players send `F6_STROKES` strokes each, about one per `F6_PACE_MS` (0 = burst), to one host-owned room canvas seeded with `F6_ROWS` operations (packed unless `F6_PACKED=0`); `F6_EDGE_MARGIN` lowers the stored-bytes budget to the seeded size plus that many bytes. `queue` uses fake failing
 HTTP to measure retained local updates, not persistence. Unselected scenarios are skipped.
 Forced GC is for attribution and does not represent production latency behavior.
 

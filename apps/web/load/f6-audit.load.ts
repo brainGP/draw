@@ -14,7 +14,13 @@ import {
 import { brushP, newStore, strokeOp, USER } from "../../../packages/engine/test/fixtures/doc";
 import { packState, unpackState } from "@/lib/sync/codec";
 import { connectDB } from "@/lib/db/connect";
-import { appendRoomUpdate } from "@/lib/sync/canvas-store";
+import {
+  appendRoomUpdate,
+  canvasState,
+  COMPACT_AT,
+  ROOM_HISTORY_BUDGET,
+} from "@/lib/sync/canvas-store";
+import { ApiError } from "@/lib/api/errors";
 // eslint-disable-next-line no-restricted-imports -- Isolated Vitest fixtures only.
 import { runCanvasWrite } from "@/lib/sync/canvas-write-guard";
 // eslint-disable-next-line no-restricted-imports -- Isolated fixture and explain only.
@@ -27,13 +33,17 @@ vi.mock("server-only", () => ({}));
 const scenario = process.env.F6_SCENARIO ?? "codec";
 const count = Number(process.env.F6_ROWS ?? 5000);
 const width = Number(process.env.F6_WIDTH ?? count + 1);
-if (!["codec", "lifecycle", "database", "queue", "document"].includes(scenario))
+if (!["codec", "lifecycle", "database", "queue", "document", "hostroom"].includes(scenario))
   throw new Error("Unknown F6_SCENARIO");
 for (const [name, value, minimum] of [
   ["F6_ROWS", count, 0],
   ["F6_WIDTH", width, 1],
   ["F6_CLIENTS", Number(process.env.F6_CLIENTS ?? 4), 1],
   ["F6_GROUP", Number(process.env.F6_GROUP ?? 64), 2],
+  ["F6_PLAYERS", Number(process.env.F6_PLAYERS ?? 8), 1],
+  ["F6_STROKES", Number(process.env.F6_STROKES ?? 30), 1],
+  ["F6_PACE_MS", Number(process.env.F6_PACE_MS ?? 2000), 0],
+  ["F6_EDGE_MARGIN", Number(process.env.F6_EDGE_MARGIN ?? 0), 0],
 ] as const)
   if (!Number.isSafeInteger(value) || value < minimum)
     throw new Error(`${name} must be an integer >= ${minimum}`);
@@ -414,6 +424,280 @@ it.runIf(scenario === "database")(
       snap("after-gc");
       report();
     } finally {
+      await mongoose.disconnect();
+      await rs.stop();
+    }
+  },
+);
+
+/**
+ * F6 production-readiness probe: players drawing at once on ONE host-owned room canvas
+ * (impostor / relay shared canvas), through the real `appendRoomUpdate` path with the
+ * owner gate, the history budget and update-path compaction. Local MongoDB only.
+ * F6_PLAYERS players each send F6_STROKES strokes, one every ~F6_PACE_MS (jittered, 0 = burst),
+ * onto a history seeded with F6_ROWS operations (+1 init row; packed unless F6_PACKED=0).
+ * F6_EDGE_MARGIN > 0 lowers the stored-bytes budget to (seeded bytes + margin) so the run
+ * crosses it: every refusal must be a clean 413 and memory must stay bounded.
+ */
+it.runIf(scenario === "hostroom")(
+  "profiles concurrent players on one host-owned canvas: latency, growth, compaction, memory",
+  async () => {
+    const players = Number(process.env.F6_PLAYERS ?? 8);
+    const strokes = Number(process.env.F6_STROKES ?? 30);
+    const pace = Number(process.env.F6_PACE_MS ?? 2000);
+    const margin = Number(process.env.F6_EDGE_MARGIN ?? 0);
+    const packedSeed = process.env.F6_PACKED !== "0";
+    Object.assign(out, { players, strokes, paceMs: pace, edgeMargin: margin, packedSeed });
+    const rs = await MongoMemoryReplSet.create({
+      replSet: { count: 1, storageEngine: "wiredTiger" },
+    });
+    process.env.MONGODB_URI = rs.getUri();
+    process.env.MONGODB_DB = "drawtogether_f6_hostroom";
+    const budget = { ...ROOM_HISTORY_BUDGET };
+    try {
+      await connectDB();
+      await CanvasUpdate.createCollection();
+      await Promise.all([CanvasUpdate.syncIndexes(), Project.syncIndexes(), User.syncIndexes()]);
+      out.mongoVersion = (await mongoose.connection.db!.admin().command({ buildInfo: 1 })).version;
+      const mongoPid = (
+        rs.servers[0] as unknown as {
+          instanceInfo: { instance: { mongodProcess: { pid: number } } };
+        }
+      ).instanceInfo.instance.mongodProcess.pid;
+      const mongoRssKiB = () =>
+        Number(
+          execFileSync("ps", ["-o", "rss=", "-p", String(mongoPid)], { encoding: "utf8" }).trim(),
+        );
+
+      // The host (USER) owns the canvas; players are separate accounts drawing on it.
+      await User.create({ _id: new Types.ObjectId(USER), name: "Host", email: "host@example.com" });
+      const crowd = Array.from({ length: players }, () => new Types.ObjectId());
+      await User.insertMany(
+        crowd.map((_id, i) => ({ _id, name: `Player${i}`, email: `p${i}@example.com` })),
+      );
+      const roomId = new Types.ObjectId();
+      const project = await Project.create({
+        ownerId: USER,
+        roomId,
+        name: "Host room",
+        canvasWidth: 2048,
+        canvasHeight: 1536,
+      });
+      const projectId = project._id;
+
+      const updates = await data();
+      const seedRows = packedSeed
+        ? (await map(updates, packState)).map((p) => ({ update: p.bytes, codec: p.codec }))
+        : updates.map((u) => ({ update: Buffer.from(u) }));
+      await runCanvasWrite("test-fixture", "F6 hostroom", () =>
+        CanvasUpdate.insertMany(seedRows.map((r) => ({ projectId, roomId, opIds: [], ...r }))),
+      );
+      const seed = Y.mergeUpdates(updates);
+      const history = async () => {
+        const [h] = await CanvasUpdate.aggregate<{
+          rows: number;
+          bytes: number;
+          compacted: number;
+        }>([
+          { $match: { projectId } },
+          {
+            $group: {
+              _id: null,
+              rows: { $sum: 1 },
+              bytes: { $sum: { $binarySize: "$update" } },
+              compacted: { $sum: { $cond: ["$compacted", 1, 0] } },
+            },
+          },
+        ]);
+        return h ?? { rows: 0, bytes: 0, compacted: 0 };
+      };
+      const start = await history();
+      out.historyStart = start;
+      if (margin > 0) ROOM_HISTORY_BUDGET.maxStoredBytes = start.bytes + margin;
+      out.budget = { ...ROOM_HISTORY_BUDGET };
+      out.compactAt = COMPACT_AT;
+
+      // Each player keeps its own replica of the seeded canvas and sends one diff per stroke.
+      const brush = await brushP();
+      const replicas = crowd.map(() => {
+        const store = createDocStore();
+        store.applyRemoteUpdate(seed);
+        return store;
+      });
+
+      await gc();
+      snap("before-drawing");
+      const mongoBefore = mongoRssKiB();
+      let peakRss = 0;
+      let peakHeap = 0;
+      const MiB = (n: number) => Math.round(n / 1048576);
+      // Each sample: history size plus app memory at that moment and the peaks since the last sample.
+      const timeline: {
+        t: number;
+        rows: number;
+        bytes: number;
+        compacted: number;
+        rssMiB: number;
+        heapMiB: number;
+        windowPeakRssMiB: number;
+        windowPeakHeapMiB: number;
+      }[] = [];
+      let windowRss = 0;
+      let windowHeap = 0;
+      const t0 = performance.now();
+      const memTimer = setInterval(() => {
+        const m = process.memoryUsage();
+        windowRss = Math.max(windowRss, m.rss);
+        windowHeap = Math.max(windowHeap, m.heapUsed);
+        peakRss = Math.max(peakRss, m.rss);
+        peakHeap = Math.max(peakHeap, m.heapUsed);
+      }, 5);
+      const sample = async () => {
+        const h = await history();
+        const m = process.memoryUsage();
+        timeline.push({
+          t: Math.round(performance.now() - t0),
+          rows: h.rows,
+          bytes: h.bytes,
+          compacted: h.compacted,
+          rssMiB: MiB(m.rss),
+          heapMiB: MiB(m.heapUsed),
+          windowPeakRssMiB: MiB(Math.max(windowRss, m.rss)),
+          windowPeakHeapMiB: MiB(Math.max(windowHeap, m.heapUsed)),
+        });
+        windowRss = 0;
+        windowHeap = 0;
+      };
+      let sampling = true;
+      const sampler = (async () => {
+        while (sampling) {
+          await sample();
+          await new Promise((r) => setTimeout(r, 250));
+        }
+      })();
+
+      const accepted: number[] = [];
+      const refused: number[] = [];
+      const unexpected: string[] = [];
+      try {
+        await Promise.all(
+          crowd.map(async (player, p) => {
+            const store = replicas[p];
+            for (let i = 0; i < strokes; i++) {
+              if (pace > 0) await new Promise((r) => setTimeout(r, pace * (0.5 + Math.random())));
+              const sv = store.encodeStateVector();
+              store.transact("local", (tx) =>
+                tx.addOp(
+                  store.layerIds()[0],
+                  strokeOp(brush, { by: player.toString() }, p * 1000 + i),
+                  { brush },
+                ),
+              );
+              const update = store.encodeDiff(sv);
+              const t = performance.now();
+              try {
+                await appendRoomUpdate({
+                  projectId,
+                  roomId,
+                  ownerId: new Types.ObjectId(USER),
+                  userId: player.toString(),
+                  update,
+                  opIds: [],
+                });
+                accepted.push(performance.now() - t);
+              } catch (err) {
+                if (
+                  err instanceof ApiError &&
+                  err.status === 413 &&
+                  err.code === "CANVAS_HISTORY_TOO_LARGE"
+                )
+                  refused.push(performance.now() - t);
+                else
+                  unexpected.push(
+                    err instanceof Error ? `${err.name}: ${err.message}` : String(err),
+                  );
+              }
+            }
+          }),
+        );
+      } finally {
+        sampling = false;
+        await sampler;
+        clearInterval(memTimer);
+      }
+      out.wallMs = performance.now() - t0;
+      snap("after-drawing");
+      const end = await history();
+      await sample();
+
+      const distribution = (values: number[]) => {
+        const v = [...values].sort((a, b) => a - b);
+        const at = (q: number) => v[Math.min(v.length - 1, Math.floor(v.length * q))];
+        return v.length
+          ? { samples: v.length, p50: at(0.5), p95: at(0.95), p99: at(0.99), max: v.at(-1) }
+          : { samples: 0 };
+      };
+      out.acceptedMs = distribution(accepted);
+      out.refusedMs = distribution(refused);
+      out.unexpected = unexpected;
+      out.historyEnd = end;
+      // A compaction is a drop in row count between samples (sampling can merge close ones).
+      out.compactionsSeen = timeline.filter(
+        (s, i) => i > 0 && s.rows < timeline[i - 1].rows,
+      ).length;
+      out.peakRows = Math.max(...timeline.map((s) => s.rows));
+      out.peakStoredBytes = Math.max(...timeline.map((s) => s.bytes));
+      out.timeline = timeline;
+      // Where in the run memory peaked, and how big the history was then.
+      const peakAt = timeline.reduce((a, b) => (b.windowPeakHeapMiB > a.windowPeakHeapMiB ? b : a));
+      out.heapPeakSample = peakAt;
+      const firstCompacted = timeline.find((s) => s.compacted > 0);
+      const phase = (rows: (s: (typeof timeline)[number]) => boolean) => {
+        const xs = timeline.filter(rows);
+        return xs.length
+          ? {
+              samples: xs.length,
+              maxWindowPeakHeapMiB: Math.max(...xs.map((s) => s.windowPeakHeapMiB)),
+              maxWindowPeakRssMiB: Math.max(...xs.map((s) => s.windowPeakRssMiB)),
+            }
+          : { samples: 0 };
+      };
+      out.memoryBeforeFirstCompaction = phase((s) => !firstCompacted || s.t < firstCompacted.t);
+      out.memoryAfterFirstCompaction = phase((s) => !!firstCompacted && s.t >= firstCompacted.t);
+      out.peakRss = peakRss;
+      out.peakHeapUsed = peakHeap;
+      out.mongoRssKiB = { before: mongoBefore, after: mongoRssKiB() };
+
+      // Correctness: every accepted stroke is in the stored canvas, nothing else.
+      const state = await canvasState({ _id: projectId, roomId });
+      const check = createDocStore();
+      check.applyRemoteUpdate(state);
+      const ops = check.layerIds().reduce((n, l) => n + check.ops(l).length, 0);
+      out.storedOps = ops;
+      out.expectedOps = count + accepted.length;
+      check.destroy();
+      check.doc.destroy();
+      for (const r of replicas) {
+        r.destroy();
+        r.doc.destroy();
+      }
+      await gc();
+      snap("after-gc");
+      out.notes =
+        "Synthetic local run (in-memory replica set, one process, no network, no Vercel). Accepted latency includes owner-gate retries and any update-path compaction that append triggered. Compactions are inferred from 250 ms row-count samples. Not a production capacity figure.";
+      report();
+
+      expect(unexpected).toEqual([]);
+      expect(ops).toBe(count + accepted.length);
+      expect(accepted.length + refused.length).toBe(players * strokes);
+      // Without a lowered budget, refusals are expected only once the history nears the budget.
+      if (
+        margin === 0 &&
+        (out.peakStoredBytes as number) < ROOM_HISTORY_BUDGET.maxStoredBytes - 50_000
+      )
+        expect(refused).toEqual([]);
+    } finally {
+      Object.assign(ROOM_HISTORY_BUDGET, budget);
       await mongoose.disconnect();
       await rs.stop();
     }

@@ -68,14 +68,19 @@ export const COMPACT_RETRY_EVERY = 50;
 
 /**
  * Whole-history budget for one room canvas, checked before history is unpacked or merged.
- * PROVISIONAL (owner approval pending): 2x the 5,001-row F6 probe, and 2x the 12 MB
- * compaction ceiling for stored bytes. `maxMergedBytes` bounds the merged Yjs update after
- * packed rows expand. Mutable only so tests can lower it; production code never writes it.
+ * Every append merges and validates the whole canvas, so its cost follows the total drawing,
+ * not the row count (compaction cuts rows, not content). The `hostroom` F6 probe (8 players
+ * on one host-owned canvas, M2, local MongoDB) measured append p99 61 ms at 0.07 MB stored,
+ * 1.0 s at 1.8 MB and 5.2 s (max 7.5 s, heap peaks over 1 GB) at 3.3 MB. So stored bytes are
+ * capped near 2 MB; `maxMergedBytes` bounds the merged Yjs update after packed rows expand, and
+ * `maxRows` stays a backstop for histories that compaction declines.
+ * PROVISIONAL (owner approval pending). Mutable only so tests can lower it; production code
+ * never writes it. The real fix (validate only the incoming update) needs separate approval.
  */
 export const ROOM_HISTORY_BUDGET = {
   maxRows: 10_000,
-  maxStoredBytes: 24_000_000,
-  maxMergedBytes: 32_000_000,
+  maxStoredBytes: 2_000_000,
+  maxMergedBytes: 3_000_000,
 };
 
 type LeanUpdate = {

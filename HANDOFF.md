@@ -69,11 +69,14 @@ This work has had no independent review yet.
 1. **Review the lifecycle and F6 work** (read-only) before it reaches `main`.
 2. **Room history cost (F6).** Every room update still reloads the canvas's whole history under the
    owner's gate (5,001 rows, four simultaneous updates: up to 937 ms). Now in `canvas-store.ts`:
-   `ROOM_HISTORY_BUDGET` refuses an append past 10,000 rows, 24 MB stored or 32 MB merged with
+   `ROOM_HISTORY_BUDGET` refuses an append past 10,000 rows, 2 MB stored or 3 MB merged with
    413 `CANVAS_HISTORY_TOO_LARGE` before history is fetched or merged, and appends past
    `COMPACT_AT` compact right after they commit (retrying every `COMPACT_RETRY_EVERY` rows).
-   **The budget values are provisional and need the owner's approval for production.** A stored
-   snapshot plus recent rows is still out of scope; re-measure the F6 cases with these changes.
+   The `hostroom` probe in `load/f6-audit.load.ts` (8 players, M2) showed that cost follows the
+   total drawing, not rows: append p99 61 ms at 0.07 MB stored, 1.0 s at 1.8 MB, 5.2 s at 3.3 MB.
+   **The budget values are provisional and need the owner's approval for production**: a room
+   canvas already over 2 MB stored stops taking strokes (its artwork stays readable). The real fix,
+   validating only the incoming update against a stored snapshot, is still out of scope.
 3. **Room reset script.** `apps/web/scripts/db-rooms-reset-expiry.mjs --apply` reopens rooms that have
    already closed, which breaks the C1 rule. Add a filter or accept it as a one-time exception, and
    repeat the dry run right before using it.
