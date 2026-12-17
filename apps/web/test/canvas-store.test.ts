@@ -828,6 +828,44 @@ describe("room history cost (F6: host-owned canvas, budget, update-path compacti
     expect(await rowsOf(w.projectId)).toBe(3);
   });
 
+  it("says how full the history is after each append and on read, as a share of the budget", async () => {
+    const host = await person("Host");
+    const player = await person("Player");
+    const w = await hostRoom(host);
+    const base = full(blank(host.id));
+    await stroke(w, host, host, base);
+    const huge = 1_000_000_000;
+    // Rows set the figure here: 2 of 4 rows is half full.
+    await withBudget({ maxRows: 4, maxStoredBytes: huge, maxMergedBytes: huge }, async () => {
+      const appended = await stroke(w, host, player, draw(device(base), player.id));
+      expect(appended).toMatchObject({ historyUsed: 0.5 });
+      expect(appended.id).toMatch(/^[a-f0-9]{24}$/);
+      const merged = await roomState(w.projectId);
+      expect(await store.roomHistoryUsed(w.projectId, merged.byteLength)).toBe(0.5);
+    });
+    // Stored bytes set it here: the two rows fill a budget of four times their size a quarter.
+    const [size] = await CanvasUpdate.aggregate<{ bytes: number }>([
+      { $match: { projectId: w.projectId } },
+      { $group: { _id: null, bytes: { $sum: { $binarySize: "$update" } } } },
+    ]);
+    await withBudget({ maxRows: huge, maxStoredBytes: size.bytes * 4, maxMergedBytes: huge }, () =>
+      expect(store.roomHistoryUsed(w.projectId, 1)).resolves.toBe(0.25),
+    );
+    // Merged bytes set it here, and a canvas past the budget reads past 1.
+    await withBudget({ maxRows: huge, maxStoredBytes: huge, maxMergedBytes: 100 }, () =>
+      expect(store.roomHistoryUsed(w.projectId, 150)).resolves.toBe(1.5),
+    );
+    expect(store.historyUsed({ rows: 0, bytes: 0, mergedBytes: 0 })).toBe(0);
+    // Rounded down, never up: 0.799 of the budget is not yet 0.8.
+    expect(
+      store.historyUsed({
+        rows: 0,
+        bytes: 0.799 * store.ROOM_HISTORY_BUDGET.maxStoredBytes,
+        mergedBytes: 0,
+      }),
+    ).toBe(0.79);
+  });
+
   it("refuses an append whose merged history passes the merged-bytes budget", async () => {
     const host = await person("Host");
     const player = await person("Player");

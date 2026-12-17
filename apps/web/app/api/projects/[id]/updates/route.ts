@@ -14,6 +14,7 @@ type Params = { id: string };
 /**
  * POST a Yjs update (raw bytes, gzipped when the client sets X-Body-Encoding: gzip). On a
  * room canvas it reaches the room live; on a solo canvas it is merged into the saved copy.
+ * A room canvas's answer includes `historyUsed`, how full its history now is.
  */
 export const POST = withRoute<Params>({}, async ({ req, params, user }) => {
   canvasUpdateLimiter.check(user!.id);

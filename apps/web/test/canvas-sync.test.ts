@@ -2,7 +2,12 @@ import { gunzipSync, gzipSync } from "node:zlib";
 import { describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
 import { createDocStore, lassoFillOp, type YDocStore } from "@drawtogether/engine";
-import { CanvasRecoveryError, CanvasSync } from "@/lib/drawing/canvas-sync";
+import {
+  CanvasRecoveryError,
+  CanvasSync,
+  NEAR_FULL_AT,
+  nearFullNotice,
+} from "@/lib/drawing/canvas-sync";
 
 function initialized() {
   const s = createDocStore();
@@ -287,6 +292,54 @@ describe("CanvasSync", () => {
     }
   });
 
+  it("passes on how full a room canvas's history is, from the first sync and every stored change", async () => {
+    const server = fakeServer(initialized());
+    const answers: (string | number)[] = ["0.5", 0.81, "not a number"];
+    const fetchImpl: typeof fetch = async (url, init) => {
+      const res = await server.fetchImpl(url, init);
+      const used = answers.shift() ?? null;
+      if (String(url).endsWith("/sync")) {
+        const headers = new Headers(res.headers);
+        if (used !== null) headers.set("X-History-Used", String(used));
+        return new Response(await res.arrayBuffer(), { headers });
+      }
+      const body = (await res.json()) as Record<string, unknown>;
+      return Response.json({ ...body, historyUsed: used }, { status: res.status });
+    };
+    const seen: number[] = [];
+    const store = createDocStore();
+    const sync = new CanvasSync({
+      store,
+      projectId: "p",
+      connection: null,
+      fetchImpl,
+      onHistoryUsed: (used) => seen.push(used),
+    });
+    expect(sync.historyUsed).toBeNull();
+    sync.start(await sync.pull());
+    expect(seen).toEqual([0.5]);
+    draw(store);
+    await sync.flush();
+    expect(seen).toEqual([0.5, 0.81]);
+    // A malformed answer is ignored; the last good figure stands.
+    draw(store, 30);
+    await sync.flush();
+    expect(seen).toEqual([0.5, 0.81]);
+    expect(sync.historyUsed).toBe(0.81);
+    expect(server.state.posts).toBe(2);
+    await sync.dispose();
+  });
+
+  it("near full: a calm notice from 80%, never claiming 100%", () => {
+    expect(NEAR_FULL_AT).toBe(0.8);
+    expect(nearFullNotice(null)).toBeNull();
+    expect(nearFullNotice(0.79)).toBeNull();
+    expect(nearFullNotice(0.8)).toMatch(/^This canvas is 80% full\. /);
+    expect(nearFullNotice(0.93)).toMatch(/^This canvas is 93% full\. /);
+    expect(nearFullNotice(1.4)).toMatch(/^This canvas is 99% full\. /);
+    expect(nearFullNotice(0.8)).toContain("everything on it stays");
+  });
+
   it("starts without the server's state vector (first sync timed out) and still sends", async () => {
     const server = fakeServer(initialized());
     const store = createDocStore();
@@ -304,6 +357,30 @@ describe("CanvasSync", () => {
   });
 
   describe("solo canvases", () => {
+    it("never report a history budget (solo canvases have none)", async () => {
+      const server = fakeServer(initialized());
+      const fetchImpl: typeof fetch = async (url, init) => {
+        const res = await server.fetchImpl(url, init);
+        if (!String(url).endsWith("/sync")) return res;
+        const headers = new Headers(res.headers);
+        headers.set("X-History-Used", "0.9");
+        return new Response(await res.arrayBuffer(), { headers });
+      };
+      const seen: number[] = [];
+      const sync = new CanvasSync({
+        store: createDocStore(),
+        projectId: "p",
+        connection: null,
+        mode: "solo",
+        fetchImpl,
+        onHistoryUsed: (used) => seen.push(used),
+      });
+      await sync.pull();
+      expect(seen).toEqual([]);
+      expect(sync.historyUsed).toBeNull();
+      await sync.dispose();
+    });
+
     it("saves 2 s after a pause, and at least every 10 s while drawing", async () => {
       vi.useFakeTimers();
       try {

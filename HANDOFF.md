@@ -79,6 +79,14 @@ This work has had no independent review yet.
    and archive packing check the separate `ROOM_REWRITE_CEILING` (24 MB stored, 32 MB merged), so
    such a canvas can still shrink and take strokes again once it fits. The real fix,
    validating only the incoming update against a stored snapshot, is still out of scope.
+   **Early warning:** the server says how full a room canvas's history is (`historyUsed` in
+   `canvas-store.ts`: the largest of rows, stored and merged bytes against the budget, rounded
+   down to hundredths) in the `X-History-Used` header of `/sync` and as `historyUsed` in the
+   `/updates` answer; solo canvases get neither. From `NEAR_FULL_AT` (0.8,
+   `lib/drawing/canvas-sync.ts`) the studio shows a dismissable notice with the percentage
+   (never above 99%) to everyone who can draw; at the budget the read-only "full" notice
+   replaces it. The figure only changes when this browser syncs or stores a stroke, so someone
+   who only watches others draw sees it go up on their next sync, not live.
 3. **Room reset script.** `apps/web/scripts/db-rooms-reset-expiry.mjs --apply` reopens rooms that have
    already closed, which breaks the C1 rule. Add a filter or accept it as a one-time exception, and
    repeat the dry run right before using it.

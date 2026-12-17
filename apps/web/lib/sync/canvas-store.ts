@@ -169,6 +169,31 @@ function historyTooLarge() {
   );
 }
 
+/**
+ * How full a room canvas's history is against `ROOM_HISTORY_BUDGET`: the largest of rows,
+ * stored bytes and merged bytes as a share of their limit (1 = at the budget, more = over
+ * it). Rounded down to hundredths: the client uses it only to warn people before the canvas
+ * stops taking changes (lib/drawing/canvas-sync.ts `NEAR_FULL_AT`), never to refuse anything.
+ */
+export function historyUsed(size: { rows: number; bytes: number; mergedBytes: number }): number {
+  const b = ROOM_HISTORY_BUDGET;
+  const used = Math.max(
+    size.rows / b.maxRows,
+    size.bytes / b.maxStoredBytes,
+    size.mergedBytes / b.maxMergedBytes,
+  );
+  // The small epsilon keeps exact shares (0.29 is 28.999… hundredths in floating point).
+  return Math.floor(used * 100 + 1e-9) / 100;
+}
+
+/** `historyUsed` for a room canvas whose merged history (already read) is `mergedBytes`. */
+export async function roomHistoryUsed(
+  projectId: Types.ObjectId,
+  mergedBytes: number,
+): Promise<number> {
+  return historyUsed({ ...(await roomHistorySize(projectId)), mergedBytes });
+}
+
 /** Refuses (before any unpack/merge) a history past the budget; `rows` counts the append. */
 function assertHistoryWithinBudget(size: { rows: number; bytes: number }) {
   if (size.rows > ROOM_HISTORY_BUDGET.maxRows || size.bytes > ROOM_HISTORY_BUDGET.maxStoredBytes) {
@@ -448,6 +473,8 @@ export async function saveSoloState(a: {
  * and dependency resolution. Every retry reloads state; a rejection appends nothing.
  * The history budget is checked in the database before any history is unpacked or merged.
  * Past COMPACT_AT rows the append compacts afterwards (see `compactsAfterAppend`).
+ * Returns the stored row's id and how full the history is with it (`historyUsed`; the merged
+ * size counts the update unmerged, so it errs high).
  */
 export async function appendRoomUpdate(a: {
   projectId: Types.ObjectId;
@@ -456,7 +483,7 @@ export async function appendRoomUpdate(a: {
   userId: string;
   update: Uint8Array;
   opIds: string[];
-}): Promise<string> {
+}): Promise<{ id: string; historyUsed: number }> {
   const appended = await runCanvasWrite("gated", "appendRoomUpdate", async () => {
     const row = {
       projectId: a.projectId,
@@ -468,17 +495,24 @@ export async function appendRoomUpdate(a: {
     return inTxn(async (session) => {
       const limit = await gateRoomCanvas(a.ownerId, a.projectId, a.roomId, session);
       const size = await roomHistorySize(a.projectId, session);
-      assertHistoryWithinBudget({
-        rows: size.rows + 1,
-        bytes: size.bytes + a.update.byteLength,
-      });
+      const after = { rows: size.rows + 1, bytes: size.bytes + a.update.byteLength };
+      assertHistoryWithinBudget(after);
       const rows = await roomRows(a.projectId, session);
       const state = rows.length ? await mergeRows(rows) : null;
       if (state && state.byteLength > ROOM_HISTORY_BUDGET.maxMergedBytes) throw historyTooLarge();
-      const { before, after } = layersBeforeAfter(state, a.update);
-      if (after > before && after > limit) throw layerLimitError(limit, after);
+      const layers = layersBeforeAfter(state, a.update);
+      if (layers.after > layers.before && layers.after > limit) {
+        throw layerLimitError(limit, layers.after);
+      }
       const [doc] = await CanvasUpdate.create([row], { session });
-      return { id: doc._id.toString(), rowsAfter: rows.length + 1 };
+      return {
+        id: doc._id.toString(),
+        rowsAfter: rows.length + 1,
+        historyUsed: historyUsed({
+          ...after,
+          mergedBytes: (state?.byteLength ?? 0) + a.update.byteLength,
+        }),
+      };
     });
   });
   // Outside the append transaction: the stroke is already stored, and compaction takes the
@@ -488,7 +522,7 @@ export async function appendRoomUpdate(a: {
       console.error("[sync] compaction skipped", err instanceof Error ? err.name : err),
     );
   }
-  return appended.id;
+  return { id: appended.id, historyUsed: appended.historyUsed };
 }
 
 const prepared = new WeakSet<object>();

@@ -98,6 +98,11 @@ export type StudioState = {
    * is read-only for the rest of the session; others' changes still show.
    */
   full: string | null;
+  /**
+   * Room canvases: how full the canvas's history is (1 = at its budget, when it stops taking
+   * changes), as the server last said; null for solo canvases and until the server says.
+   */
+  historyUsed: number | null;
   fill: FillSettings;
   /** A bucket fill is being worked out. */
   filling: boolean;
@@ -255,6 +260,7 @@ export class Studio {
       sync: opts.room ? "loading" : "off",
       syncProblem: null,
       full: null,
+      historyUsed: null,
       fill: { ...DEFAULT_FILL_SETTINGS },
       filling: false,
       toolNotice: null,
@@ -361,6 +367,9 @@ export class Studio {
                   sync: p?.kind === "pending" ? "pending" : "live",
                   ...(p?.kind === "rejected" ? { syncProblem: p.message } : {}),
                 });
+              },
+              onHistoryUsed: (used) => {
+                if (live()) this.set({ historyUsed: used });
               },
             })
           : null;

@@ -30,6 +30,30 @@ const UNSENT_KEY = (id: string) => `dt-unsent:${id}`;
 /** The server's answer when a room canvas's history is at its budget (lib/sync/canvas-store). */
 export const CANVAS_FULL_CODE = "CANVAS_HISTORY_TOO_LARGE";
 
+/**
+ * Room canvases: from this share of the history budget (the server's `historyUsed`), people
+ * are told the canvas is nearly full, before it stops taking changes at 1.
+ */
+export const NEAR_FULL_AT = 0.8;
+
+/** The calm heads-up for a room canvas at `used` of its history budget, or null below it. */
+export function nearFullNotice(used: number | null): string | null {
+  if (used === null || used < NEAR_FULL_AT) return null;
+  // Past 1 the next change is refused and the "full" notice takes over; never say 100% here.
+  const percent = Math.min(99, Math.floor(used * 100));
+  return (
+    `This canvas is ${percent}% full. Images and fills take the most room, and erasing ` +
+    "doesn't give any back. Once it's full, nothing more can be added, but everything on it stays."
+  );
+}
+
+/** The server's `historyUsed` (a share of the budget), or null when missing or malformed. */
+function readHistoryUsed(value: unknown): number | null {
+  if (value === null || value === undefined || value === "") return null;
+  const n = typeof value === "string" ? Number(value) : value;
+  return typeof n === "number" && Number.isFinite(n) && n >= 0 ? n : null;
+}
+
 const RECOVERY_CODES = new Set([
   "CANVAS_RECOVERY_REQUIRED",
   "CANVAS_SCHEMA_UNSUPPORTED",
@@ -98,6 +122,8 @@ export class CanvasSync {
   private recoveryError: CanvasRecoveryError | null = null;
   /** Set once the server says the canvas is full; nothing more is sent. */
   private fullMessage: string | null = null;
+  /** Room canvases: the server's last word on how full the history is (`historyUsed`). */
+  private used: number | null = null;
   private readonly offs: (() => void)[] = [];
 
   constructor(
@@ -109,6 +135,11 @@ export class CanvasSync {
       /** "solo": a canvas outside any room (debounced saves). Default "room". */
       mode?: "room" | "solo";
       onProblem?: (p: SyncProblem | null) => void;
+      /**
+       * Room canvases: how full the history is (1 = at its budget), from the server on every
+       * sync and every stored change; called when it changes. Never called for solo canvases.
+       */
+      onHistoryUsed?: (used: number) => void;
       /** False while this person may not change the canvas (nothing is sent then). */
       canWrite?: () => boolean;
       fetchImpl?: typeof fetch;
@@ -130,6 +161,19 @@ export class CanvasSync {
   /** The server's message once the canvas is full, else null. */
   get full(): string | null {
     return this.fullMessage;
+  }
+
+  /** Room canvases: how full the history is, as the server last said; null until it has. */
+  get historyUsed(): number | null {
+    return this.used;
+  }
+
+  private noteHistoryUsed(value: unknown) {
+    if (this.solo || this.disposed) return;
+    const used = readHistoryUsed(value);
+    if (used === null || used === this.used) return;
+    this.used = used;
+    this.opts.onHistoryUsed?.(used);
   }
 
   private recover(code: string, message: string): CanvasRecoveryError {
@@ -213,6 +257,7 @@ export class CanvasSync {
     const update = res.headers.get("X-Body-Encoding") === "gzip" ? await gunzipped(sent) : sent;
     if (this.disposed) return new Uint8Array();
     if (update.byteLength > 0) this.applyRemote(update);
+    this.noteHistoryUsed(res.headers.get("X-History-Used"));
     const sv = res.headers.get("X-State-Vector");
     return sv ? b64ToBytes(sv) : new Uint8Array();
   }
@@ -352,6 +397,10 @@ export class CanvasSync {
         this.retryMs = 1000;
         if (this.queue.length === 0) this.markUnsent(false);
         this.opts.onProblem?.(null);
+        if (!this.solo) {
+          const body = (await res.json().catch(() => null)) as { historyUsed?: unknown } | null;
+          this.noteHistoryUsed(body?.historyUsed);
+        }
         return;
       }
       let refusal: { code?: string; message?: string } = {};

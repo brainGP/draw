@@ -14,6 +14,7 @@ import {
   canvasState,
   knownRoomOpIds,
   prepareCanvasCopy,
+  roomHistoryUsed,
   saveSoloState,
   writeCanvasCopy,
 } from "./canvas-store";
@@ -41,13 +42,14 @@ export const MAX_SOLO_SAVE_RAW_BYTES = 32 * 1024 * 1024;
 
 /**
  * What the server has that a copy with state vector `sv` lacks, plus the server's own state
- * vector (so the client can send back what the server lacks).
+ * vector (so the client can send back what the server lacks) and, for a room canvas, how full
+ * its history is (`historyUsed` in canvas-store; null for solo canvases).
  */
 export async function readCanvas(
   userId: string,
   projectId: string,
   sv: Uint8Array | null,
-): Promise<{ update: Uint8Array; stateVector: Uint8Array }> {
+): Promise<{ update: Uint8Array; stateVector: Uint8Array; historyUsed: number | null }> {
   const { project } = await loadProjectAccess(userId, projectId, "view");
   const merged = await canvasState(project);
   let update: Uint8Array;
@@ -56,19 +58,24 @@ export async function readCanvas(
   } catch {
     throw ApiError.badRequest("Not a state vector");
   }
-  return { update, stateVector: Y.encodeStateVectorFromUpdate(merged) };
+  // After canvasState: reading may have just compacted the rows being sized.
+  const historyUsed = project.roomId
+    ? await roomHistoryUsed(project._id as Types.ObjectId, merged.byteLength)
+    : null;
+  return { update, stateVector: Y.encodeStateVectorFromUpdate(merged), historyUsed };
 }
 
 /**
  * Stores a change to a canvas: solo canvases go to `saveSoloState`; for a room canvas, checks that they may change it
  * now (role, and for a running relay, whose turn it is) and that every op it adds is theirs,
- * or one that was on this canvas before (an undo bringing back a removed stroke).
+ * or one that was on this canvas before (an undo bringing back a removed stroke). A room
+ * canvas's answer also says how full its history now is (`historyUsed`).
  */
 export async function appendUpdate(
   userId: string,
   projectId: string,
   update: Uint8Array,
-): Promise<{ id: string }> {
+): Promise<{ id: string; historyUsed?: number }> {
   if (update.byteLength === 0) throw ApiError.badRequest("Empty update");
   const { project } = await loadProjectAccess(userId, projectId, "edit");
   if (!project.roomId) {
@@ -122,7 +129,7 @@ export async function appendUpdate(
   }
 
   // Refused (403 LAYER_LIMIT) if it adds layers past the canvas owner's limit.
-  const id = await appendRoomUpdate({
+  const { id, historyUsed } = await appendRoomUpdate({
     projectId: project._id as Types.ObjectId,
     roomId,
     ownerId: project.ownerId as Types.ObjectId,
@@ -136,7 +143,7 @@ export async function appendUpdate(
     await Project.updateOne({ _id: project._id }, { $set: { archivedAt: null } }).catch(() => {});
   }
   if (room) await keepRoomOpen(room);
-  return { id };
+  return { id, historyUsed };
 }
 
 /** "Last modified" on the canvases page, at most twice a minute per canvas. */

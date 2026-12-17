@@ -185,6 +185,18 @@ describe("solo canvases are saved online", () => {
     expect(Y.decodeUpdate(new Uint8Array(await again.arrayBuffer())).structs).toHaveLength(0);
   });
 
+  it("carries no history figure: the room history budget doesn't apply to solo canvases", async () => {
+    const ada = await user("Ada");
+    const id = await soloCanvas(ada);
+    expect((await open(ada, id)).res.headers.get("X-History-Used")).toBeNull();
+    const device = blank(ada.id);
+    draw(device, ada.id);
+    const res = await save(ada, id, device.encodeDiff());
+    expect(res.status).toBe(201);
+    expect(await res.json()).not.toHaveProperty("historyUsed");
+    expect((await open(ada, id)).res.headers.get("X-History-Used")).toBeNull();
+  });
+
   it("merges saves from two devices, even at the same moment", async () => {
     const ada = await user("Ada");
     const id = await soloCanvas(ada);

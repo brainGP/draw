@@ -35,6 +35,7 @@ const sync = await import("@/app/api/projects/[id]/sync/route");
 const projectList = await import("@/app/api/projects/route");
 const updates = await import("@/app/api/projects/[id]/updates/route");
 const engine = await import("@drawtogether/engine");
+const { ROOM_HISTORY_BUDGET } = await import("@/lib/sync/canvas-store");
 const { roomHub } = await import("@/lib/sync/hub");
 const { roomBus } = await import("@/lib/realtime/bus");
 const { clearLiveRooms, cachedLiveRoom, forgetLiveRoom, LIVE_ROOM_CACHE_MS } =
@@ -365,6 +366,33 @@ describe("shared canvas", () => {
     const c = await openCanvas(cy, canvasId);
     expect(c.ops(c.layers()[0].id)).toHaveLength(1);
     expect((await push(cy, canvasId, drawShape(c, cy.id, 200).update)).status).toBe(201);
+  });
+
+  it("says how full a shared canvas's history is when it's opened and with each stroke", async () => {
+    const ada = await user("Ada");
+    const bo = await user("Bo");
+    const room = await createRoom(ada, { mode: "shared" });
+    await joinRoom(bo, room.code);
+    const canvasId = (await started(ada, room.id)).participants[0].canvasId!;
+    const saved = { ...ROOM_HISTORY_BUDGET };
+    // Rows set the figure here (the first state is one row): 1 of 4 rows is a quarter full.
+    Object.assign(ROOM_HISTORY_BUDGET, { maxRows: 4 });
+    try {
+      as(bo);
+      const opened = await sync.POST(
+        req(`/api/projects/${canvasId}/sync`, { method: "POST", bytes: new Uint8Array() }),
+        ctx(canvasId),
+      );
+      expect(opened.status).toBe(200);
+      expect(opened.headers.get("X-History-Used")).toBe("0.25");
+      const b = engine.createDocStore();
+      b.applyRemoteUpdate(new Uint8Array(await opened.arrayBuffer()));
+      const res = await push(bo, canvasId, drawShape(b, bo.id).update);
+      expect(res.status).toBe(201);
+      expect(await res.json()).toMatchObject({ historyUsed: 0.5 });
+    } finally {
+      Object.assign(ROOM_HISTORY_BUDGET, saved);
+    }
   });
 
   it("refuses strokes in someone else's name, but lets a removed stroke come back", async () => {

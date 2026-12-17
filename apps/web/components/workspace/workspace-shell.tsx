@@ -47,6 +47,7 @@ import {
   type ToolId,
 } from "@/lib/drawing/studio";
 import { hex } from "@/lib/drawing/color";
+import { nearFullNotice } from "@/lib/drawing/canvas-sync";
 import { CanvasHome } from "./canvas-home";
 import { PaintCover } from "./paint-cover";
 import {
@@ -1747,6 +1748,7 @@ function Notices({
   const [penDismissed, setPenDismissed] = useState(false);
   const [largeDismissed, setLargeDismissed] = useState(false);
   const [problemDismissed, setProblemDismissed] = useState<string | null>(null);
+  const [nearFullDismissed, setNearFullDismissed] = useState(false);
   const items: {
     key: string;
     text: string;
@@ -1806,6 +1808,21 @@ function Notices({
       tone: "warn",
       text: state.toolNotice,
       dismiss: () => studio.dismissToolNotice(),
+    });
+  const nearFull = nearFullNotice(state.historyUsed);
+  if (
+    nearFull &&
+    state.status === "ready" &&
+    !state.full &&
+    !nearFullDismissed &&
+    project.role !== "viewer"
+  )
+    // A heads-up, not a problem: dismissing it hides it for this visit.
+    items.push({
+      key: "near-full",
+      tone: "info",
+      text: nearFull,
+      dismiss: () => setNearFullDismissed(true),
     });
   if (state.full)
     // Not dismissable: every change would be refused, so the reason has to stay in view.
