@@ -19,7 +19,7 @@ import {
 } from "@/lib/billing/plans";
 import { MAX_COLLABORATORS } from "@/lib/projects/constants";
 import { BANNER_BADGES } from "@/lib/site/badges";
-import { contactEmail } from "@/lib/site/legal";
+import { contactEmail, PADDLE_LINKS } from "@/lib/site/legal";
 import { cn } from "@/lib/utils";
 
 export const metadata: Metadata = { title: "Plan" };
@@ -205,6 +205,21 @@ async function Plan({
                   { interval: "year", label: `${PRO_PRICES.year.label} a year` },
                 ]}
               />
+              <p className="mt-3 text-xs text-dim" data-testid="plan-legal">
+                Pro renews automatically until you cancel. By buying it you agree to the{" "}
+                <Link href="/terms" className="font-semibold underline">
+                  Terms
+                </Link>{" "}
+                and the{" "}
+                <Link href="/refund" className="font-semibold underline">
+                  Refund policy
+                </Link>
+                ; the{" "}
+                <Link href="/privacy" className="font-semibold underline">
+                  Privacy policy
+                </Link>{" "}
+                says what Paddle and we keep.
+              </p>
             </div>
           )}
           <Refunds />
@@ -228,7 +243,7 @@ function Refunds() {
       </p>
       <p className="mt-1">
         To ask for a refund, contact Paddle&apos;s order support at{" "}
-        <a href="https://paddle.net" className="underline" rel="noopener noreferrer">
+        <a href={PADDLE_LINKS.support} className="underline" rel="noopener noreferrer">
           paddle.net
         </a>
         {email ? (
@@ -238,7 +253,10 @@ function Refunds() {
           </>
         ) : (
           "."
-        )}
+        )}{" "}
+        <Link href="/refund" className="font-semibold underline">
+          Refund policy
+        </Link>
       </p>
     </div>
   );

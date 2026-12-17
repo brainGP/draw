@@ -72,6 +72,10 @@ function ConfirmForm({ username, onCancel }: { username: string | null; onCancel
         <li>Your username, profile and sign-in links</li>
         <li>Your place in every room; rooms you host end</li>
       </ul>
+      <p className="mt-3 text-sm text-dim" data-testid="delete-account-pro">
+        Paying for Pro? Cancel it in Plan first. Deleting your account doesn&apos;t stop Paddle from
+        renewing it.
+      </p>
       <Label htmlFor={ids.input} className="mt-5">
         Type <span className="font-mono">{word}</span> to confirm
       </Label>

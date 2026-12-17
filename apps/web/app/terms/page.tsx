@@ -1,10 +1,13 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { ContactLine, LegalPage } from "@/components/legal/legal-page";
+import { FREE_LIMITS, PRO_LIMITS, PRO_PRICES, REFUND_DAYS } from "@/lib/billing/plans";
+import { LEGAL_ENTITY, PADDLE_LINKS } from "@/lib/site/legal";
 
 export const metadata: Metadata = {
   title: "Terms of service",
-  description: "The rules for using DrawTogether: your account, your drawings, rooms and fair use.",
+  description:
+    "The rules for using DrawTogether: your account, your drawings, rooms, fair use and paying for Pro.",
   alternates: { canonical: "/terms" },
 };
 
@@ -15,9 +18,10 @@ export default function TermsPage() {
       title="Terms of service"
       intro={
         <p>
-          These terms are the agreement between you and DrawTogether when you use it. Using
-          DrawTogether means you accept them, so please read them. The short version: your drawings
-          are yours, be kind in rooms, and don&apos;t misuse the service.
+          These terms are the agreement between you and {LEGAL_ENTITY.name}{" "}
+          (&quot;DrawTogether&quot;, &quot;we&quot;), which runs DrawTogether. Using DrawTogether
+          means you accept them, so please read them. The short version: your drawings are yours, be
+          kind in rooms, don&apos;t misuse the service, and Pro is paid through Paddle.
         </p>
       }
     >
@@ -78,16 +82,72 @@ export default function TermsPage() {
           There are limits that keep it fair for everyone, like the number of canvases per account
           and people per room.
         </li>
+      </ul>
+
+      <h2>Free and Pro</h2>
+      <ul>
         <li>
-          DrawTogether is free today. If paid plans are added, their price and terms are shown
-          before you buy, and nothing is charged without your clear agreement.
+          DrawTogether is free to use. Free lets you keep {FREE_LIMITS.projects} canvases and host{" "}
+          {FREE_LIMITS.openRooms} rooms at once.
+        </li>
+        <li>
+          Pro raises that to {PRO_LIMITS.projects} canvases and {PRO_LIMITS.openRooms} rooms. It
+          costs {PRO_PRICES.month.label} a {PRO_PRICES.month.per} or {PRO_PRICES.year.label} a{" "}
+          {PRO_PRICES.year.per} in US dollars, plus any tax, and the checkout shows the full total
+          before you pay. There is no free trial.
+        </li>
+        <li>
+          Our order process is conducted by our online reseller Paddle.com. Paddle.com is the
+          Merchant of Record for all our orders. Paddle provides all customer service inquiries and
+          handles returns. Paddle&apos;s{" "}
+          <a href={PADDLE_LINKS.buyerTerms} rel="noopener noreferrer">
+            buyer terms
+          </a>{" "}
+          cover the payment itself; these terms cover what Pro gives you.
+        </li>
+        <li>
+          If you&apos;re under 18, you need a parent or guardian&apos;s permission to buy Pro.
         </li>
       </ul>
+
+      <h3>Renewal and canceling</h3>
+      <ul>
+        <li>
+          Pro renews automatically every month or every year, depending on what you chose, and
+          Paddle charges the payment method you have on file with it each time until you cancel.
+        </li>
+        <li>
+          You can cancel any time in <Link href="/settings/plan">Plan</Link> (Manage or cancel). Pro
+          then stays until the end of the time you paid for and doesn&apos;t renew.
+        </li>
+        <li>
+          If a renewal payment fails, Paddle tries again for a while. Pro stays for up to 30 days
+          after the payment was due; if it still doesn&apos;t go through, the subscription ends.
+        </li>
+        <li>
+          If the price of Pro changes, we tell you before your next renewal at the new price, so you
+          can cancel first if you want to.
+        </li>
+        <li>
+          When Pro ends for any reason, nothing you made is removed. Your account goes back to Free,
+          and only adding more waits until you&apos;re under Free&apos;s limits again.
+        </li>
+      </ul>
+
+      <h3>Refunds</h3>
+      <p>
+        Ask within {REFUND_DAYS} days of a payment and you get all of it back. A refund or a
+        chargeback ends Pro. The details, and how to ask, are in the{" "}
+        <Link href="/refund">refund policy</Link>. Rights you have under the law where you live,
+        such as a 14-day right to withdraw in the EU or the UK, always apply.
+      </p>
 
       <h2>Ending</h2>
       <p>
         You can stop any time and <Link href="/data-deletion">delete your account</Link> in Profile.
-        We may end or suspend accounts that seriously or repeatedly break these terms.
+        If you pay for Pro, cancel it in <Link href="/settings/plan">Plan</Link> first: deleting
+        your account doesn&apos;t stop Paddle from renewing it. We may end or suspend accounts that
+        seriously or repeatedly break these terms.
       </p>
 
       <h2>Liability</h2>
@@ -97,6 +157,13 @@ export default function TermsPage() {
         have by law that can&apos;t be limited.
       </p>
 
+      <h2>The law that applies</h2>
+      <p>
+        These terms are governed by the laws of {LEGAL_ENTITY.governingLaw}. If you live somewhere
+        whose consumer law gives you more protection, that protection still applies, and you can
+        bring a claim where you live.
+      </p>
+
       <h2>Changes</h2>
       <p>
         If these terms change, we update the date at the top, and let you know before important
@@ -104,6 +171,10 @@ export default function TermsPage() {
       </p>
       <p>
         How we handle your data is in the <Link href="/privacy">privacy policy</Link>.
+      </p>
+      <h2>Who we are</h2>
+      <p>
+        DrawTogether is run by {LEGAL_ENTITY.name}, {LEGAL_ENTITY.address}.
       </p>
       <ContactLine before="Questions? Write to " />
     </LegalPage>

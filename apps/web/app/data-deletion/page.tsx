@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { ContactLine, LegalPage } from "@/components/legal/legal-page";
+import { PADDLE_LINKS } from "@/lib/site/legal";
 
 export const metadata: Metadata = {
   title: "Delete your data",
@@ -22,6 +23,17 @@ export default function DataDeletionPage() {
         </p>
       }
     >
+      <h2>Paying for Pro? Cancel it first</h2>
+      <p>
+        Deleting your account doesn&apos;t stop Paddle from renewing Pro. Cancel it first in{" "}
+        <Link href="/settings/plan">Plan</Link> (Manage or cancel). If you&apos;ve already deleted
+        your account, cancel at{" "}
+        <a href={PADDLE_LINKS.support} rel="noopener noreferrer">
+          paddle.net
+        </a>{" "}
+        with the email address on your Paddle receipt.
+      </p>
+
       <h2>Delete your account</h2>
       <ol>
         <li>
@@ -50,8 +62,9 @@ export default function DataDeletionPage() {
       </ul>
       <p>
         Strokes you drew on other people&apos;s canvases in a room stay part of their drawing,
-        without your name. Copies in database backups, if any, are gone when those backups expire.
-        Deleting can&apos;t be undone.
+        without your name. If you bought Pro, we keep the record of that subscription for refunds,
+        disputes, tax and accounting. Copies in database backups, if any, are gone when those
+        backups expire. Deleting can&apos;t be undone.
       </p>
 
       <h2>Signed in with Facebook?</h2>

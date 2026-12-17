@@ -9,8 +9,8 @@ import { contactEmail, LEGAL_LINKS, LEGAL_UPDATED } from "@/lib/site/legal";
 import { cn } from "@/lib/utils";
 
 /**
- * The privacy policy, terms and data-deletion pages: one readable column on a card, the
- * brand on top and links between the three at the bottom. Text styles come from the shared
+ * The privacy policy, terms, refund policy and data-deletion pages: one readable column on
+ * a card, the brand on top and links between them at the bottom. Text styles come from the shared
  * typography; `prose` rules below only space out headings, paragraphs and lists.
  */
 export function LegalPage({

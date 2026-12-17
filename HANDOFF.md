@@ -150,6 +150,14 @@ This work has had no independent review yet.
        7. Test cards: Paddle's sandbox docs. A refund in Paddle should also cancel the
           subscription there, or Paddle keeps charging; the app takes Pro away on the approved
           refund either way.
+     - Legal pages: `/terms`, `/refund` (refund policy) and `/privacy` cover Pro, Paddle as
+       Merchant of Record and the services that process data; they are linked from every
+       footer (`LEGAL_LINKS` in `lib/site/legal.ts`, also the sitemap) and from the plan page's
+       buy section. They are drafts, not legal advice. Before going live, fill in
+       `LEGAL_ENTITY` in `lib/site/legal.ts` (legal name as registered with Paddle, address,
+       governing law; the placeholders show on the pages), set `CONTACT_EMAIL`, and add the
+       email provider to `/privacy` before reminder emails are switched on. Paddle's seller
+       policy guidance asks for a refund window of 14 to 90 days; `REFUND_DAYS` is 7.
      - Before going live: Paddle's domain review wants pricing, Terms (with the business name),
        Refund Policy and Privacy pages reachable from the site's navigation; then live keys,
        live prices and the live webhook destination. The CSP's Paddle hosts come from Paddle's

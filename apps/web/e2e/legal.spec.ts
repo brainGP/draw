@@ -2,16 +2,18 @@ import { expect, test } from "./fixtures";
 
 /**
  * The privacy policy, terms and data-deletion pages (the URLs given to Facebook and Apple),
- * and deleting an account from Profile the way /data-deletion describes.
+ * the refund policy (for Paddle), and deleting an account from Profile the way
+ * /data-deletion describes.
  */
 
-test("privacy, terms and data deletion are public, linked and listed", async ({
+test("privacy, terms, refunds and data deletion are public, linked and listed", async ({
   page,
   request,
 }) => {
   for (const [path, heading] of [
     ["/privacy", "Privacy policy"],
     ["/terms", "Terms of service"],
+    ["/refund", "Refund policy"],
     ["/data-deletion", "Delete your data"],
   ] as const) {
     const res = await page.goto(path);
@@ -22,7 +24,7 @@ test("privacy, terms and data deletion are public, linked and listed", async ({
     await expect(page.locator('meta[name="robots"][content*="noindex"]')).toHaveCount(0);
   }
   const sitemap = await (await request.get("/sitemap.xml")).text();
-  for (const p of ["/privacy", "/terms"]) expect(sitemap).toContain(p);
+  for (const p of ["/privacy", "/terms", "/refund"]) expect(sitemap).toContain(p);
   // Reached from the privacy policy and terms, not listed on its own.
   expect(sitemap).not.toContain("/data-deletion");
 
@@ -32,6 +34,11 @@ test("privacy, terms and data deletion are public, linked and listed", async ({
     .getByRole("link", { name: "Privacy" })
     .click();
   await expect(page).toHaveURL(/\/privacy$/);
+  await page
+    .getByRole("navigation", { name: "Legal" })
+    .getByRole("link", { name: "Refunds" })
+    .click();
+  await expect(page).toHaveURL(/\/refund$/);
   await page.goto("/login");
   await expect(page.getByRole("link", { name: "Terms" })).toHaveAttribute("href", "/terms");
 });
@@ -68,7 +75,14 @@ test("an account is deleted from Profile, with everything in it", async ({
 });
 
 test("login, the legal pages and an invite card lead back home", async ({ page }) => {
-  for (const path of ["/login", "/privacy", "/terms", "/data-deletion", "/room/ABCD2345"]) {
+  for (const path of [
+    "/login",
+    "/privacy",
+    "/terms",
+    "/refund",
+    "/data-deletion",
+    "/room/ABCD2345",
+  ]) {
     await page.goto(path);
     await page.getByRole("link", { name: "Home", exact: true }).first().click();
     await expect(page, path).toHaveURL((u) => u.pathname === "/");

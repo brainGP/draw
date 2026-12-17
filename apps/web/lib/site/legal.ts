@@ -1,5 +1,22 @@
-/** When the privacy policy, terms and deletion instructions last changed (shown on the pages). */
-export const LEGAL_UPDATED = "December 13, 2026";
+/** When the privacy policy, terms, refund policy and deletion instructions last changed. */
+export const LEGAL_UPDATED = "December 17, 2026";
+
+/**
+ * Who runs DrawTogether and sells Pro, as the terms, privacy policy and refund policy name
+ * them. Paddle's domain review checks that the terms name the seller exactly as registered
+ * with Paddle (a company, or a sole trader's own legal name).
+ *
+ * TODO(owner): replace the bracketed placeholders before Pro goes on sale. They show on the
+ * pages as written, so a missed one is easy to spot.
+ */
+export const LEGAL_ENTITY = {
+  /** The legal name registered with Paddle. */
+  name: "[LEGAL BUSINESS NAME]",
+  /** Registered or postal address, one line. */
+  address: "[REGISTERED ADDRESS]",
+  /** The country whose law governs the terms, e.g. "Mongolia". */
+  governingLaw: "[COUNTRY]",
+} as const;
 
 /**
  * The legal pages linked in footers and listed in the sitemap. /data-deletion still exists
@@ -9,7 +26,16 @@ export const LEGAL_UPDATED = "December 13, 2026";
 export const LEGAL_LINKS = [
   { href: "/privacy", label: "Privacy" },
   { href: "/terms", label: "Terms" },
+  { href: "/refund", label: "Refunds" },
 ] as const;
+
+/** Paddle's own pages for buyers (Paddle sells Pro as merchant of record). */
+export const PADDLE_LINKS = {
+  buyerTerms: "https://www.paddle.com/legal/buyer-terms",
+  privacy: "https://www.paddle.com/legal/privacy",
+  /** Paddle's order support: receipts, refunds and payment questions. */
+  support: "https://paddle.net",
+} as const;
 
 /**
  * The address people can write to about their data, from CONTACT_EMAIL. Optional: without
