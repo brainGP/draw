@@ -210,6 +210,7 @@ export class RoomConnection {
     this.es = es;
     const on = (type: string, fn: (data: unknown) => void) =>
       es.addEventListener(type, (e) => {
+        if (this.closed || this.es !== es) return; // a queued event from an older connection
         try {
           fn(JSON.parse((e as MessageEvent<string>).data));
         } catch (err) {
@@ -262,7 +263,7 @@ export class RoomConnection {
     });
 
     es.onerror = () => {
-      if (this.closed) return;
+      if (this.closed || this.es !== es) return;
       // EventSource retries by itself while the connection is merely dropped (CONNECTING);
       // an HTTP error closes it for good and we decide.
       if (es.readyState === EventSource.CLOSED) {

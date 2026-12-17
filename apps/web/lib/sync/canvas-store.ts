@@ -1,12 +1,12 @@
 import "server-only";
 import { trusted, Types, type ClientSession } from "mongoose";
 import * as Y from "yjs";
-import { inspectDocumentState } from "@drawtogether/engine";
+import { inspectDocumentState, mergeDocumentUpdates } from "@drawtogether/engine";
 import { ApiError } from "@/lib/api/errors";
 import { gateOwner } from "@/lib/billing/gate";
 import {
-  assertLayersAllowed,
   LAYER_FLOOR,
+  assertLayersAllowed,
   layerLimitError,
   ownerLayerLimit,
 } from "@/lib/billing/layers";
@@ -44,8 +44,20 @@ import { validateStoredState } from "./canvas-validation";
  *   Valid grandfathered canvases keep their content and accept non-increasing changes.
  *   Malformed baselines are read-only for separately approved recovery, never auto-repaired.
  *
- * C2-A does not establish production resource budgets. Full-history materialization still
- * needs F6 measurement and approval before production activation (no invented defaults).
+ * Room history budget (F6): before any room append or rewrite unpacks and merges history,
+ * the stored rows are counted and sized in the database (`roomHistorySize`). An append past
+ * `ROOM_HISTORY_BUDGET` is refused with 413 CANVAS_HISTORY_TOO_LARGE and stores nothing. The
+ * merged result is checked again, because packed rows expand. The values are provisional and
+ * need owner approval for production; they bound one canvas, not aggregate concurrency across
+ * canvases. Compaction and archive packing are checked against `ROOM_REWRITE_CEILING` instead,
+ * a separate, higher limit: a rewrite runs once per canvas (not per stroke) and only shrinks
+ * history, so a canvas over the append budget can still be compacted on read and packed by
+ * maintenance, which may bring it back under the budget. Past the ceiling a rewrite is skipped.
+ *
+ * Update-path compaction: an append that leaves more than COMPACT_AT rows compacts the canvas
+ * right after its own transaction commits (never inside it), and, when compaction declines,
+ * tries again only every COMPACT_RETRY_EVERY rows, so a long live session doesn't wait for
+ * someone to reopen the canvas and concurrent strokes don't all retry the same rewrite.
  */
 
 /** A stored canvas must fit in one MongoDB document (16 MB) with room to spare. */
@@ -54,6 +66,38 @@ export const MAX_STORED_BYTES = 15_000_000;
 export const COMPACT_AT = 200;
 /** A merged canvas larger than this stays in pieces (a document is at most 16 MB). */
 const COMPACT_MAX_BYTES = 12_000_000;
+/** After a declined update-path compaction, appends try again this many rows later. */
+export const COMPACT_RETRY_EVERY = 50;
+
+/**
+ * Whole-history budget for one room canvas, checked before history is unpacked or merged.
+ * Every append merges and validates the whole canvas, so its cost follows the total drawing,
+ * not the row count (compaction cuts rows, not content). The `hostroom` F6 probe (8 players
+ * on one host-owned canvas, M2, local MongoDB) measured append p99 61 ms at 0.07 MB stored,
+ * 1.0 s at 1.8 MB and 5.2 s (max 7.5 s, heap peaks over 1 GB) at 3.3 MB. So stored bytes are
+ * capped near 2 MB; `maxMergedBytes` bounds the merged Yjs update after packed rows expand, and
+ * `maxRows` stays a backstop for histories that compaction declines.
+ * PROVISIONAL (owner approval pending). Mutable only so tests can lower it; production code
+ * never writes it. The real fix (validate only the incoming update) needs separate approval.
+ */
+export const ROOM_HISTORY_BUDGET = {
+  maxRows: 10_000,
+  maxStoredBytes: 2_000_000,
+  maxMergedBytes: 3_000_000,
+};
+
+/**
+ * Size ceiling for a room rewrite (compaction, archive packing), checked before history is
+ * unpacked or merged. Deliberately separate from, and higher than, `ROOM_HISTORY_BUDGET`: with
+ * the rewrite tied to the append budget, a canvas over it could never be compacted or packed
+ * again, so it stayed over the budget for good. A rewrite merges once and only shrinks history,
+ * so these are the pre-2 MB room limits; nothing rewritten can exceed `COMPACT_MAX_BYTES`.
+ * Mutable only so tests can lower it; production code never writes it.
+ */
+export const ROOM_REWRITE_CEILING = {
+  maxStoredBytes: 24_000_000,
+  maxMergedBytes: 32_000_000,
+};
 
 type LeanUpdate = {
   _id: Types.ObjectId;
@@ -91,7 +135,7 @@ async function mergeRows(rows: LeanUpdate[]): Promise<Uint8Array> {
   try {
     const parts = await Promise.all(rows.map(rowUpdate));
     if (parts.length === 0) return Y.mergeUpdates([]);
-    return parts.length === 1 ? parts[0] : Y.mergeUpdates(parts);
+    return mergeDocumentUpdates(parts);
   } catch {
     throw recoveryRequired();
   }
@@ -103,6 +147,38 @@ function recoveryRequired() {
     "CANVAS_RECOVERY_REQUIRED",
     "This canvas needs recovery and is read-only. Its saved artwork is unchanged.",
   );
+}
+
+/** Row count and stored bytes of a room history, computed in the database (no bytes moved). */
+async function roomHistorySize(
+  projectId: Types.ObjectId,
+  session?: ClientSession,
+): Promise<{ rows: number; bytes: number }> {
+  const [size] = await CanvasUpdate.aggregate<{ rows: number; bytes: number }>([
+    { $match: { projectId } },
+    { $group: { _id: null, rows: { $sum: 1 }, bytes: { $sum: { $binarySize: "$update" } } } },
+  ]).session(session ?? null);
+  return { rows: size?.rows ?? 0, bytes: size?.bytes ?? 0 };
+}
+
+function historyTooLarge() {
+  return new ApiError(
+    413,
+    "CANVAS_HISTORY_TOO_LARGE",
+    "This canvas has too much history to take more changes. Its saved artwork is unchanged.",
+  );
+}
+
+/** Refuses (before any unpack/merge) a history past the budget; `rows` counts the append. */
+function assertHistoryWithinBudget(size: { rows: number; bytes: number }) {
+  if (size.rows > ROOM_HISTORY_BUDGET.maxRows || size.bytes > ROOM_HISTORY_BUDGET.maxStoredBytes) {
+    throw historyTooLarge();
+  }
+}
+
+/** Whether the append that left `rowsAfter` rows should compact afterwards. */
+export function compactsAfterAppend(rowsAfter: number): boolean {
+  return rowsAfter > COMPACT_AT && (rowsAfter - COMPACT_AT - 1) % COMPACT_RETRY_EVERY === 0;
 }
 
 function roomRows(projectId: Types.ObjectId, session?: ClientSession) {
@@ -150,8 +226,14 @@ async function roomRewrite<T>(
   const roomId = hint.roomId;
   return inTxn(async (session) => {
     await gateRoomCanvas(hint.ownerId, projectId, roomId, session, true);
+    // Rewrites only shrink history; skip (rather than refuse) one too large to merge safely.
+    // The ceiling is not the append budget, so a canvas over the budget can still shrink.
+    // A row-count overrun alone is exactly what compaction fixes, so it doesn't skip.
+    const size = await roomHistorySize(projectId, session);
+    if (size.bytes > ROOM_REWRITE_CEILING.maxStoredBytes) return null;
     const rows = await roomRows(projectId, session);
     const state = await mergeRows(rows);
+    if (state.byteLength > ROOM_REWRITE_CEILING.maxMergedBytes) return null;
     if (rows.length) validateStoredState(state);
     if (rows.length && inspectDocumentState(state).emptyCleanup === "preserve") return null;
     return fn(rows, state, session, roomId);
@@ -168,9 +250,10 @@ export function assertNoNewLayers(before: Uint8Array, after: Uint8Array, what: s
 /* ------------------------------------------------------------------ reads */
 
 /** A solo canvas's server copy (raw Yjs update) and its revision, or null before its first save. */
-export async function readSoloCanvas(projectId: Types.ObjectId) {
+export async function readSoloCanvas(projectId: Types.ObjectId, session?: ClientSession) {
   const row = await CanvasDoc.findById(projectId)
     .select({ codec: 1, state: 1, rev: 1 })
+    .session(session ?? null)
     .lean<StoredCanvas>();
   if (!row) return null;
   let state: Uint8Array;
@@ -219,16 +302,22 @@ export async function assertCanvasReadable(projectId: Types.ObjectId): Promise<v
   if (rows.length) validateStoredState(await mergeRows(rows));
 }
 
-/** Automatic retention decisions must also preserve readable but unaccounted-for content. */
+/**
+ * Automatic retention decisions must also preserve readable but unaccounted-for content.
+ * Pass the deletion transaction's `session` so the classification reads the same snapshot
+ * as the delete that acts on it (lib/projects/service.ts `deleteProjectForGood`).
+ */
 export async function canvasCleanupStatus(
   projectId: Types.ObjectId,
+  session?: ClientSession,
 ): Promise<"empty" | "drawing" | "preserve"> {
   const project = await Project.findById(projectId)
     .select({ roomId: 1 })
+    .session(session ?? null)
     .lean<{ roomId?: Types.ObjectId | null }>();
   if (!project) return "preserve";
-  if (project.roomId) return roomCanvasCleanupStatus(projectId);
-  const current = await readSoloCanvas(projectId);
+  if (project.roomId) return roomCanvasCleanupStatus(projectId, session);
+  const current = await readSoloCanvas(projectId, session);
   return current ? inspectDocumentState(current.state).emptyCleanup : "empty";
 }
 
@@ -245,8 +334,9 @@ export async function knownRoomOpIds(projectId: unknown, ids: string[]): Promise
 /** Readable, known drawing and proven empty are deliberately different decisions. */
 export async function roomCanvasCleanupStatus(
   projectId: Types.ObjectId,
+  session?: ClientSession,
 ): Promise<"empty" | "drawing" | "preserve"> {
-  const rows = await roomRows(projectId);
+  const rows = await roomRows(projectId, session);
   if (!rows.length) return "empty";
   const state = await mergeRows(rows);
   const inspected = inspectDocumentState(state);
@@ -327,14 +417,21 @@ export async function saveSoloState(a: {
         return res.matchedCount === 1 ? current.rev + 1 : null;
       };
       try {
-        const rev =
-          after > before && after > LAYER_FLOOR
-            ? await inTxn(async (session) => {
-                const limit = await ownerLayerLimit(a.ownerId, session);
-                if (after > limit) throw layerLimitError(limit, after);
-                return write(session);
-              })
-            : await write();
+        // Even drawing-only saves must serialize with permanent deletion. CAS still
+        // rejects a stale snapshot; the next outer attempt reloads and validates it.
+        const rev = await inTxn(async (session) => {
+          if (after > before && after > LAYER_FLOOR) {
+            const limit = await ownerLayerLimit(a.ownerId, session);
+            if (after > limit) throw layerLimitError(limit, after);
+          }
+          const exists = await Project.updateOne(
+            { _id: a.projectId, ownerId: a.ownerId, roomId: null, deletedAt: null },
+            { $inc: { canvasWriteRevision: 1 } },
+            { session, timestamps: false },
+          );
+          if (!exists.matchedCount) throw ApiError.notFound("Canvas not found");
+          return write(session);
+        });
         if (rev !== null) return rev;
       } catch (err) {
         if ((err as { code?: number }).code === 11000) continue; // another device saved first
@@ -349,6 +446,8 @@ export async function saveSoloState(a: {
  * Appends a change to a room canvas (the caller has checked who may draw and authorship).
  * Every change is validated and counted in an owner-gated transaction, including drawing
  * and dependency resolution. Every retry reloads state; a rejection appends nothing.
+ * The history budget is checked in the database before any history is unpacked or merged.
+ * Past COMPACT_AT rows the append compacts afterwards (see `compactsAfterAppend`).
  */
 export async function appendRoomUpdate(a: {
   projectId: Types.ObjectId;
@@ -358,7 +457,7 @@ export async function appendRoomUpdate(a: {
   update: Uint8Array;
   opIds: string[];
 }): Promise<string> {
-  return runCanvasWrite("gated", "appendRoomUpdate", async () => {
+  const appended = await runCanvasWrite("gated", "appendRoomUpdate", async () => {
     const row = {
       projectId: a.projectId,
       roomId: a.roomId,
@@ -368,14 +467,28 @@ export async function appendRoomUpdate(a: {
     };
     return inTxn(async (session) => {
       const limit = await gateRoomCanvas(a.ownerId, a.projectId, a.roomId, session);
+      const size = await roomHistorySize(a.projectId, session);
+      assertHistoryWithinBudget({
+        rows: size.rows + 1,
+        bytes: size.bytes + a.update.byteLength,
+      });
       const rows = await roomRows(a.projectId, session);
       const state = rows.length ? await mergeRows(rows) : null;
+      if (state && state.byteLength > ROOM_HISTORY_BUDGET.maxMergedBytes) throw historyTooLarge();
       const { before, after } = layersBeforeAfter(state, a.update);
       if (after > before && after > limit) throw layerLimitError(limit, after);
       const [doc] = await CanvasUpdate.create([row], { session });
-      return doc._id.toString();
+      return { id: doc._id.toString(), rowsAfter: rows.length + 1 };
     });
   });
+  // Outside the append transaction: the stroke is already stored, and compaction takes the
+  // same owner gate in its own transaction. Best effort; a failure leaves history as it was.
+  if (compactsAfterAppend(appended.rowsAfter)) {
+    await compactRoomCanvas(a.projectId).catch((err) =>
+      console.error("[sync] compaction skipped", err instanceof Error ? err.name : err),
+    );
+  }
+  return appended.id;
 }
 
 const prepared = new WeakSet<object>();
@@ -388,7 +501,7 @@ export type CanvasCopy = {
   readonly rawBytes: number;
 };
 
-/** Reads a canvas for a duplicate; null when it has no artwork or is too big to copy. */
+/** Reads a canvas for a duplicate; null only when empty. Oversize/recovery failures reject. */
 export async function prepareCanvasCopy(from: {
   _id: unknown;
   roomId?: unknown;
@@ -396,7 +509,7 @@ export async function prepareCanvasCopy(from: {
   const state = await canvasState(from);
   if (Y.decodeUpdate(state).structs.length === 0) return null;
   const { codec, bytes } = await packState(state);
-  if (bytes.byteLength > MAX_STORED_BYTES) return null;
+  if (bytes.byteLength > MAX_STORED_BYTES) throw tooBig();
   const copy: CanvasCopy = Object.freeze({
     layers: layersOf(state),
     codec,
@@ -412,16 +525,25 @@ export async function prepareCanvasCopy(from: {
  * against the new owner's limit in its transaction (lib/projects/service.ts, with
  * `assertCopyAllowed`) before calling this; the bytes written are the ones counted.
  */
-export async function writeCanvasCopy(copy: CanvasCopy, to: Types.ObjectId): Promise<boolean> {
+export async function writeCanvasCopy(
+  copy: CanvasCopy,
+  to: Types.ObjectId,
+  session?: ClientSession,
+): Promise<boolean> {
   if (!prepared.has(copy)) throw new Error("writeCanvasCopy: not a prepared copy");
   return runCanvasWrite("gated", "writeCanvasCopy", async () => {
-    await CanvasDoc.create({
-      _id: to,
-      codec: copy.codec,
-      state: copy.bytes,
-      rawBytes: copy.rawBytes,
-      rev: 1,
-    });
+    await CanvasDoc.create(
+      [
+        {
+          _id: to,
+          codec: copy.codec,
+          state: copy.bytes,
+          rawBytes: copy.rawBytes,
+          rev: 1,
+        },
+      ],
+      { session },
+    );
     return true;
   });
 }

@@ -64,6 +64,8 @@ const ProjectSchema = new Schema(
     // "Recently opened" is per user: see models/ProjectOpen.ts (not stored on the project).
     /** Soft delete. Non-null = in "Recently deleted". */
     deletedAt: { type: Date, default: null },
+    /** Save/open lifecycle fence: conflicts with deletion without changing activity timestamps. */
+    canvasWriteRevision: { type: Number, default: 0 },
     /**
      * F8: set once, the first time any authorized device saves artwork for this project
      * LOCALLY (Phase 3 saves only on the device). It means "a drawing exists somewhere",

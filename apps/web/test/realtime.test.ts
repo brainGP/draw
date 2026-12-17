@@ -179,6 +179,33 @@ describe("Redis outage", () => {
 });
 
 describe("presence in Redis", () => {
+  it("retries a failed leave and leaves a second connection of the same user online", async () => {
+    const one = instance();
+    const user = "4".repeat(24);
+    const a = await joinPresence(ROOM_A, user, one);
+    const b = await joinPresence(ROOM_A, user, one);
+    vi.spyOn(one.transport, "command").mockRejectedValueOnce(new Error("temporary disconnect"));
+    await expect(a.leave()).rejects.toThrow("temporary disconnect");
+    await Promise.all([a.leave(), a.leave()]);
+    expect(await onlineKeys(ROOM_A, one)).toEqual([b.key]);
+    await a.beat(); // a closed handle cannot reappear
+    expect(await onlineKeys(ROOM_A, one)).toEqual([b.key]);
+    await b.leave();
+    vi.restoreAllMocks();
+  });
+
+  it("retries offline announcement after removal without removing a new connection", async () => {
+    const one = instance();
+    const a = await joinPresence(ROOM_B, "5".repeat(24), one);
+    vi.spyOn(one, "publish").mockRejectedValueOnce(new Error("publish interrupted"));
+    await expect(a.leave()).rejects.toThrow("publish interrupted");
+    const b = await joinPresence(ROOM_B, "5".repeat(24), one);
+    await a.leave();
+    expect(await onlineKeys(ROOM_B, one)).toEqual([b.key]);
+    await b.leave();
+    vi.restoreAllMocks();
+  });
+
   it("joins, lists and leaves across instances, announcing each once", async () => {
     const one = instance();
     const two = instance();

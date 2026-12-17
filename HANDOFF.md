@@ -1,0 +1,103 @@
+# DrawTogether handoff (2026-12-17)
+
+For whoever continues this work, human or AI. Where this file and the code disagree, trust the code.
+Older design docs in `docs/` describe some plans that were never built.
+
+## Project
+
+npm workspaces monorepo, Node 22.15 or later:
+
+- `apps/web`: Next.js on Vercel, with MongoDB Atlas and Upstash Redis. It owns everything that is saved.
+- `apps/realtime`: a WebSocket service on Fly.io for live previews. It has no database access.
+- `packages/engine`: the drawing engine and the Yjs document format.
+
+Read `apps/web/AGENTS.md` before changing Next.js code.
+
+## Rules (set by the owner)
+
+- The owner handles Git. Don't stage, commit, push, reset, stash or clean unless they ask for it.
+- Never deploy. Don't change Vercel, Fly, Upstash or MongoDB settings, or any environment variable.
+- Never connect to production data for tests, and never run a script with `--apply`.
+- Never print, commit or document secrets. Real credentials stay in ignored `.env` files.
+- Don't install packages or change lockfiles without approval.
+- Don't remove or weaken tests, assertions or timing limits to get a pass.
+- Keep authentication, authorization, room isolation and rate limits as strict as they are.
+- Don't start C3 (billing data model, Paddle) without separate approval.
+- Pro stays at 64 layers until the low-end device benchmark passes and the owner approves a change.
+- Port 3000 is the owner's dev server. Stop only processes you started.
+
+## Done
+
+### C1: plan limits (committed in `50605b9`)
+
+| Limit         | Free | Pro | Enforced                        |
+| ------------- | ---- | --- | ------------------------------- |
+| Canvases      | 100  | 300 | yes                             |
+| Open rooms    | 5    | 15  | yes                             |
+| Layers        | 64   | 64  | yes (C2)                        |
+| Collaborators | 50   | 100 | 50 for everyone; Pro's isn't on |
+
+- Code: `apps/web/lib/billing/` (`plans`, `entitlements`, `gate`, `clock`, `layers`).
+- Nothing sells or grants Pro yet. Anything missing or malformed counts as Free.
+- Pro is decided at one moment inside each transaction attempt, and every retry decides again. An
+  addition that commits after Pro ends still stands. No commit-time limit is promised.
+- Downgrades never delete or lock anything. They only block new additions.
+- Restoring from Recently deleted needs a free canvas slot.
+- Rooms past `expiresAt` count as gone and can't be revived through the room code.
+
+### C2: canvas storage and layer limits (committed in `50605b9`)
+
+- `apps/web/lib/sync/canvas-store.ts` is the only writer of canvas state. Lint rules, Mongoose hooks
+  and command monitoring in tests enforce that.
+- Every solo save and every room update is validated and counted exactly, so the earlier gap (a
+  hand-made room update bringing back deleted layers) is closed.
+- A canvas already over the limit keeps its layers and keeps saving. Only added layers are refused.
+- Details: `docs/perf/C2A_STABILIZATION.md`.
+
+### After C2 (new in the commit that adds this file)
+
+- **Lifecycle:** safe permanent deletion with retries, stale saves can't bring back deleted canvases,
+  all-or-nothing duplicates, and account deletion no longer revives expired rooms.
+  Details: `docs/perf/C2_LIFECYCLE_INTEGRITY.md`.
+- **F6 performance:** faster history merging, less memory held by compressed rows, and a fixed
+  observer leak. Details: `docs/perf/F6_AUDIT.md` and `docs/perf/F6_IMPLEMENTATION.md`.
+
+This work has had no independent review yet.
+
+## Open follow-ups
+
+1. **Review the lifecycle and F6 work** (read-only) before it reaches `main`.
+2. **Room history cost (F6).** Every room update still reloads the canvas's whole history under the
+   owner's gate (5,001 rows, four simultaneous updates: up to 937 ms). Now in `canvas-store.ts`:
+   `ROOM_HISTORY_BUDGET` refuses an append past 10,000 rows, 2 MB stored or 3 MB merged with
+   413 `CANVAS_HISTORY_TOO_LARGE` before history is fetched or merged, and appends past
+   `COMPACT_AT` compact right after they commit (retrying every `COMPACT_RETRY_EVERY` rows).
+   The `hostroom` probe in `load/f6-audit.load.ts` (8 players, M2) showed that cost follows the
+   total drawing, not rows: append p99 61 ms at 0.07 MB stored, 1.0 s at 1.8 MB, 5.2 s at 3.3 MB.
+   **The budget values are provisional and need the owner's approval for production**: a room
+   canvas already over 2 MB stored stops taking strokes (its artwork stays readable). Compaction
+   and archive packing check the separate `ROOM_REWRITE_CEILING` (24 MB stored, 32 MB merged), so
+   such a canvas can still shrink and take strokes again once it fits. The real fix,
+   validating only the incoming update against a stored snapshot, is still out of scope.
+3. **Room reset script.** `apps/web/scripts/db-rooms-reset-expiry.mjs --apply` reopens rooms that have
+   already closed, which breaks the C1 rule. Add a filter or accept it as a one-time exception, and
+   repeat the dry run right before using it.
+4. **Known limits of the lifecycle work:** old orphaned data isn't cleaned up, late thumbnail uploads
+   can leave files behind, canvases with deleted content may never be compacted, and the "unsent
+   changes" marker is shared between browser tabs.
+5. **Small items:** the normal Recently deleted banner says "for 30 days" where "at least 30 days" is
+   accurate, and `quota-meter.tsx` can report `aria-valuenow` above `aria-valuemax`.
+6. **C3, not started.** Trials need a decision first: `PLAN_IDS` has no trial plan, so one would be
+   rejected. Paddle eligibility, refund policy, data retention and the email provider are also open.
+
+## Checks
+
+Run from the repository root:
+
+```sh
+npm run check                # types, lint, formatting, unit and API tests
+npm run test:e2e -w web      # browser tests, about 15 minutes, needs a production build first
+```
+
+Tests start their own local MongoDB and Redis. Production builds read environment variables, so point
+them at a local address; `docs/perf/C2_LIFECYCLE_INTEGRITY.md` has the exact guarded build command.
