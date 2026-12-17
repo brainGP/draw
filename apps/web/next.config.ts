@@ -3,10 +3,14 @@ import { realtimeOrigin, securityHeaders } from "./lib/security/headers";
 
 // Helmet-style security headers, CSP included (lib/security/headers.ts). The realtime
 // service (REALTIME_URL, set at build time) is the one other host the page may connect to.
-const headers = securityHeaders({
+const headerOptions = {
   dev: process.env.NODE_ENV === "development",
   realtime: realtimeOrigin(process.env.REALTIME_URL),
-});
+};
+const headers = securityHeaders(headerOptions);
+// The checkout page (/pay) alone may load Paddle.js and its frame. Listed after the general
+// set, so its headers replace the general ones of the same name on that path.
+const checkoutHeaders = securityHeaders({ ...headerOptions, checkout: true });
 
 const nextConfig: NextConfig = {
   cacheComponents: true,
@@ -31,7 +35,10 @@ const nextConfig: NextConfig = {
     return [{ source: "/lobby", destination: "/canvas", permanent: true }];
   },
   async headers() {
-    return [{ source: "/:path*", headers }];
+    return [
+      { source: "/:path*", headers },
+      { source: "/pay", headers: checkoutHeaders },
+    ];
   },
 };
 

@@ -5,7 +5,8 @@ import { PAID_PLANS } from "@/lib/billing/plans";
  * How a subscription row stands (lib/billing/subscriptions.ts):
  * - `active`: the period is paid and may renew;
  * - `canceled`: it won't renew, but Pro stays until `endsAt`;
- * - `revoked`: no Pro from this row at all (refund, chargeback, a grant taken back).
+ * - `revoked`: no Pro from this row at all (refund, chargeback, a grant taken back). A
+ *   provider's row stays revoked: later reports about it can't give its Pro back.
  */
 export const SUBSCRIPTION_STATUSES = ["active", "canceled", "revoked"] as const;
 export type SubscriptionStatus = (typeof SUBSCRIPTION_STATUSES)[number];
@@ -44,10 +45,16 @@ const SubscriptionSchema = new Schema(
     /** Pro from this row starts at `startsAt` (inclusive) and ends at `endsAt` (exclusive). */
     startsAt: { type: Date, required: true },
     endsAt: { type: Date, required: true },
-    /** The provider's name, lowercase (e.g. a future "paddle" or "qpay"). Null unless `source` is provider. */
+    /** The provider's name, lowercase (e.g. "paddle"). Null unless `source` is provider. */
     provider: { type: String, default: null, maxlength: 32 },
     /** The provider's own id for this subscription. Null unless `source` is provider. */
     externalId: { type: String, default: null, maxlength: 200 },
+    /**
+     * When the provider's newest applied report about this row happened (its own event time).
+     * Reports can arrive out of order; an older one never overwrites a newer one. Null unless
+     * `source` is provider, and on provider rows recorded without an event time.
+     */
+    providerEventAt: { type: Date, default: null },
   },
   // Indexes are created by `npm run db:indexes`, never on connect (production safety).
   { timestamps: true, collection: "subscriptions", autoIndex: false },

@@ -22,11 +22,14 @@ import { isPaidPlan, type PaidPlan } from "./plans";
  * from before subscriptions, or Pro set directly). The first row recorded for someone whose
  * snapshot still gives Pro also stores that Pro as a `legacy` row, so it isn't lost.
  *
- * Nothing sells Pro yet and nothing here charges anyone: no prices, no payment details. A
- * payment provider (step 3) reports into `recordSubscription` with `source: "provider"`.
+ * Nothing here charges anyone: no prices, no payment details. A payment provider (step 3:
+ * Paddle, lib/billing/paddle/) reports into `recordSubscription` with `source: "provider"`.
+ * Its reports can arrive out of order, so each carries the time it happened (`eventAt`) and
+ * an older one never overwrites a newer one. A provider's row that was revoked (a refund or
+ * a chargeback) stays revoked: later reports about the same subscription don't give it back.
  */
 
-/** Lowercase provider names, e.g. a future "paddle" or "qpay". */
+/** Lowercase provider names, e.g. "paddle". */
 const PROVIDER_NAME = /^[a-z][a-z0-9_-]{0,31}$/;
 const EXTERNAL_ID_MAX = 200;
 const RECORDABLE_STATUSES: readonly SubscriptionStatus[] = ["active", "canceled", "revoked"];
@@ -42,11 +45,23 @@ export type SubscriptionInput = {
   endsAt: Date;
 } & (
   | { source: "manual"; provider?: null; externalId?: null }
-  | { source: "provider"; provider: string; externalId: string }
+  | {
+      source: "provider";
+      provider: string;
+      externalId: string;
+      /** When the provider says this report happened; reports older than the row's last are ignored. */
+      eventAt?: Date | null;
+    }
 );
 
-/** The person's plan after a change, and the row that changed. */
-export type SubscriptionResult = Entitlements & { subscriptionId: Types.ObjectId };
+/**
+ * The person's plan after a change, and the row that changed. `applied` is false when a
+ * provider's report was ignored (older than the last one applied, or the row is revoked).
+ */
+export type SubscriptionResult = Entitlements & {
+  subscriptionId: Types.ObjectId;
+  applied: boolean;
+};
 
 const validDate = (v: unknown): v is Date => v instanceof Date && Number.isFinite(v.getTime());
 
@@ -78,6 +93,9 @@ export function assertSubscriptionInput(input: unknown): asserts input is Subscr
       i.externalId.length > EXTERNAL_ID_MAX
     ) {
       throw new TypeError("A provider subscription needs the provider's id");
+    }
+    if ((i.eventAt ?? null) !== null && !validDate(i.eventAt)) {
+      throw new TypeError("A provider's event time must be a valid date");
     }
   } else if (i.source === "manual") {
     if ((i.provider ?? null) !== null || (i.externalId ?? null) !== null) {
@@ -180,6 +198,27 @@ export async function recordSubscription(
     const user = await loadUser(input.userId, s);
     if (!user) return null;
     const now = entitlementClock.now();
+
+    let existing: ProviderRow | null = null;
+    if (input.source === "provider") {
+      existing = await Subscription.findOne({
+        provider: input.provider,
+        externalId: input.externalId,
+      })
+        .select({ userId: 1, status: 1, providerEventAt: 1 })
+        .session(s)
+        .lean<ProviderRow>();
+      if (existing && !existing.userId.equals(input.userId)) {
+        throw new TypeError("This provider subscription belongs to another account");
+      }
+      if (existing && ignoresReport(existing, input.eventAt ?? null)) {
+        return {
+          ...entitlementsFor(user.billing, now),
+          subscriptionId: existing._id,
+          applied: false,
+        };
+      }
+    }
     await adoptLegacy(input.userId, user, now, s);
 
     const fields = {
@@ -191,16 +230,12 @@ export async function recordSubscription(
     let subscriptionId: Types.ObjectId;
     if (input.source === "provider") {
       const key = { provider: input.provider, externalId: input.externalId };
-      const existing = await Subscription.findOne(key)
-        .select({ userId: 1 })
-        .session(s)
-        .lean<{ _id: Types.ObjectId; userId: Types.ObjectId }>();
-      if (existing && !existing.userId.equals(input.userId)) {
-        throw new TypeError("This provider subscription belongs to another account");
-      }
+      // An event time only moves forward: a report without one keeps the stored time.
+      const eventAt = input.eventAt ?? null;
+      const set = eventAt ? { ...fields, providerEventAt: eventAt } : fields;
       const row = await Subscription.findOneAndUpdate(
         key,
-        { $set: fields, $setOnInsert: { userId: input.userId, source: "provider" } },
+        { $set: set, $setOnInsert: { userId: input.userId, source: "provider" } },
         { upsert: true, session: s, returnDocument: "after", runValidators: true },
       )
         .select({ _id: 1 })
@@ -213,8 +248,26 @@ export async function recordSubscription(
       );
       subscriptionId = row._id;
     }
-    return { ...(await syncInSession(input.userId, user, now, s)), subscriptionId };
+    return { ...(await syncInSession(input.userId, user, now, s)), subscriptionId, applied: true };
   });
+}
+
+type ProviderRow = {
+  _id: Types.ObjectId;
+  userId: Types.ObjectId;
+  status: SubscriptionStatus;
+  providerEventAt?: Date | null;
+};
+
+/**
+ * Whether a provider's report about an existing row is ignored: the row is revoked (a refund
+ * or chargeback is final), or the report happened before the last one applied. A report at
+ * the same moment is applied again, which changes nothing when it is a repeat.
+ */
+function ignoresReport(row: ProviderRow, eventAt: Date | null): boolean {
+  if (row.status === "revoked") return true;
+  const last = row.providerEventAt;
+  return Boolean(eventAt && last instanceof Date && last.getTime() > eventAt.getTime());
 }
 
 /**
@@ -239,7 +292,34 @@ export async function revokeSubscription(
     const user = await loadUser(row.userId, s);
     if (!user) return null;
     const now = entitlementClock.now();
-    return { ...(await syncInSession(row.userId, user, now, s)), subscriptionId };
+    return { ...(await syncInSession(row.userId, user, now, s)), subscriptionId, applied: true };
+  });
+}
+
+/**
+ * Revokes a provider's subscription found by the provider's own id (a refund or chargeback
+ * reported by the provider). Returns null when no such row exists yet.
+ */
+export async function revokeProviderSubscription(
+  provider: string,
+  externalId: string,
+  session?: ClientSession,
+): Promise<SubscriptionResult | null> {
+  if (!PROVIDER_NAME.test(provider)) throw new TypeError("A lowercase provider name is required");
+  if (
+    typeof externalId !== "string" ||
+    externalId.length === 0 ||
+    externalId.length > EXTERNAL_ID_MAX
+  ) {
+    throw new TypeError("The provider's id is required");
+  }
+  return withSession(session, async (s) => {
+    const row = await Subscription.findOne({ provider, externalId })
+      .select({ _id: 1 })
+      .session(s)
+      .lean<{ _id: Types.ObjectId }>();
+    if (!row) return null;
+    return revokeSubscription(row._id, s);
   });
 }
 

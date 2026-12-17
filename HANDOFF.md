@@ -95,11 +95,10 @@ This work has had no independent review yet.
    changes" marker is shared between browser tabs.
 5. **Small items:** the normal Recently deleted banner says "for 30 days" where "at least 30 days" is
    accurate, and `quota-meter.tsx` can report `aria-valuenow` above `aria-valuemax`.
-6. **C3, steps 1 and 2 of 3 done.**
+6. **C3: all three steps written; step 3 (Paddle) waits on the owner's Paddle setup.**
    - Step 1: a read-only plan page at `/settings/plan` (`lib/billing/overview.ts`). It shows the
      plan, canvases and open rooms used against the limits, and Free next to Pro. Only enforced
-     limits are shown, so sharing shows 50 for both until Pro's allowance is on. Nothing can be
-     bought there.
+     limits are shown, so sharing shows 50 for both until Pro's allowance is on.
    - Step 2: a provider-agnostic subscription record (`models/Subscription.ts`, collection
      `subscriptions`, written only by `lib/billing/subscriptions.ts`). Each row is one period of
      Pro: plan, status (`active`, `canceled` = won't renew but Pro stays until `endsAt`,
@@ -109,15 +108,55 @@ This work has had no independent review yet.
      `revokeSubscription` and `syncBilling` derive it from all the person's rows
      (`lib/billing/periods.ts`) and store it with `setBillingSnapshot` in the same transaction.
      Accounts with no rows keep their stored plan untouched; the first row recorded for someone
-     whose stored plan still gives Pro also stores it as a `legacy` row. Nothing calls these from
-     the app yet: no prices, checkout, webhooks or buttons. The owner runs
-     `npm run db:indexes -- --apply` before step 3 writes rows, so the unique provider index
-     exists.
-   - Open for step 3: price and currency, the payment provider (Paddle eligibility for Mongolia,
-     or QPay), refund policy, trials (`PLAN_IDS` has no trial plan), whether a failed payment
-     needs a `past_due` status with a grace period, what schedules `syncBilling` when a period
-     paid ahead starts after a gap, what account deletion does with subscription rows (they are
-     kept today), data retention and the email provider.
+     whose stored plan still gives Pro also stores it as a `legacy` row.
+   - Step 3: Pro sold through Paddle Billing (`lib/billing/paddle/`). Owner's decisions: $5 a
+     month and $48 a year in US dollars, no free trial, a full refund if asked within 7 days of a
+     payment and none after (the plan page says so, and that local law can give longer: EU, EEA,
+     UK and Swiss buyers get 14 days on a first subscription payment whatever the policy says).
+     - Buying: the plan page's buttons call `POST /api/billing/checkout`, which creates a Paddle
+       transaction for the chosen price with the account id in `custom_data`, then loads
+       `/pay?_ptxn=…`, where Paddle.js opens its overlay. `/pay` is the only page whose CSP allows
+       Paddle (`next.config.ts`, `lib/security/headers.ts`); it is reached only by full page
+       loads. Someone whose Paddle subscription already gives Pro can't buy again (409).
+     - Webhook: `POST /api/billing/paddle/webhook` checks the `Paddle-Signature` HMAC (60 second
+       tolerance), then maps `subscription.*` events to one row per Paddle subscription. Events
+       can arrive late or twice: each row keeps the newest event time (`providerEventAt`) and
+       older events change nothing. Scheduled cancellation = `canceled` until the period ends;
+       paused or canceled = Pro ends then. `past_due` (a renewal failed): Pro stays for at most
+       30 days after the payment was due, the same as Paddle's default retry window; if Paddle
+       gives up it sends `canceled`. An approved full refund or chargeback revokes the row, and a
+       revoked Paddle row never gives Pro again (a new purchase is a new subscription). A refund
+       that arrives before its subscription answers 503 so Paddle retries.
+     - Managing: Pro buyers get "Manage or cancel", which opens a fresh Paddle customer portal
+       link (`POST /api/billing/portal`).
+     - Owner setup, sandbox first (sandbox-vendors.paddle.com):
+       1. Catalog > Products: a product "Pro"; two prices on it, $5.00 USD monthly and $48.00 USD
+          yearly, no trial.
+       2. Checkout > Checkout settings: default payment link `https://<your domain>/pay`
+          (`http://localhost:3000/pay` works for sandbox).
+       3. Developer tools > Notifications: a destination
+          `https://<your domain>/api/billing/paddle/webhook` with `subscription.created`,
+          `.activated`, `.updated`, `.past_due`, `.paused`, `.resumed`, `.canceled`, `.trialing`,
+          `.imported`, `adjustment.created` and `adjustment.updated`. For local tests Paddle needs
+          a public URL (a tunnel).
+       4. Developer tools > Authentication: an API key and a client-side token.
+       5. Set, in `apps/web/.env.local` and in Vercel: `PADDLE_ENVIRONMENT` (`sandbox` or
+          `production`), `PADDLE_API_KEY`, `PADDLE_CLIENT_TOKEN`, `PADDLE_WEBHOOK_SECRET` (the
+          destination's secret key), `PADDLE_PRO_PRODUCT_ID` (`pro_…`),
+          `PADDLE_PRICE_PRO_MONTHLY` and `PADDLE_PRICE_PRO_YEARLY` (`pri_…`). With any missing,
+          the plan page sells nothing and the routes answer 503.
+       6. Run `npm run db:indexes -- --apply` before the first purchase, so the unique provider
+          index exists.
+       7. Test cards: Paddle's sandbox docs. A refund in Paddle should also cancel the
+          subscription there, or Paddle keeps charging; the app takes Pro away on the approved
+          refund either way.
+     - Before going live: Paddle's domain review wants pricing, Terms (with the business name),
+       Refund Policy and Privacy pages reachable from the site's navigation; then live keys,
+       live prices and the live webhook destination. The CSP's Paddle hosts come from Paddle's
+       docs; check the browser console on `/pay` in sandbox.
+   - Still open: what schedules `syncBilling` when a period paid ahead starts after a gap, what
+     account deletion does with subscription rows (they are kept today; Paddle keeps charging a
+     deleted account), data retention and the email provider.
 
 ## Checks
 

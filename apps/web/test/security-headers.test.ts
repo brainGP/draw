@@ -61,4 +61,24 @@ describe("security headers", () => {
     expect(d["script-src"]).toContain("'unsafe-eval'");
     expect(d["connect-src"]).toContain("ws:");
   });
+
+  it("lets only the checkout page load Paddle, and only Paddle's frame ask for payment", () => {
+    const plain = directives(contentSecurityPolicy());
+    expect(plain["frame-src"]).toEqual(["'none'"]);
+    expect(plain["script-src"].join(" ")).not.toContain("paddle");
+    const d = directives(contentSecurityPolicy({ checkout: true }));
+    expect(d["script-src"]).toContain("https://cdn.paddle.com");
+    expect(d["frame-src"]).toEqual(["https://*.paddle.com"]);
+    expect(d["connect-src"]).toContain("https://*.paddle.com");
+    expect(d["frame-ancestors"]).toEqual(["'none'"]);
+    const value = (h: { key: string; value: string }[], key: string) =>
+      h.find((x) => x.key === key)?.value;
+    expect(value(securityHeaders(), "Permissions-Policy")).toContain("payment=()");
+    expect(value(securityHeaders(), "Cross-Origin-Opener-Policy")).toBe("same-origin");
+    const pay = securityHeaders({ checkout: true });
+    expect(value(pay, "Permissions-Policy")).toContain(
+      'payment=(self "https://buy.paddle.com" "https://sandbox-buy.paddle.com")',
+    );
+    expect(value(pay, "Cross-Origin-Opener-Policy")).toBe("same-origin-allow-popups");
+  });
 });

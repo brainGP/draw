@@ -1,26 +1,36 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { Suspense, type ReactNode } from "react";
+import { BuyProButtons, ManageProButton } from "@/components/billing/billing-buttons";
 import { PageBanner } from "@/components/page-banner";
 import { PageTransition } from "@/components/page-transition";
 import { cardClasses } from "@/components/ui/card";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Heading } from "@/components/ui/typography";
 import { requireUser } from "@/lib/auth/session";
-import { getPlanOverview } from "@/lib/billing/overview";
-import { FREE_LIMITS, PRO_LIMITS, type PlanLimits } from "@/lib/billing/plans";
+import { getPlanOverview, paddleProSubscription } from "@/lib/billing/overview";
+import { paddleConfigOrNull } from "@/lib/billing/paddle/config";
+import {
+  FREE_LIMITS,
+  PRO_LIMITS,
+  PRO_PRICES,
+  REFUND_DAYS,
+  type PlanLimits,
+} from "@/lib/billing/plans";
 import { MAX_COLLABORATORS } from "@/lib/projects/constants";
 import { BANNER_BADGES } from "@/lib/site/badges";
+import { contactEmail } from "@/lib/site/legal";
 import { cn } from "@/lib/utils";
 
 export const metadata: Metadata = { title: "Plan" };
 
 /**
- * The plan page (stage C3, step 1): read-only. It shows the person's plan, what they use of
- * each counted allowance, and how Free and Pro compare. Nothing here can be bought or changed
- * yet; payments come in a later step.
+ * The plan page (stage C3). It shows the person's plan, what they use of each counted
+ * allowance, and how Free and Pro compare (step 1). Since step 3 it sells Pro through Paddle,
+ * monthly or yearly, once Paddle is set up (lib/billing/paddle/config.ts), and lets someone
+ * whose Pro comes from Paddle manage or cancel it in Paddle's customer portal.
  */
-export default function PlanPage() {
+export default function PlanPage({ searchParams }: PageProps<"/settings/plan">) {
   return (
     <PageTransition>
       <main className="mx-auto w-full max-w-[1440px] flex-1 px-3 pt-3 pb-12 sm:px-6 lg:px-3">
@@ -32,7 +42,7 @@ export default function PlanPage() {
           subtitle="What your account allows."
         />
         <Suspense fallback={<PlanSkeleton />}>
-          <Plan />
+          <Plan searchParams={searchParams} />
         </Suspense>
       </main>
     </PageTransition>
@@ -54,9 +64,19 @@ const ROWS: { key: keyof PlanLimits; label: string; unit: string }[] = [
   { key: "layers", label: "Layers", unit: "layers per canvas" },
 ];
 
-async function Plan() {
+async function Plan({
+  searchParams,
+}: {
+  searchParams: PageProps<"/settings/plan">["searchParams"];
+}) {
   const user = await requireUser("/settings/plan");
-  const overview = await getPlanOverview(user.id);
+  const [overview, paddle, query] = await Promise.all([
+    getPlanOverview(user.id),
+    paddleProSubscription(user.id),
+    searchParams,
+  ]);
+  const forSale = paddleConfigOrNull() !== null;
+  const justPaid = query.checkout === "done";
   if (!overview) {
     return (
       <section className={cardClasses({ className: "settle-in mt-3" })}>
@@ -65,21 +85,47 @@ async function Plan() {
     );
   }
   const { pro, proUntil, limits, usage } = overview;
-  const until = proUntil
-    ? new Intl.DateTimeFormat("en", { dateStyle: "long" }).format(proUntil)
-    : null;
+  const day = (d: Date) => new Intl.DateTimeFormat("en", { dateStyle: "long" }).format(d);
+  const until = proUntil ? day(proUntil) : null;
+  let status: string;
+  if (paddle?.status === "active") {
+    status = `Your Pro plan renews on ${day(paddle.endsAt)}. You can cancel any time before then.`;
+  } else if (paddle?.status === "canceled") {
+    status = `Your Pro plan is canceled and ends on ${day(paddle.endsAt)}. After that your account goes back to Free, and everything you made stays.`;
+  } else if (pro) {
+    status = `Your Pro plan runs until ${until}. After that your account goes back to Free, and everything you made stays.`;
+  } else if (forSale) {
+    status = "You're on Free. Pro gives you more room, below.";
+  } else {
+    status = "Pro isn't available to buy yet. Everything below is what you can do today.";
+  }
 
   return (
     <>
+      {justPaid && !pro && (
+        <section
+          className={cardClasses({ className: "settle-in mt-3" })}
+          role="status"
+          data-testid="plan-just-paid"
+        >
+          <p className="text-sm">
+            Thanks! Your payment went through. Pro turns on as soon as Paddle confirms it, usually
+            within a minute. Reload this page if it still says Free.
+          </p>
+        </section>
+      )}
       <section className={cardClasses({ className: "settle-in mt-3" })}>
         <Heading as="h2" data-testid="plan-name">
           {pro ? "Pro" : "Free"}
         </Heading>
         <p className="mt-1 text-sm text-dim" data-testid="plan-status">
-          {pro
-            ? `Your Pro plan runs until ${until}. After that your account goes back to Free, and everything you made stays.`
-            : "Pro isn't available to buy yet. Everything below is what you can do today."}
+          {status}
         </p>
+        {paddle && (
+          <div className="mt-4">
+            <ManageProButton />
+          </div>
+        )}
         <dl className="mt-6 space-y-5">
           <Usage label="Canvases" used={usage.projects} limit={limits.projects} testId="projects">
             Canvases in Recently deleted don&apos;t count.{" "}
@@ -140,7 +186,61 @@ async function Plan() {
           you&apos;re under the limit again.
         </p>
       </section>
+
+      {(forSale || paddle) && (
+        <section className={cardClasses({ className: "settle-in mt-3" })} data-testid="plan-buy">
+          <Heading as="h2" size="section">
+            {pro ? "Paying for Pro" : "Get Pro"}
+          </Heading>
+          <p className="mt-1 text-sm text-dim">
+            {PRO_PRICES.month.label} a {PRO_PRICES.month.per}, or {PRO_PRICES.year.label} a{" "}
+            {PRO_PRICES.year.per}, in US dollars. Paddle handles the payment and shows the final
+            total, with any tax, before you pay. No free trial: Free is there to try things out.
+          </p>
+          {!pro && forSale && (
+            <div className="mt-4">
+              <BuyProButtons
+                options={[
+                  { interval: "month", label: `${PRO_PRICES.month.label} a month` },
+                  { interval: "year", label: `${PRO_PRICES.year.label} a year` },
+                ]}
+              />
+            </div>
+          )}
+          <Refunds />
+        </section>
+      )}
     </>
+  );
+}
+
+/** The refund policy, in plain words (stage C3, step 3). */
+function Refunds() {
+  const email = contactEmail();
+  return (
+    <div className="mt-6 text-sm text-dim" data-testid="plan-refunds">
+      <p className="font-semibold text-fg">Refunds</p>
+      <p className="mt-1">
+        If you change your mind, ask within {REFUND_DAYS} days of a payment and you get all of it
+        back. After {REFUND_DAYS} days payments aren&apos;t refunded, unless the law where you live
+        gives you longer. You can cancel any time, and Pro stays until the end of the time you paid
+        for.
+      </p>
+      <p className="mt-1">
+        To ask for a refund, contact Paddle&apos;s order support at{" "}
+        <a href="https://paddle.net" className="underline" rel="noopener noreferrer">
+          paddle.net
+        </a>
+        {email ? (
+          <>
+            {" "}
+            or write to us at <a href={`mailto:${email}`}>{email}</a>.
+          </>
+        ) : (
+          "."
+        )}
+      </p>
+    </div>
   );
 }
 

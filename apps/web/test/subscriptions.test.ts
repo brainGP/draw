@@ -231,7 +231,7 @@ describe("recordSubscription", () => {
       "pro",
       { ...good, userId: ada },
       { ...good, plan: "free" },
-      { ...good, plan: "pro_yearly" },
+      { ...good, plan: "pro_lifetime" },
       { ...good, status: "past_due" },
       { ...good, startsAt: NOW.toISOString() },
       { ...good, endsAt: new Date(Number.NaN) },

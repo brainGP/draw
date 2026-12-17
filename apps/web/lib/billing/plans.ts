@@ -33,8 +33,11 @@ export const PRO_LIMITS: PlanLimits = Object.freeze({
   layers: 64,
 });
 
-/** Paid plans. A person has Pro only on one of these, and only until `proUntil`. */
-export const PAID_PLANS = ["pro_monthly", "pro_3m"] as const;
+/**
+ * Paid plans. A person has Pro only on one of these, and only until `proUntil`. Pro sells
+ * monthly and yearly (stage C3, step 3); `pro_3m` stays valid for anything already stored.
+ */
+export const PAID_PLANS = ["pro_monthly", "pro_yearly", "pro_3m"] as const;
 export type PaidPlan = (typeof PAID_PLANS)[number];
 export type PlanId = "free" | PaidPlan;
 export const PLAN_IDS: readonly PlanId[] = ["free", ...PAID_PLANS];
@@ -42,3 +45,16 @@ export const PLAN_IDS: readonly PlanId[] = ["free", ...PAID_PLANS];
 export function isPaidPlan(plan: unknown): plan is PaidPlan {
   return typeof plan === "string" && (PAID_PLANS as readonly string[]).includes(plan);
 }
+
+/**
+ * What Pro costs, for display only (stage C3, step 3). The amounts charged are the prices set
+ * in Paddle (lib/billing/paddle/config.ts); keep these in step with them. US dollars.
+ */
+export const PRO_PRICES = Object.freeze({
+  month: { plan: "pro_monthly", label: "$5", per: "month" },
+  year: { plan: "pro_yearly", label: "$48", per: "year" },
+} as const);
+export type BillingInterval = keyof typeof PRO_PRICES;
+
+/** Full refunds are given within this many days of a payment, and not after. */
+export const REFUND_DAYS = 7;

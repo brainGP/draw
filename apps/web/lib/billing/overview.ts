@@ -2,6 +2,7 @@ import "server-only";
 import { trusted, Types } from "mongoose";
 import { connectDB } from "@/lib/db/connect";
 import { Room } from "@/models/Room";
+import { Subscription } from "@/models/Subscription";
 import { User } from "@/models/User";
 import { entitlementClock } from "./clock";
 import { entitlementsFor, type BillingSnapshot, type Entitlements } from "./entitlements";
@@ -42,4 +43,34 @@ export async function getPlanOverview(userId: string): Promise<PlanOverview | nu
     ...entitlementsFor(user.billing, now),
     usage: { projects: user.projectCount ?? 0, openRooms },
   };
+}
+
+/** A Paddle subscription that gives Pro now: what the plan page and the billing routes need. */
+export type PaddleProSubscription = {
+  /** Paddle's subscription id (sub_…). */
+  externalId: string;
+  /** `canceled`: it won't renew, and Pro ends at `endsAt`. */
+  status: "active" | "canceled";
+  endsAt: Date;
+};
+
+/**
+ * The person's Paddle subscription that gives Pro now (stage C3, step 3), the one ending last
+ * when there are several, or null. Read-only, like the overview.
+ */
+export async function paddleProSubscription(userId: string): Promise<PaddleProSubscription | null> {
+  if (!/^[a-f0-9]{24}$/i.test(userId)) return null;
+  await connectDB();
+  const now = entitlementClock.now();
+  const row = await Subscription.findOne({
+    userId: new Types.ObjectId(userId),
+    provider: "paddle",
+    status: trusted({ $in: ["active", "canceled"] }),
+    startsAt: trusted({ $lte: now }),
+    endsAt: trusted({ $gt: now }),
+  })
+    .sort({ endsAt: -1 })
+    .select({ externalId: 1, status: 1, endsAt: 1 })
+    .lean<PaddleProSubscription>();
+  return row ? { externalId: row.externalId, status: row.status, endsAt: row.endsAt } : null;
 }

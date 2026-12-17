@@ -78,5 +78,7 @@ export const signInLimiter = createRateLimiter({ limit: 20, windowMs: 60_000 });
 export const usernameCheckLimiter = createRateLimiter({ limit: 60, windowMs: 60_000 });
 /** Saving a username, per user. Changes also rename the person in their rooms. */
 export const usernameChangeLimiter = createRateLimiter({ limit: 10, windowMs: 60 * 60_000 });
+/** Starting a checkout or opening the billing portal, per user: each calls Paddle's API. */
+export const billingLimiter = createRateLimiter({ limit: 10, windowMs: 60_000 });
 /** Deleting the account, per user: one real attempt, plus retries if a step failed. */
 export const accountDeleteLimiter = createRateLimiter({ limit: 5, windowMs: 60 * 60_000 });

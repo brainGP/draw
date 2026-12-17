@@ -728,7 +728,8 @@ describe("M1: hasPro accepts only a valid Date", () => {
     ],
     ["a missing proUntil", { plan: "pro_3m" }, false],
     ["a null proUntil", { plan: "pro_3m", proUntil: null }, false],
-    ["an unknown plan", { plan: "pro_yearly", proUntil: at(DAY) }, false],
+    ["the yearly plan", { plan: "pro_yearly", proUntil: at(DAY) }, true],
+    ["an unknown plan", { plan: "pro_lifetime", proUntil: at(DAY) }, false],
     ["a missing plan", { proUntil: at(DAY) }, false],
     ["missing billing", undefined, false],
   ])("%s", (_label, billing, expected) => {
@@ -743,6 +744,7 @@ describe("M1: hasPro accepts only a valid Date", () => {
     const supported: unknown[] = [
       { plan: "pro_monthly", proUntil: at(1) },
       { plan: "pro_3m", proUntil: at(DAY) },
+      { plan: "pro_yearly", proUntil: at(DAY) },
       { plan: "pro_monthly", proUntil: at(0) },
       { plan: "pro_monthly", proUntil: at(-1) },
       { plan: "pro_monthly", proUntil: null },
@@ -752,7 +754,7 @@ describe("M1: hasPro accepts only a valid Date", () => {
     const unsupported: unknown[] = [
       { plan: "pro_monthly", proUntil: at(DAY).toISOString() },
       { plan: "pro_monthly", proUntil: at(DAY).getTime() },
-      { plan: "pro_yearly", proUntil: at(DAY) },
+      { plan: "pro_lifetime", proUntil: at(DAY) },
       { plan: 7, proUntil: at(DAY) },
       { proUntil: at(DAY) },
       { plan: "pro_monthly" },
