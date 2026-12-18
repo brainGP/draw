@@ -23,6 +23,7 @@ import {
   deleteCanvasState,
   type CanvasCopy,
 } from "@/lib/sync/canvas-store";
+import { errorSummary } from "@/lib/log/error-summary";
 import { decodeCursor, encodeCursor } from "./cursor";
 import {
   CreateProjectInput,
@@ -1144,7 +1145,7 @@ export function sniffImageType(bytes: Uint8Array): "image/png" | "image/webp" | 
 export const THUMBNAIL_GC_GRACE_MS = 10 * 60 * 1000;
 
 function logWarn(msg: string, err: unknown) {
-  console.error(JSON.stringify({ level: "warn", msg, err: String(err) }));
+  console.error(JSON.stringify({ level: "warn", msg, err: errorSummary(err) }));
 }
 
 async function deleteFileQuietly(id: string) {

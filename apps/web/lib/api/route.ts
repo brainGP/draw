@@ -6,6 +6,7 @@ import { getCurrentUser, type CurrentUser } from "@/lib/auth/session";
 import { readBodyLimited } from "@/lib/api/body";
 
 import { ApiError, type ApiErrorBody } from "@/lib/api/errors";
+import { errorSummary } from "@/lib/log/error-summary";
 
 type Ctx<P> = { params: Promise<P> };
 
@@ -83,7 +84,7 @@ export function withRoute<P = Record<string, never>, B extends z.ZodType | undef
       if (err instanceof MongooseError.CastError) {
         return jsonError(ApiError.badRequest("Invalid request"), requestId);
       }
-      console.error(JSON.stringify({ level: "error", requestId, msg: String(err) }));
+      console.error(JSON.stringify({ level: "error", requestId, msg: errorSummary(err) }));
       return jsonError(new ApiError(500, "INTERNAL", "Something went wrong"), requestId);
     }
   };

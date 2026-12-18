@@ -10,6 +10,7 @@ import type { TimelapseArtist, TimelapseResult } from "@/lib/drawing/timelapse";
 import type { TimelapseFormat } from "@/lib/drawing/timelapse-layout";
 import type { RoomDTO } from "@/lib/rooms/schemas";
 import { currentCanvasEpoch } from "@/lib/drawing/canvas-identity";
+import { VideoCache } from "@/lib/drawing/video-cache";
 import { cn } from "@/lib/utils";
 
 /** Everyone in the room, for the video's captions. */
@@ -17,9 +18,12 @@ export function timelapseArtists(room: RoomDTO): TimelapseArtist[] {
   return room.participants.map((p) => ({ id: p.userId, name: p.name, color: p.color }));
 }
 
-/** Videos made on this page, by canvas and shape: opening one again shows it at once. */
+/**
+ * Videos made on this page, by canvas and shape: opening one again shows it at once. Only the
+ * last few are kept, so a long session of results doesn't hold every video in memory.
+ */
 type CachedVideo = { epoch: number; result: TimelapseResult; url: string };
-const made = new Map<string, CachedVideo>();
+const made = new VideoCache<CachedVideo>(4);
 const videoKey = (canvasId: string, format: TimelapseFormat) => `${canvasId}|${format}`;
 
 function fileName(title: string, ext: string, format: TimelapseFormat = "fit") {
@@ -132,7 +136,6 @@ function useTimelapse({
         const previous = made.get(key);
         if (previous && previous.epoch > epoch) return;
         const entry = { epoch, result, url: URL.createObjectURL(result.blob) };
-        if (previous) URL.revokeObjectURL(previous.url);
         made.set(key, entry);
         setVideo(entry);
       } catch (err) {

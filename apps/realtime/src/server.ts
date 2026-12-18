@@ -252,7 +252,14 @@ export async function startServer(
     room.clients.add(c);
     // Learn who else is there before the first stroke (in the background).
     needsPublish(roomId, room, c.ticket.user, new Set());
-    room.owned = (await r.cmd.get(ownerKey(roomId))) === cfg.machineId;
+    // A Redis blip here must not reject: the socket is already in `rooms`, and the close
+    // handler only leaves after this settles. The next renewal (OWNER_RENEW_MS) corrects
+    // `owned` either way.
+    try {
+      room.owned = (await r.cmd.get(ownerKey(roomId))) === cfg.machineId;
+    } catch (e) {
+      log("warn", "owner check failed", errInfo(e));
+    }
     return room;
   }
 
@@ -367,10 +374,18 @@ export async function startServer(
         log("warn", "ticket spend failed", errInfo(e));
         return (refused("redis"), refuse(socket, 503));
       }
-      const mine = perUser.get(ticket.user) ?? 0;
-      if (mine >= MAX_SOCKETS_PER_USER) return (refused("user-limit"), refuse(socket, 429));
+      if ((perUser.get(ticket.user) ?? 0) >= MAX_SOCKETS_PER_USER)
+        return (refused("user-limit"), refuse(socket, 429));
 
       wss.handleUpgrade(req, socket, head, (ws) => {
+        // Counted again now: upgrades of the same person that were in flight together all
+        // passed the check above, and only one of them may take the last place.
+        const mine = perUser.get(ticket.user) ?? 0;
+        if (mine >= MAX_SOCKETS_PER_USER) {
+          refused("user-limit");
+          ws.close(1013, "Too many connections");
+          return;
+        }
         perUser.set(ticket.user, mine + 1);
         stats.accepted++;
         open++;
@@ -386,18 +401,28 @@ export async function startServer(
           listens,
           slowSince: 0,
         };
-        let joined: Promise<Room> | null = join(roomId, c).then((room) => {
-          send(ws, { t: "hello", machine: cfg.machineId, room: roomId, owner: room.owned });
-          return room;
-        });
+        let joined: Promise<unknown> | null = join(roomId, c).then(
+          (room) =>
+            send(ws, { t: "hello", machine: cfg.machineId, room: roomId, owner: room.owned }),
+          (e) => {
+            // Never an unhandled rejection (it would stop the whole process): close this one.
+            log("error", "join failed", errInfo(e));
+            ws.close(1011, "Try again");
+          },
+        );
         ws.on("message", (data: RawData, isBinary) => onMessage(c, roomId, data, isBinary));
         ws.on("close", () => {
           open--;
           idleCheck();
           perUser.set(ticket.user, (perUser.get(ticket.user) ?? 1) - 1);
           if (!perUser.get(ticket.user)) perUser.delete(ticket.user);
-          void joined?.then(() => leave(roomId, c));
+          // Always leave, even if joining failed, so the room and its owner key go.
+          const settled = joined ?? Promise.resolve();
           joined = null;
+          void settled
+            .catch(() => {})
+            .then(() => leave(roomId, c))
+            .catch((e) => log("warn", "leave failed", errInfo(e)));
         });
         ws.on("pong", () => (c.alive = true));
         ws.on("error", () => {});

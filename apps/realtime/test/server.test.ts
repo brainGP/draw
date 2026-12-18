@@ -66,6 +66,8 @@ function open(
       resolve({ status: res.statusCode!, headers: res.headers }),
     );
     ws.on("error", reject);
+    // Accepted, then closed before hello (e.g. over the per-user limit): the close code.
+    ws.on("close", (code) => resolve({ status: code, headers: {} }));
     ws.on("message", (raw) => {
       const m = JSON.parse(raw.toString());
       if (m.t === "hello") resolve({ ws, hello: m, inbox });
@@ -605,6 +607,50 @@ describe("waking up", () => {
     assert.equal(stats.skipped, 0);
     const all = lines.join("\n");
     assert.ok(!all.includes(SECRET) && !all.includes(redis.url), "no secret or URL in the logs");
+  });
+});
+
+describe("Redis blips", () => {
+  it("a failed owner check while joining neither crashes nor leaves the room behind", async () => {
+    const real = await connectRedis(redis.url);
+    let failOwnerGet = true;
+    const cmd = new Proxy(real.cmd, {
+      get(target, prop, receiver) {
+        if (prop === "get")
+          return (key: string) => {
+            if (failOwnerGet && key.endsWith(":owner")) {
+              failOwnerGet = false;
+              return Promise.reject(new Error("blip"));
+            }
+            return target.get(key);
+          };
+        const v = Reflect.get(target, prop, receiver);
+        return typeof v === "function" ? v.bind(target) : v;
+      },
+    });
+    const s = await startServer(cfg("m-blip"), { ...real, cmd });
+    servers.push(s);
+    const room = hex();
+    const a = opened(await open(s, room));
+    assert.equal(failOwnerGet, false, "the owner check failed once");
+    assert.equal(s.rooms.has(room), true);
+    a.ws.close();
+    await until(() => !s.rooms.has(room));
+    // A Redis it was given is the caller's to close.
+    await s.shutdown();
+    await real.close();
+  });
+
+  it("counts sockets per user again when several upgrades arrive together", async () => {
+    const s = await server("m-burst");
+    const room = hex();
+    const user = hex();
+    const results = await Promise.all(Array.from({ length: 8 }, () => open(s, room, { user })));
+    const kept = results.filter((x): x is Opened => "ws" in x);
+    assert.equal(kept.length, 5, "five open, the rest refused or closed");
+    assert.equal(s.open, 5);
+    for (const o of kept) o.ws.close();
+    await until(() => s.open === 0);
   });
 });
 

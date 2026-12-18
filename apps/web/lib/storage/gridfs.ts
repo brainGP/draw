@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { Readable } from "node:stream";
 import { mongo, Types, type Connection } from "mongoose";
+import { errorSummary } from "@/lib/log/error-summary";
 import type { BinaryStorage, StorageBucket, StoredFile, StoredFileMeta } from "./types";
 
 type GridFSDoc = {
@@ -33,7 +34,9 @@ export function createGridFSStorage(getConnection: () => Promise<Connection>): B
         .createIndex({ "metadata.projectId": 1, uploadDate: 1 }, { name: "projectId_uploadDate" })
         .catch((err: unknown) => {
           indexed.delete(name); // retry next time; lookups still work without it
-          console.error(JSON.stringify({ level: "warn", msg: "gridfs index", err: String(err) }));
+          console.error(
+            JSON.stringify({ level: "warn", msg: "gridfs index", err: errorSummary(err) }),
+          );
         });
       indexed.set(name, p);
     }

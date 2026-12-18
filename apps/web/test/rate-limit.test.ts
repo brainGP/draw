@@ -4,7 +4,8 @@ import { ApiError } from "@/lib/api/errors";
 vi.mock("server-only", () => ({}));
 vi.mock("@/lib/auth/session", () => ({ getCurrentUser: async () => null }));
 vi.mock("next/server", () => ({ connection: async () => {} }));
-const { createRateLimiter } = await import("@/lib/api/rate-limit");
+const { createRateLimiter, checkpointLimiter, roomStreamLimiter, canvasSyncLimiter } =
+  await import("@/lib/api/rate-limit");
 const { jsonError } = await import("@/lib/api/route");
 
 describe("createRateLimiter", () => {
@@ -34,5 +35,16 @@ describe("createRateLimiter", () => {
     const res = jsonError(new ApiError(429, "RATE_LIMITED", "slow down", { retryAfterSeconds: 7 }));
     expect(res.status).toBe(429);
     expect(res.headers.get("retry-after")).toBe("7");
+  });
+
+  it("checkpoints and room streams have their own, tighter budgets", () => {
+    const user = "budget-user";
+    const t = 5_000_000;
+    for (let i = 0; i < 12; i++) checkpointLimiter.check(user, t);
+    expect(() => checkpointLimiter.check(user, t)).toThrow(ApiError);
+    // The sync budget is separate: checkpoints don't use it up, nor the other way round.
+    canvasSyncLimiter.check(user, t);
+    for (let i = 0; i < 30; i++) roomStreamLimiter.check(user, t);
+    expect(() => roomStreamLimiter.check(user, t)).toThrow(ApiError);
   });
 });

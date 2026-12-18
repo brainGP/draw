@@ -11,6 +11,13 @@ const esc = (s: string) =>
     (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]!,
   );
 
+/**
+ * A room name as it may appear in an email: one line, no control characters or text-direction
+ * marks (rooms named before names were checked may still hold them).
+ */
+const plain = (s: string) =>
+  s.replace(/[\u0000-\u001f\u007f-\u009f\u200e\u200f\u202a-\u202e\u2066-\u2069]+/g, " ").trim();
+
 function line(item: ReminderItem): string {
   return item.kind === "waiting"
     ? `${item.others} ${item.others === 1 ? "friend is" : "friends are"} waiting in “${item.roomName}”. It closes in ${item.closesIn} unless you start it.`
@@ -21,7 +28,8 @@ function line(item: ReminderItem): string {
  * The reminder email: every room that needs this person, in one message (at most one a
  * day). Plain words, a link to each room, and a link to stop these emails.
  */
-export function reminderEmail(items: ReminderItem[], site: URL, unsubscribeUrl: string) {
+export function reminderEmail(rawItems: ReminderItem[], site: URL, unsubscribeUrl: string) {
+  const items = rawItems.map((i) => ({ ...i, roomName: plain(i.roomName) }));
   const subject =
     items.length === 1
       ? items[0].kind === "waiting"

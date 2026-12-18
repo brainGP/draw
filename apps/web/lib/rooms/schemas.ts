@@ -22,11 +22,19 @@ const roomSide = z
   .min(ROOM_CANVAS_MIN, `At least ${ROOM_CANVAS_MIN} px`)
   .max(ROOM_CANVAS_MAX, `At most ${ROOM_CANVAS_MAX} px`);
 
+/**
+ * Control characters (line breaks included: a room's name goes into reminder emails'
+ * subject lines) and the invisible marks that reverse how text reads, which can make a name
+ * look like something else.
+ */
+const UNSAFE_NAME_CHARS = /[\u0000-\u001f\u007f-\u009f\u200e\u200f\u202a-\u202e\u2066-\u2069]/;
+
 export const roomName = z
   .string()
   .trim()
   .min(1, "Give the room a name")
-  .max(60, "Room names are at most 60 characters");
+  .max(60, "Room names are at most 60 characters")
+  .refine((v) => !UNSAFE_NAME_CHARS.test(v), "Room names can't contain invisible characters");
 
 const roundMinutes = z
   .number()

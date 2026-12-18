@@ -70,6 +70,16 @@ export const realtimeTicketLimiter = createRateLimiter({ limit: 30, windowMs: 60
 export const liveGrantLimiter = createRateLimiter({ limit: 120, windowMs: 60_000 });
 export const canvasUpdateLimiter = createRateLimiter({ limit: 900, windowMs: 60_000 });
 export const canvasSyncLimiter = createRateLimiter({ limit: 120, windowMs: 60_000 });
+/**
+ * Canvas checkpoints and recovery exports, per user: each merges and packs a whole canvas
+ * (a preview and its commit are two calls), so the cheap sync budget above is far too much.
+ */
+export const checkpointLimiter = createRateLimiter({ limit: 12, windowMs: 60_000 });
+/**
+ * Opening a room's event stream, per user: each one holds a server function for up to five
+ * minutes. Browsers reconnect every ~4.5 minutes or after a drop; a few tabs fit easily.
+ */
+export const roomStreamLimiter = createRateLimiter({ limit: 30, windowMs: 60_000 });
 
 // Accounts and sign-in.
 /** Starting a sign-in, per IP: a person needs a handful; this stops scripted loops. */

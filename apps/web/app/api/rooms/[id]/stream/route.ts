@@ -1,4 +1,5 @@
 import { withRoute } from "@/lib/api/route";
+import { roomStreamLimiter } from "@/lib/api/rate-limit";
 import { canSeeCanvas } from "@/lib/games/game";
 import { gameCtxOf, gameStateOf } from "@/lib/games/stored";
 import { getRoomForParticipant, toRoomDTO, type LeanRoom } from "@/lib/rooms/service";
@@ -63,6 +64,7 @@ function sharedFrame(e: Shared): Uint8Array {
  * each connection starts with a fresh hello, and clients re-sync their canvases on it.
  */
 export const GET = withRoute<Params>({}, async ({ req, params, user }) => {
+  roomStreamLimiter.check(user!.id);
   const room = await getRoomForParticipant(user!.id, params.id);
   const roomId = room._id.toString();
   const me = user!.id;

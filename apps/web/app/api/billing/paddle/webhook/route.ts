@@ -1,5 +1,6 @@
 import { connection } from "next/server";
 import { readBodyLimited } from "@/lib/api/body";
+import { errorSummary } from "@/lib/log/error-summary";
 import { paddleConfig, PaddleConfigError } from "@/lib/billing/paddle/config";
 import {
   handlePaddleEvent,
@@ -73,7 +74,7 @@ export async function POST(req: Request): Promise<Response> {
       log("warn", "paddle webhook: retry later", { ...meta, reason: err.message });
       return answer(503, { error: "retry later" });
     }
-    log("error", "paddle webhook: failed", { ...meta, error: String(err) });
+    log("error", "paddle webhook: failed", { ...meta, error: errorSummary(err) });
     return answer(500, { error: "failed" });
   }
 }

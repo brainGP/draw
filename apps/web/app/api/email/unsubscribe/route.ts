@@ -35,9 +35,11 @@ const BAD =
   "<h1>This link doesn't work</h1><p>Turn reminder emails off on your Profile page instead.</p>";
 
 export async function GET(req: Request) {
-  if (!who(req)) return page(BAD, 400);
-  const url = new URL(req.url);
-  const action = `${url.pathname}${url.search}`.replace(/"/g, "&quot;");
+  const u = who(req);
+  if (!u) return page(BAD, 400);
+  // The form posts back only the two checked values, never anything else from the link.
+  const t = new URL(req.url).searchParams.get("t")!;
+  const action = `/api/email/unsubscribe?${new URLSearchParams({ u, t })}`.replace(/&/g, "&amp;");
   return page(
     `<h1>Stop reminder emails?</h1><p>CanvasTogether won't email you when your rooms go quiet. You can turn them back on from your Profile page.</p><form method="post" action="${action}"><button type="submit">Stop reminder emails</button></form>`,
   );

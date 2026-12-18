@@ -761,6 +761,15 @@ describe("reminder emails", () => {
     expect(shown.status).toBe(200);
     expect(await shown.text()).toContain('<form method="post"');
     expect((await User.findById(ada.id).lean())!.emailReminders).not.toBe(false);
+    // Anything else on the link stays out of the page's form.
+    const extra = await (
+      await unsubscribe.GET(req(`${good}&next=%22%3E%3Cscript%3Ex%3C%2Fscript%3E&u2=1`))
+    ).text();
+    expect(extra).toContain(
+      `action="/api/email/unsubscribe?u=${ada.id}&amp;t=${unsubscribeToken(ada.id)}"`,
+    );
+    expect(extra).not.toContain("next=");
+    expect(extra).not.toContain("<script>");
 
     const bo = await user("Bo");
     for (const bad of [

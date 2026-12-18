@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { withRoute } from "@/lib/api/route";
 import { ApiError } from "@/lib/api/errors";
-import { canvasSyncLimiter } from "@/lib/api/rate-limit";
+import { canvasSyncLimiter, checkpointLimiter } from "@/lib/api/rate-limit";
 import { loadProjectAccess } from "@/lib/projects/service";
 import { checkpointRoomCanvas, readRoomRecovery } from "@/lib/sync/canvas-store";
 
@@ -15,7 +15,7 @@ const input = z.object({
 export const POST = withRoute<{ id: string }, typeof input>(
   { body: input },
   async ({ user, params, body }) => {
-    canvasSyncLimiter.check(user!.id);
+    checkpointLimiter.check(user!.id);
     const { project } = await loadProjectAccess(user!.id, params.id, "edit");
     if (String(project.ownerId) !== user!.id)
       throw ApiError.forbidden("Only the owner can checkpoint this canvas");
@@ -46,6 +46,8 @@ export const GET = withRoute<{ id: string }>({}, async ({ user, params, req }) =
     );
   if (!/^(0|[1-9][0-9]*)$/.test(raw) || !Number.isSafeInteger(Number(raw)))
     throw ApiError.badRequest("Invalid generation");
+  // A recovery export reads every row of a generation into one answer.
+  checkpointLimiter.check(user!.id);
   const epoch = Number(raw),
     rows = await readRoomRecovery(project._id, epoch);
   return Response.json(
