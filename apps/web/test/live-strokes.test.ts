@@ -29,6 +29,35 @@ describe("LiveSender", () => {
   beforeEach(() => vi.useFakeTimers());
   afterEach(() => vi.useRealTimers());
 
+  it("uses epoch-labelled HTTP fallback for new generations, never a legacy Fly grant", async () => {
+    const fetchImpl = vi.fn(async () => new Response(null, { status: 204 }));
+    const trySend = vi.fn();
+    const sender = new LiveSender({
+      roomId: "r",
+      projectId: "p",
+      epoch: 2,
+      enabled: () => true,
+      style: () => ({ color: 0, size: 8, opacity: 1, erase: false }),
+      fetchImpl,
+      realtime: { trySend },
+    });
+    sender.samples(
+      "stroke",
+      buffer([
+        [0, 0],
+        [5, 5],
+      ]),
+      0,
+      null,
+    );
+    vi.advanceTimersByTime(LIVE_INTERVAL_MS);
+    expect(trySend).not.toHaveBeenCalled();
+    expect(fetchImpl).toHaveBeenCalledOnce();
+    const init = (fetchImpl.mock.calls[0] as unknown as [string, RequestInit])[1];
+    expect(JSON.parse(String(init.body))).toMatchObject({ epoch: 2, projectId: "p" });
+    sender.dispose();
+  });
+
   function sender(enabled = true) {
     const bodies: Record<string, unknown>[] = [];
     const fetchImpl = vi.fn(async (_url: string, init: RequestInit) => {

@@ -271,7 +271,12 @@ describe("rate limits (per instance)", () => {
   });
 
   it("stops a project-create loop with 429", async () => {
-    await signInAs("Ada");
+    const id = await signInAs("Ada");
+    const { setBillingSnapshot } = await import("@/lib/billing/gate");
+    await setBillingSnapshot(new Types.ObjectId(id), {
+      plan: "pro_monthly",
+      proUntil: new Date(Date.now() + 86_400_000),
+    });
     for (let i = 0; i < 30; i++) await createViaApi(`C${i}`);
     const res = await collection.POST(
       new Request(`${ORIGIN}/api/projects`, {

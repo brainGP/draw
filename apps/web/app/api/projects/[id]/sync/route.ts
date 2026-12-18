@@ -4,6 +4,7 @@ import { withRoute } from "@/lib/api/route";
 import { canvasSyncLimiter } from "@/lib/api/rate-limit";
 import { binaryResponse } from "@/lib/sync/codec";
 import { readCanvas } from "@/lib/sync/service";
+import { requestCanvasEpoch } from "@/lib/sync/epoch";
 
 type Params = { id: string };
 
@@ -21,10 +22,16 @@ export const POST = withRoute<Params>({}, async ({ req, params, user }) => {
     throw ApiError.badRequest("Expected application/octet-stream");
   }
   const sv = await readBodyLimited(req, 64_000);
-  const { update, stateVector, historyUsed } = await readCanvas(user!.id, params.id, sv);
+  const { update, stateVector, historyUsed, epoch } = await readCanvas(
+    user!.id,
+    params.id,
+    sv,
+    requestCanvasEpoch(req),
+  );
   return binaryResponse(req, update, {
     "Cache-Control": "private, no-store",
     "X-State-Vector": Buffer.from(stateVector).toString("base64"),
+    "X-Canvas-Epoch": String(epoch),
     ...(historyUsed === null ? {} : { "X-History-Used": String(historyUsed) }),
   });
 });

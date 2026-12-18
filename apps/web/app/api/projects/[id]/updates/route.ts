@@ -3,6 +3,7 @@ import { ApiError } from "@/lib/api/errors";
 import { withRoute } from "@/lib/api/route";
 import { canvasUpdateLimiter } from "@/lib/api/rate-limit";
 import { decodeBody } from "@/lib/sync/codec";
+import { requestCanvasEpoch } from "@/lib/sync/epoch";
 import {
   appendUpdate,
   MAX_SOLO_SAVE_RAW_BYTES,
@@ -23,6 +24,6 @@ export const POST = withRoute<Params>({}, async ({ req, params, user }) => {
   }
   const sent = await readBodyLimited(req, MAX_SOLO_SAVE_WIRE_BYTES);
   const bytes = await decodeBody(req, sent, MAX_SOLO_SAVE_RAW_BYTES);
-  const saved = await appendUpdate(user!.id, params.id, bytes);
+  const saved = await appendUpdate(user!.id, params.id, bytes, requestCanvasEpoch(req));
   return Response.json(saved, { status: 201, headers: { "Cache-Control": "no-store" } });
 });

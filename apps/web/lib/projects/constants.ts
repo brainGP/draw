@@ -1,16 +1,11 @@
 /** Project limits and presets shared by client, API and database layers. */
 
-import { FREE_LIMITS } from "@/lib/billing/plans";
+import { FREE_LIMITS, PRO_LIMITS } from "@/lib/billing/plans";
 
 /** Free plan canvas limit. Pro allows more: enforce with the owner's plan (lib/billing). */
 export const MAX_PROJECTS_PER_USER = FREE_LIMITS.projects;
-/**
- * Collaborators on one canvas (Free plan). Today only rooms add collaborators, and a room
- * holds at most 16 people, so no canvas gets near this. The Pro allowance (lib/billing/plans)
- * needs a sharing feature that adds people through the owner gate; until then this stays
- * the schema's hard cap.
- */
-export const MAX_COLLABORATORS = FREE_LIMITS.collaborators;
+/** Schema ceiling only. Additions use the owner's entitlement inside a transaction. */
+export const MAX_COLLABORATORS = Math.max(FREE_LIMITS.collaborators, PRO_LIMITS.collaborators);
 
 /**
  * Days a deleted canvas stays in "Recently deleted". The daily maintenance job deletes it for

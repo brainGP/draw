@@ -88,6 +88,113 @@ const count = (doc: Y.Doc) => {
 };
 
 describe("CanvasSync", () => {
+  it("allows a slow snapshot with continuing progress beyond 15 seconds", async () => {
+    vi.useFakeTimers();
+    const source = initialized();
+    draw(source);
+    const bytes = source.encodeDiff(),
+      store = createDocStore();
+    let controller!: ReadableStreamDefaultController<Uint8Array>;
+    const response = new Response(
+      new ReadableStream<Uint8Array>({
+        start(c) {
+          controller = c;
+        },
+      }),
+    );
+    const sync = new CanvasSync({
+      store,
+      projectId: "p",
+      connection: null,
+      fetchImpl: (async () => response) as typeof fetch,
+    });
+    try {
+      const pulling = sync.pull();
+      await vi.advanceTimersByTimeAsync(10_000);
+      controller.enqueue(bytes.slice(0, Math.floor(bytes.length / 2)));
+      await vi.advanceTimersByTimeAsync(10_000);
+      controller.enqueue(bytes.slice(Math.floor(bytes.length / 2)));
+      controller.close();
+      await pulling;
+      expect(count(store.doc)).toBe(1);
+      expect(sync.recovery).toBeNull();
+    } finally {
+      await sync.dispose();
+      source.destroy();
+      source.doc.destroy();
+      store.destroy();
+      store.doc.destroy();
+      vi.useRealTimers();
+    }
+  });
+  it("refuses a different response epoch before changing local artwork", async () => {
+    const store = initialized(),
+      before = store.encodeDiff();
+    const other = initialized();
+    draw(other);
+    const sync = new CanvasSync({
+      store,
+      projectId: "p",
+      epoch: 1,
+      connection: null,
+      fetchImpl: (async (_url, init) => {
+        expect(new Headers(init?.headers).get("X-Canvas-Epoch")).toBe("1");
+        return new Response(other.encodeDiff() as BodyInit, { headers: { "X-Canvas-Epoch": "2" } });
+      }) as typeof fetch,
+    });
+    await expect(sync.pull()).rejects.toMatchObject({ code: "CANVAS_EPOCH_CHANGED" });
+    expect(store.encodeDiff()).toEqual(before);
+    await sync.dispose();
+    for (const s of [store, other]) {
+      s.destroy();
+      s.doc.destroy();
+    }
+  });
+
+  it("preserves an in-flight queued batch when an epoch event arrives before its acknowledgement", async () => {
+    vi.useFakeTimers();
+    const store = initialized(),
+      before = store.encodeStateVector();
+    let onEpoch: ((epoch: number) => void) | undefined;
+    let reply!: (res: Response) => void;
+    const request = new Promise<Response>((resolve) => {
+      reply = resolve;
+    });
+    const fetchImpl = vi.fn(async () => request);
+    const connection = {
+      onUpdate: () => () => {},
+      onSynced: () => () => {},
+      onEpoch: (_id: string, cb: (epoch: number) => void) => {
+        onEpoch = cb;
+        return () => {};
+      },
+    } as unknown as import("@/lib/rooms/connection").RoomConnection;
+    const sync = new CanvasSync({
+      store,
+      projectId: "p",
+      connection,
+      fetchImpl: fetchImpl as typeof fetch,
+    });
+    sync.start(before);
+    draw(store);
+    const saved = store.encodeDiff();
+    const flushing = sync.flush();
+    await Promise.resolve();
+    expect(fetchImpl).toHaveBeenCalledOnce();
+    onEpoch!(1);
+    reply(Response.json({ id: "saved-before-checkpoint" }));
+    await flushing;
+    expect(sync.recovery?.code).toBe("CANVAS_EPOCH_CHANGED");
+    expect(sync.pending).toBe(true);
+    expect(store.encodeDiff()).toEqual(saved);
+    await sync.flush();
+    expect(fetchImpl).toHaveBeenCalledOnce();
+    await sync.dispose();
+    store.destroy();
+    store.doc.destroy();
+    vi.useRealTimers();
+  });
+
   it("stages malformed remote state without changing the active document", async () => {
     const seed = initialized();
     const server = fakeServer(seed);
@@ -245,7 +352,7 @@ describe("CanvasSync", () => {
     expect(server.state.posts).toBe(1);
   });
 
-  it("a full canvas is reported once and nothing more is sent, while remote changes still arrive", async () => {
+  it("a full canvas preserves unacknowledged changes without sending again, while remote changes still arrive", async () => {
     vi.useFakeTimers();
     try {
       const server = fakeServer(initialized());
@@ -270,7 +377,7 @@ describe("CanvasSync", () => {
         },
       ]);
       expect(sync.full).not.toBeNull();
-      expect(sync.pending).toBe(false);
+      expect(sync.pending).toBe(true); // retained for recovery, never automatically replayed
       expect(server.state.posts).toBe(1);
       // Later local changes are neither sent nor retried, even after the timers run.
       draw(store, 30);

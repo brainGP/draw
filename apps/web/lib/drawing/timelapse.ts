@@ -13,6 +13,7 @@
  */
 import type * as Engine from "@drawtogether/engine";
 import { CanvasSync } from "./canvas-sync";
+import { currentCanvasEpoch } from "./canvas-identity";
 import { decodeImageInBrowser } from "./image-import";
 import { trackGlContext } from "./gl-budget";
 import { Mp4Writer } from "@/lib/video/mp4";
@@ -113,18 +114,20 @@ async function pickEncoder(width: number, height: number): Promise<VideoEncoderC
  */
 export async function makeTimelapse(opts: {
   canvasId: string;
+  epoch?: number;
   artists: TimelapseArtist[];
   turns?: number;
   onProgress?: (p: number) => void;
   signal?: AbortSignal;
 }): Promise<TimelapseResult> {
   const { signal } = opts;
+  const epoch = opts.epoch ?? (await currentCanvasEpoch(opts.canvasId, signal));
   const engine = await import("@drawtogether/engine");
   if (signal?.aborted) throw abortError();
   const source = engine.createDocStore();
   const cleanups: (() => void)[] = [() => source.destroy()];
   try {
-    await new CanvasSync({ store: source, projectId: opts.canvasId, connection: null }).pull(
+    await new CanvasSync({ store: source, projectId: opts.canvasId, epoch, connection: null }).pull(
       signal,
     );
     const meta = source.meta;

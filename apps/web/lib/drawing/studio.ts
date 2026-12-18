@@ -1,7 +1,10 @@
 import type * as Engine from "@drawtogether/engine";
+import { FREE_LIMITS } from "@/lib/billing/plans";
+import { exportScale } from "@/lib/billing/export-policy";
 import { activeGlContexts, trackGlContext } from "./gl-budget";
 import { renderDpr, renderMaxDpr } from "./pixel-ratio";
 import type { ProjectDTO } from "@/lib/projects/schemas";
+import { epochLocalId } from "./epoch-recovery";
 import type { RoomConnection } from "@/lib/rooms/connection";
 import { CanvasRecoveryError, CanvasSync } from "./canvas-sync";
 import { LiveSender, RemoteLiveLayer } from "./live-strokes";
@@ -78,6 +81,7 @@ export type StudioState = {
   recentColors: number[];
   /** Top layer first (UI order). */
   layers: Engine.LayerView[];
+  layerLimit: number;
   activeLayerId: string | null;
   canUndo: boolean;
   canRedo: boolean;
@@ -156,7 +160,7 @@ const MAX_RECENT = 10;
 /** Tools that put paint on the layer (and so can't be used on an image layer). */
 const DRAWING_TOOLS = new Set<ToolId>(["brush", "eraser", "lasso", "fill"]);
 export const IMAGE_LAYER_BLOCK = "Image layers can't be drawn on";
-export const MAX_LAYERS = 64;
+export const MAX_LAYERS = FREE_LIMITS.layers;
 /** Neutral pasteboard around the artboard (premultiplied #e9e9f1): calm, never saturated. */
 const PASTEBOARD: [number, number, number, number] = [0.914, 0.914, 0.945, 1];
 
@@ -248,6 +252,7 @@ export class Studio {
       secondaryColor: 0xffffff,
       recentColors: [],
       layers: [],
+      layerLimit: FREE_LIMITS.layers,
       activeLayerId: null,
       canUndo: false,
       canRedo: false,
@@ -271,6 +276,10 @@ export class Studio {
       importing: false,
       painting: null,
     };
+  }
+
+  setLayerLimit(limit: number) {
+    this.set({ layerLimit: limit });
   }
 
   /* ------------------------------------------------------------ React glue */
@@ -322,7 +331,10 @@ export class Studio {
       if (!live()) return;
       const store = engine.createDocStore();
       this.store = store;
-      const persistence = new engine.LocalPersistence(store.doc, project.id);
+      const persistence = new engine.LocalPersistence(
+        store.doc,
+        epochLocalId(project.id, project.canvasEpoch ?? 0),
+      );
       this.persistence = persistence;
       this.cleanups.push(persistence.onStatus((s) => this.set({ save: s })));
       const loadResult = await persistence.loaded;
@@ -346,6 +358,7 @@ export class Studio {
           ? new CanvasSync({
               store,
               projectId: project.id,
+              epoch: project.canvasEpoch ?? 0,
               mode: room ? "room" : "solo",
               connection: room?.connection ?? null,
               canWrite: () =>
@@ -378,10 +391,7 @@ export class Studio {
       // already here opens at once and syncs in the background.
       if (sync && (room || !store.initialized)) {
         try {
-          serverSV = await Promise.race([
-            sync.pull(),
-            new Promise<never>((_, rej) => setTimeout(() => rej(new Error("timeout")), 15_000)),
-          ]);
+          serverSV = await sync.pull(); // 15 s inactivity timeout; progress may continue on slow links.
         } catch (error) {
           if (!live()) return;
           if (error instanceof CanvasRecoveryError || sync.recovery) {
@@ -476,7 +486,7 @@ export class Studio {
       tool.color2 = this.state.secondaryColor;
       // Live strokes: yours go to the room as you draw (over the realtime service's socket
       // when it is on, else POST); theirs appear on the live overlay.
-      const rt = room?.connection ? acquireRealtime(room.roomId) : null;
+      const rt = room?.connection && !project.canvasEpoch ? acquireRealtime(room.roomId) : null;
       if (rt && room?.connection) {
         const conn = room.connection;
         // Others' strokes in progress also come over the socket (the service sends them to
@@ -485,13 +495,16 @@ export class Studio {
           rt.socket.onLive((s) => conn.receiveLive(s)),
           rt.release,
         );
-        if (!this.state.readOnly) rt.socket.warm(project.id);
+        if (!this.state.readOnly && !project.canvasEpoch) rt.socket.warm(project.id);
       }
       const liveOut = room?.connection
         ? new LiveSender({
-            realtime: rt?.socket,
+            // Fly's v1 grants carry no epoch. Keep new-generation previews on the existing
+            // validated HTTP/SSE fallback until that protocol is extended and deployed.
+            realtime: project.canvasEpoch ? undefined : rt?.socket,
             roomId: room.roomId,
             projectId: project.id,
+            epoch: project.canvasEpoch ?? 0,
             enabled: () => !this.state.readOnly,
             style: () => ({
               color: this.state.color,
@@ -526,7 +539,13 @@ export class Studio {
           void renderer.whenIdle().then(() => remote.settle(ids));
         };
         this.cleanups.push(
-          room.connection.onLive(project.id, (s) => remote.add(s)),
+          room.connection.onLive(
+            project.id,
+            (s) => {
+              if (!this.recoveryReason) remote.add(s);
+            },
+            project.canvasEpoch ?? 0,
+          ),
           store.on("opsChanged", (e) => {
             // After the change is applied everywhere (the renderer listens too).
             if (!e.local) queueMicrotask(handOver);
@@ -840,7 +859,7 @@ export class Studio {
 
   addLayer() {
     const store = this.store;
-    if (!store || this.state.layers.length >= MAX_LAYERS) return;
+    if (!store || this.state.layers.length >= this.state.layerLimit) return;
     const bottomUp = store.layers();
     const at = bottomUp.findIndex((l) => l.id === this.state.activeLayerId);
     let id: string | null = null;
@@ -859,7 +878,7 @@ export class Studio {
   duplicateLayer(id: string) {
     const store = this.store;
     const engine = this.engine;
-    if (!store || !engine || this.state.layers.length >= MAX_LAYERS) return;
+    if (!store || !engine || this.state.layers.length >= this.state.layerLimit) return;
     const src = store.layer(id);
     if (!src) return;
     const bottomUp = store.layers();
@@ -2333,8 +2352,10 @@ export class Studio {
     const meta = store?.meta;
     const canCommit = this.captureEdit();
     if (!engine || !store || !meta || !canCommit || this.state.importing) return;
-    if (this.state.layers.length >= MAX_LAYERS) {
-      this.set({ toolNotice: `A canvas can have at most ${MAX_LAYERS} layers.` });
+    if (this.state.layers.length >= this.state.layerLimit) {
+      this.set({
+        toolNotice: `This canvas owner's plan allows ${this.state.layerLimit} layers. Existing layers are kept.`,
+      });
       return;
     }
     if (this.session) await this.commitSelection();
@@ -2346,6 +2367,13 @@ export class Studio {
       const m = placement(img.w, img.h, meta.width, meta.height);
       const blobs = await Promise.all(img.pieces.map((p) => engine.prepareBlob(p.bytes, "patch")));
       if (!canCommit()) return;
+      // Other edits or a plan refresh may have filled the allowance while decoding.
+      if (store.layers().length >= this.state.layerLimit) {
+        this.set({
+          toolNotice: `This canvas owner's plan allows ${this.state.layerLimit} layers. Existing layers are kept.`,
+        });
+        return;
+      }
       const bottomUp = store.layers();
       const at = bottomUp.findIndex((l) => l.id === this.state.activeLayerId);
       const now = Date.now();
@@ -2831,6 +2859,20 @@ export class Studio {
         for (let i = 0; i < d.length; i++) sum = (sum * 31 + d[i]) % 1_000_000_007;
         return sum;
       },
+      /** Exact artwork RGBA for checkpoint regression tests. Unlike a DOM screenshot,
+       * this excludes floating controls, dialogs, cursor and loading animations. */
+      artworkPixels: async () => {
+        const renderer = this.renderer,
+          meta = this.store?.meta;
+        if (!renderer || !meta) return null;
+        await renderer.whenIdle();
+        const frame = renderer.snapshot(Math.max(meta.width, meta.height));
+        if (!frame) return null;
+        let binary = "";
+        for (let i = 0; i < frame.data.length; i += 8192)
+          binary += String.fromCharCode(...frame.data.subarray(i, i + 8192));
+        return { w: frame.w, h: frame.h, rgba: btoa(binary) };
+      },
       liveVsRebuild: async () => {
         const r = this.renderer;
         const engine = this.engine;
@@ -2880,16 +2922,20 @@ export class Studio {
   };
   getPerf = () => this.perfSample;
 
-  /** Throttled to ~4 updates a second so the HUD itself doesn't cost frames. */
+  /** Throttle busy frames, but always publish transitions: an idle renderer stops emitting. */
   private onPerfFrame(stats: Engine.RendererStats, gpu: string) {
     const now = performance.now();
     const w = this.perfWindow;
     if (!w.t) w.t = now;
     w.frames++;
-    if (now - w.t < 250) return;
-    w.fps = (w.frames * 1000) / (now - w.t);
-    w.t = now;
-    w.frames = 0;
+    const elapsed = now - w.t;
+    const periodic = elapsed >= 250;
+    if (periodic) {
+      w.fps = (w.frames * 1000) / elapsed;
+      w.t = now;
+      w.frames = 0;
+    }
+    if (!periodic && this.perfSample?.stats.idle === stats.idle) return;
     this.perfSample = { stats, fps: w.fps, gpu };
     for (const l of this.perfListeners) l();
   }
@@ -2931,6 +2977,8 @@ export class Studio {
   async exportImage(opts: {
     format: ExportFormat;
     scale: number;
+    pro?: boolean;
+    transparent?: boolean;
   }): Promise<{ blob: Blob; width: number; height: number; limited: boolean }> {
     const r = this.renderer;
     if (!r || this.state.status !== "ready") throw new Error("The canvas isn't ready yet.");
@@ -2942,7 +2990,12 @@ export class Studio {
     let ctx: CanvasRenderingContext2D | null = null;
     let transparentBg = false;
     const info = r.exportTiles(
-      opts.scale,
+      exportScale(
+        this.store?.meta?.width ?? this.opts.project.canvasWidth,
+        this.store?.meta?.height ?? this.opts.project.canvasHeight,
+        opts.scale,
+        opts.pro === true,
+      ),
       (t) => {
         if (!out) throw new Error("export target missing");
         const px = new Uint8ClampedArray(
@@ -2964,7 +3017,7 @@ export class Studio {
     );
     if (!info || !out) throw new Error("The canvas couldn't be drawn. Try again.");
     let file: HTMLCanvasElement = out;
-    if (opts.format === "jpeg" && info.transparent) {
+    if (info.transparent && (opts.format === "jpeg" || !opts.pro || opts.transparent === false)) {
       // JPEG has no transparency: put the artwork on white.
       const flat = document.createElement("canvas");
       flat.width = info.width;

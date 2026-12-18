@@ -116,6 +116,7 @@ const PersonDTO = z.object({
 
 export const ProjectDTO = z.object({
   id: z.string(),
+  canvasEpoch: z.number().int().nonnegative().optional(),
   name: z.string(),
   description: z.string(),
   canvasWidth: z.number(),

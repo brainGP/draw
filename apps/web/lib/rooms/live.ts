@@ -1,5 +1,7 @@
 import "server-only";
 import { z } from "zod";
+import { Types } from "mongoose";
+import { assertCanvasEpoch } from "@/lib/sync/canvas-store";
 import "@/lib/zod-browser";
 import { ApiError } from "@/lib/api/errors";
 import { roomBus, RealtimeUnavailable } from "@/lib/realtime/bus";
@@ -14,6 +16,7 @@ import { getRoomForParticipant, scheduleOf, type LeanRoom } from "./service";
 export const LiveSliceInput = z
   .object({
     projectId: z.string().regex(/^[a-f0-9]{24}$/i),
+    epoch: z.number().int().nonnegative().optional(),
     strokeId: z.string().min(1).max(40),
     seq: z.number().int().min(0).max(100_000),
     pts: z.array(z.number().finite()).max(3 * 600),
@@ -40,6 +43,7 @@ export type LiveSliceInput = z.infer<typeof LiveSliceInput>;
  */
 export async function postLiveSlice(userId: string, roomId: string, slice: LiveSliceInput) {
   const room = await roomForLive(userId, roomId, slice.projectId);
+  await assertCanvasEpoch(new Types.ObjectId(slice.projectId), slice.epoch ?? 0);
   await relaySlice(room._id.toString(), userId, slice);
 }
 
@@ -89,6 +93,8 @@ export function liveAudience(room: LeanRoom, projectId: string): string[] {
  */
 export async function liveGrantFor(userId: string, roomId: string, projectId: string) {
   const room = await roomForLive(userId, roomId, projectId);
+  // Fly v1 cannot authenticate an epoch. New generations deliberately use HTTP/SSE.
+  await assertCanvasEpoch(new Types.ObjectId(projectId), 0);
   return {
     roomId: room._id.toString(),
     ttlMs: cacheableForLive(room) ? LIVE_GRANT_MS : LIVE_GRANT_TIMED_MS,
@@ -133,6 +139,7 @@ async function relaySlice(roomId: string, userId: string, slice: LiveSliceInput)
       type: "live",
       roomId,
       projectId: slice.projectId,
+      ...(slice.epoch ? { epoch: slice.epoch } : {}),
       userId,
       strokeId: slice.strokeId,
       seq: slice.seq,

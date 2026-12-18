@@ -25,7 +25,7 @@ const SOLO_FLUSH_MS = 2_000;
 const SOLO_MAX_WAIT_MS = 10_000;
 /** Bodies above this are gzipped before sending (when the browser can). */
 const GZIP_OVER = 8 * 1024;
-const UNSENT_KEY = (id: string) => `dt-unsent:${id}`;
+const UNSENT_KEY = (id: string, epoch = 0) => `dt-unsent:${id}${epoch ? `:epoch:${epoch}` : ""}`;
 
 /** The server's answer when a room canvas's history is at its budget (lib/sync/canvas-store). */
 export const CANVAS_FULL_CODE = "CANVAS_HISTORY_TOO_LARGE";
@@ -55,6 +55,7 @@ function readHistoryUsed(value: unknown): number | null {
 }
 
 const RECOVERY_CODES = new Set([
+  "CANVAS_EPOCH_CHANGED",
   "CANVAS_RECOVERY_REQUIRED",
   "CANVAS_SCHEMA_UNSUPPORTED",
   "CANVAS_PROCESSING_REQUIRED",
@@ -95,7 +96,41 @@ async function gunzipped(bytes: Uint8Array): Promise<Uint8Array> {
   const stream = new Blob([bytes as BlobPart])
     .stream()
     .pipeThrough(new DecompressionStream("gzip"));
-  return new Uint8Array(await new Response(stream).arrayBuffer());
+  return readSyncBytes(new Response(stream));
+}
+
+/** Existing server raw-size guard mirrored at the client. Large snapshots may take
+ * longer than 15 seconds over slow 4G; time out inactivity, not continued progress.
+ * This is not an aggregate F6 concurrency/memory budget.
+ */
+async function readSyncBytes(response: Response, progress?: () => void): Promise<Uint8Array> {
+  const reader = response.body?.getReader();
+  if (!reader) return new Uint8Array();
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  try {
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      progress?.();
+      size += value.byteLength;
+      if (size > 64 * 1024 * 1024)
+        throw new Error("Canvas response exceeds the supported raw-size guard");
+      chunks.push(value);
+    }
+    const bytes = new Uint8Array(size);
+    let offset = 0;
+    for (const chunk of chunks) {
+      bytes.set(chunk, offset);
+      offset += chunk.byteLength;
+    }
+    return bytes;
+  } catch (error) {
+    await reader.cancel().catch(() => {});
+    throw error;
+  } finally {
+    reader.releaseLock();
+  }
 }
 
 /**
@@ -125,11 +160,13 @@ export class CanvasSync {
   /** Room canvases: the server's last word on how full the history is (`historyUsed`). */
   private used: number | null = null;
   private readonly offs: (() => void)[] = [];
+  private readonly pulls = new Set<AbortController>();
 
   constructor(
     private readonly opts: {
       store: Engine.YDocStore;
       projectId: string;
+      epoch?: number;
       /** The room's live connection; null for solo canvases and rooms that are gone. */
       connection: RoomConnection | null;
       /** "solo": a canvas outside any room (debounced saves). Default "room". */
@@ -240,26 +277,55 @@ export class CanvasSync {
   async pull(signal?: AbortSignal): Promise<Uint8Array> {
     if (this.recoveryError) throw this.recoveryError;
     const { store, projectId } = this.opts;
-    const headers: Record<string, string> = { "Content-Type": "application/octet-stream" };
+    const headers: Record<string, string> = {
+      "Content-Type": "application/octet-stream",
+      "X-Canvas-Epoch": String(this.opts.epoch ?? 0),
+    };
     if (typeof DecompressionStream !== "undefined") headers["X-Accept-Body-Encoding"] = "gzip";
-    const res = await this.fetch(`/api/projects/${projectId}/sync`, {
-      method: "POST",
-      headers,
-      body: store.encodeStateVector() as BodyInit,
-      credentials: "same-origin",
-      signal,
-    });
-    if (!res.ok) {
-      const { message } = await this.failure(res);
-      throw new Error(message ?? `sync failed (${res.status})`);
+    const controller = new AbortController();
+    this.pulls.add(controller);
+    let timer: ReturnType<typeof setTimeout>;
+    const progress = () => {
+      clearTimeout(timer);
+      timer = setTimeout(() => controller.abort(), 15_000);
+    };
+    const abort = () => controller.abort();
+    signal?.addEventListener("abort", abort, { once: true });
+    if (signal?.aborted) abort();
+    progress();
+    try {
+      const res = await this.fetch(`/api/projects/${projectId}/sync`, {
+        method: "POST",
+        headers,
+        body: store.encodeStateVector() as BodyInit,
+        credentials: "same-origin",
+        signal: controller.signal,
+      });
+      if (!res.ok) {
+        const { message } = await this.failure(res);
+        throw new Error(message ?? `sync failed (${res.status})`);
+      }
+      const responseEpoch = res.headers.get("X-Canvas-Epoch") ?? "0";
+      if (responseEpoch !== String(this.opts.epoch ?? 0)) {
+        void res.body?.cancel().catch(() => {});
+        throw this.recover(
+          "CANVAS_EPOCH_CHANGED",
+          "This canvas has a different generation. Your local artwork is unchanged; reload to open the current generation.",
+        );
+      }
+      const sent = await readSyncBytes(res, progress);
+      const update = res.headers.get("X-Body-Encoding") === "gzip" ? await gunzipped(sent) : sent;
+      if (controller.signal.aborted) throw new DOMException("Canvas sync aborted", "AbortError");
+      if (this.disposed) return new Uint8Array();
+      if (update.byteLength > 0) this.applyRemote(update);
+      this.noteHistoryUsed(res.headers.get("X-History-Used"));
+      const sv = res.headers.get("X-State-Vector");
+      return sv ? b64ToBytes(sv) : new Uint8Array();
+    } finally {
+      clearTimeout(timer!);
+      signal?.removeEventListener("abort", abort);
+      this.pulls.delete(controller);
     }
-    const sent = new Uint8Array(await res.arrayBuffer());
-    const update = res.headers.get("X-Body-Encoding") === "gzip" ? await gunzipped(sent) : sent;
-    if (this.disposed) return new Uint8Array();
-    if (update.byteLength > 0) this.applyRemote(update);
-    this.noteHistoryUsed(res.headers.get("X-History-Used"));
-    const sv = res.headers.get("X-State-Vector");
-    return sv ? b64ToBytes(sv) : new Uint8Array();
   }
 
   /** Starts sending local changes and applying the room's. Call after the first pull. */
@@ -295,8 +361,16 @@ export class CanvasSync {
     }
     if (connection) {
       this.offs.push(
-        connection.onUpdate(projectId, (u) => {
+        connection.onUpdate(projectId, (u, _by, epoch = 0) => {
           if (this.disposed || this.recoveryError) return;
+          if (epoch < (this.opts.epoch ?? 0)) return; // delayed event from a retained old generation
+          if (epoch !== (this.opts.epoch ?? 0)) {
+            this.recover(
+              "CANVAS_EPOCH_CHANGED",
+              "The owner started a new generation. Your local artwork and queued changes are preserved. Reload to continue; recover the previous generation separately.",
+            );
+            return;
+          }
           try {
             this.applyRemote(u);
           } catch {
@@ -305,6 +379,17 @@ export class CanvasSync {
         }),
         connection.onSynced(() => void this.catchUp()),
       );
+      if (connection.onEpoch)
+        this.offs.push(
+          connection.onEpoch(projectId, (epoch) => {
+            if (epoch < (this.opts.epoch ?? 0)) return;
+            if (epoch !== (this.opts.epoch ?? 0))
+              this.recover(
+                "CANVAS_EPOCH_CHANGED",
+                "The owner started a new generation. Your local artwork and queued changes are preserved. Reload to continue.",
+              );
+          }),
+        );
     }
     // Changes made here earlier that never reached the server (closed while offline). With
     // no state vector yet (opened from this device's copy, or the first sync timed out),
@@ -380,7 +465,10 @@ export class CanvasSync {
           this.queue.unshift(update);
           return;
         }
-        const headers: Record<string, string> = { "Content-Type": "application/octet-stream" };
+        const headers: Record<string, string> = {
+          "Content-Type": "application/octet-stream",
+          "X-Canvas-Epoch": String(this.opts.epoch ?? 0),
+        };
         if (packed) headers["X-Body-Encoding"] = "gzip";
         res = await this.fetch(`/api/projects/${this.opts.projectId}/updates`, {
           method: "POST",
@@ -393,7 +481,11 @@ export class CanvasSync {
         res = null;
       }
       if (res && res.ok) {
-        if (this.recoveryError) return;
+        if (this.recoveryError) {
+          this.queue.unshift(update);
+          this.markUnsent(true);
+          return;
+        }
         this.retryMs = 1000;
         if (this.queue.length === 0) this.markUnsent(false);
         this.opts.onProblem?.(null);
@@ -426,15 +518,15 @@ export class CanvasSync {
         return;
       }
       if (!this.solo && refusal.code === CANVAS_FULL_CODE) {
-        // The canvas is full: no change can be stored, now or later in this session. Stop
-        // sending (and drop what waits, which can never be sent) instead of refusing stroke
-        // after stroke behind a notice the person may have dismissed.
+        // Latch the full state, but preserve unacknowledged work for explicit recovery.
+        // A checkpoint starts a different epoch; these updates must never be relabelled
+        // and automatically replayed there. Keeping them does not schedule more sends.
         this.fullMessage =
           refusal.message ?? "This canvas has too much history to take more changes.";
-        this.queue.length = 0;
+        this.queue.unshift(update);
         if (this.flushTimer) clearTimeout(this.flushTimer);
         this.flushTimer = null;
-        this.markUnsent(false);
+        this.markUnsent(true);
         this.opts.onProblem?.({ kind: "full", message: this.fullMessage });
         return;
       }
@@ -458,7 +550,7 @@ export class CanvasSync {
   private hasUnsent() {
     if (typeof window === "undefined") return false;
     try {
-      return localStorage.getItem(UNSENT_KEY(this.opts.projectId)) === "1";
+      return localStorage.getItem(UNSENT_KEY(this.opts.projectId, this.opts.epoch)) === "1";
     } catch {
       return false;
     }
@@ -467,8 +559,8 @@ export class CanvasSync {
   private markUnsent(on: boolean) {
     if (typeof window === "undefined") return;
     try {
-      if (on) localStorage.setItem(UNSENT_KEY(this.opts.projectId), "1");
-      else localStorage.removeItem(UNSENT_KEY(this.opts.projectId));
+      if (on) localStorage.setItem(UNSENT_KEY(this.opts.projectId, this.opts.epoch), "1");
+      else localStorage.removeItem(UNSENT_KEY(this.opts.projectId, this.opts.epoch));
     } catch {
       /* private mode: the queue still works while the page is open */
     }
@@ -477,6 +569,7 @@ export class CanvasSync {
   /** Stops listening; sends what's left (keepalive, so it survives a page close). */
   async dispose(): Promise<void> {
     this.closing = true;
+    for (const pull of this.pulls) pull.abort();
     if (this.flushTimer) clearTimeout(this.flushTimer);
     this.flushTimer = null;
     for (const off of this.offs.splice(0)) off();

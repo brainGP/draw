@@ -11,6 +11,7 @@ import { Project } from "@/models/Project";
 import { User } from "@/models/User";
 import { CanvasWriteOutsideStoreError, runCanvasWrite } from "@/lib/sync/canvas-write-guard";
 import { canvasFixture, makeUser, startReplSet, takeCanvasWrites } from "./helpers/replset";
+import { pngPatch } from "../load/capacity-fixtures";
 
 /**
  * Stage C2: layer limits on stored canvases, and the canvas store as the only writer of
@@ -34,12 +35,284 @@ const { packState } = await import("@/lib/sync/codec");
 const { LAYER_FLOOR } = await import("@/lib/billing/layers");
 const { FREE_LIMITS, PRO_LIMITS } = await import("@/lib/billing/plans");
 const updates = await import("@/app/api/projects/[id]/updates/route");
+const checkpointRoute = await import("@/app/api/projects/[id]/checkpoint/route");
 const duplicate = await import("@/app/api/projects/[id]/duplicate/route");
 
 type Store = ReturnType<typeof engine.createDocStore>;
 const LIMIT = FREE_LIMITS.layers;
 const ORIGIN = "http://localhost:3000";
 const ctx = (id: string) => ({ params: Promise.resolve({ id }) });
+
+describe("manual room checkpoint generations (real MongoDB transactions)", () => {
+  it("rolls back the new seed if generation publication fails, and can retry safely", async () => {
+    const { client, args } = await fixture();
+    const preview = await store.checkpointRoomCanvas({ ...args, epoch: 0 });
+    const before = JSON.stringify(await CanvasUpdate.find({ projectId: args.projectId }).lean());
+    const commit = {
+      ...args,
+      epoch: 0,
+      revision: preview.revision,
+      requestId: crypto.randomUUID(),
+    };
+    const fail = vi.spyOn(Project, "updateOne").mockImplementationOnce(() => {
+      throw new Error("injected checkpoint publication failure");
+    });
+    try {
+      await expect(store.checkpointRoomCanvas(commit)).rejects.toThrow(/publication failure/);
+    } finally {
+      fail.mockRestore();
+    }
+    expect(JSON.stringify(await CanvasUpdate.find({ projectId: args.projectId }).lean())).toBe(
+      before,
+    );
+    expect((await Project.findById(args.projectId).lean())!.canvasEpoch).toBe(0);
+    expect(await store.checkpointRoomCanvas(commit)).toMatchObject({ committed: true, epoch: 1 });
+    client.destroy();
+    client.doc.destroy();
+  });
+
+  it("requires owner permission and explicit confirmation; the rollout defaults closed", async () => {
+    const { client, args, owner } = await fixture();
+    const editor = await person("Checkpoint editor");
+    await Project.updateOne(
+      { _id: args.projectId },
+      { $push: { collaborators: { userId: editor.id, role: "editor", addedBy: owner.id } } },
+    );
+    const call = (body: unknown) =>
+      checkpointRoute.POST(
+        req(`/api/projects/${args.projectId}/checkpoint`, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify(body),
+        }),
+        ctx(String(args.projectId)),
+      );
+    const original = JSON.stringify(await CanvasUpdate.find({ projectId: args.projectId }).lean());
+    currentUser.value = editor;
+    expect((await call({ epoch: 0 })).status).toBe(403);
+    currentUser.value = owner;
+    expect((await call({ epoch: 0, requestId: crypto.randomUUID(), revision: 1 })).status).toBe(
+      400,
+    );
+    vi.stubEnv("CANVAS_CHECKPOINT_ENABLED", "false");
+    expect((await call({ epoch: 0 })).status).toBe(503);
+    expect(JSON.stringify(await CanvasUpdate.find({ projectId: args.projectId }).lean())).toBe(
+      original,
+    );
+    client.destroy();
+    client.doc.destroy();
+  });
+  it("preserves an existing 65-layer generation and still refuses layer-count increases", async () => {
+    vi.stubEnv("CANVAS_CHECKPOINT_ENABLED", "true");
+    const owner = await person("Grandfather checkpoint"),
+      roomId = new Types.ObjectId();
+    const project = await Project.create({
+      ownerId: owner.id,
+      roomId,
+      name: "Grandfather",
+      canvasWidth: 400,
+      canvasHeight: 300,
+    });
+    const original = overLimitState(63, owner.id);
+    await canvasFixture(() =>
+      CanvasUpdate.create({
+        projectId: project._id,
+        roomId,
+        update: Buffer.from(original),
+        compacted: true,
+      }),
+    );
+    const args = { projectId: project._id, ownerId: new Types.ObjectId(owner.id), epoch: 0 };
+    const preview = await store.checkpointRoomCanvas(args);
+    expect(preview.layers).toBe(65);
+    await store.checkpointRoomCanvas({
+      ...args,
+      revision: preview.revision,
+      requestId: crypto.randomUUID(),
+    });
+    const s = device(await store.canvasState({ _id: project._id, roomId }));
+    expect(s.layers()).toHaveLength(65);
+    await store.appendRoomUpdate({
+      ...args,
+      roomId,
+      userId: owner.id,
+      epoch: 1,
+      update: draw(s, owner.id),
+      opIds: [],
+    });
+    const increase = change(s, () =>
+      s.doc.transact(() => {
+        const id = new Types.ObjectId().toString(),
+          map = new Y.Map<unknown>();
+        for (const [key, value] of s.doc.getMap<Y.Map<unknown>>("layers").get(s.layerIds()[0])!)
+          if (key !== "ops") map.set(key, key === "id" ? id : value);
+        map.set("ops", new Y.Array());
+        s.doc.getMap("layers").set(id, map);
+        s.doc.getArray("layerOrder").push([id]);
+      }, "local"),
+    );
+    await expect(
+      store.appendRoomUpdate({
+        ...args,
+        roomId,
+        userId: owner.id,
+        epoch: 1,
+        update: increase,
+        opIds: [],
+      }),
+    ).rejects.toMatchObject({ code: "LAYER_LIMIT" });
+    expect(layersOf(await store.canvasState({ _id: project._id, roomId }))).toBe(65);
+    s.destroy();
+    s.doc.destroy();
+  });
+  async function fixture() {
+    vi.stubEnv("CANVAS_CHECKPOINT_ENABLED", "true");
+    const owner = await person("Checkpoint"),
+      roomId = new Types.ObjectId();
+    const project = await Project.create({
+      ownerId: owner.id,
+      roomId,
+      name: "Checkpoint",
+      canvasWidth: 400,
+      canvasHeight: 300,
+    });
+    const client = blank(owner.id);
+    for (let i = 0; i < 8; i++) {
+      const id = new Types.ObjectId().toString();
+      const image = await engine.prepareBlob(new Uint8Array(pngPatch(i + 1)), "patch");
+      client.transact("local", (tx) => {
+        const layer = tx.addLayer({ name: id, createdBy: owner.id });
+        tx.putBlobRef(image.hash, image.ref);
+        tx.addOp(layer, {
+          v: 1,
+          k: "raster",
+          id: engine.newId(),
+          by: owner.id,
+          t: i,
+          bbox: [0, 0, 48, 48],
+          place: { patch: image.hash, at: [0, 0] },
+        });
+        for (let j = 0; j < 5; j++)
+          tx.addOp(layer, engine.lassoFillOp([j, 0, j + 5, 0, j + 5, 5], 0x3366ff, owner.id)!);
+        tx.deleteLayer(layer);
+      });
+    }
+    const args = {
+      projectId: project._id,
+      roomId,
+      ownerId: new Types.ObjectId(owner.id),
+      userId: owner.id,
+    };
+    await store.appendRoomUpdate({ ...args, update: full(client), opIds: [] });
+    return { client, args, owner };
+  }
+
+  it("preserves every original row ID/byte, fences legacy writes, and supports new-epoch undo/reconnect", async () => {
+    const { client, args } = await fixture();
+    const rows = await CanvasUpdate.find({ projectId: args.projectId }).lean();
+    const original = JSON.stringify(rows);
+    const preview = await store.checkpointRoomCanvas({ ...args, epoch: 0 });
+    expect(preview.committed).toBe(false);
+    expect(preview.bytesAfter!).toBeLessThan(preview.bytesBefore! / 2);
+    const empty = blank(args.userId);
+    const baseline = await packState(empty.encodeDiff());
+    expect(preview.bytesAfter!).toBeLessThan(baseline.bytes.byteLength + 100);
+    empty.destroy();
+    empty.doc.destroy();
+    expect(JSON.stringify(await CanvasUpdate.find({ projectId: args.projectId }).lean())).toBe(
+      original,
+    );
+    const commit = {
+      ...args,
+      epoch: 0,
+      revision: preview.revision,
+      requestId: crypto.randomUUID(),
+    };
+    expect(await store.checkpointRoomCanvas(commit)).toMatchObject({ committed: true, epoch: 1 });
+    expect(await store.checkpointRoomCanvas(commit)).toMatchObject({ committed: true, epoch: 1 });
+    const recovery = await store.readRoomRecovery(args.projectId, 0);
+    expect(recovery.map((row) => row.id)).toEqual(rows.map((row) => String(row._id)));
+    expect(
+      JSON.stringify(
+        await CanvasUpdate.find({
+          _id: mongoose.trusted({ $in: rows.map((row) => row._id) }),
+        }).lean(),
+      ),
+    ).toBe(original);
+    await expect(
+      store.appendRoomUpdate({ ...args, update: draw(client, args.userId), opIds: [] }),
+    ).rejects.toMatchObject({ code: "CANVAS_EPOCH_CHANGED" });
+    const state = await store.canvasState({ _id: args.projectId, roomId: args.roomId });
+    const next = device(state);
+    expect(next.canUndo()).toBe(false);
+    const update = draw(next, args.userId);
+    await store.appendRoomUpdate({ ...args, epoch: 1, update, opIds: [] });
+    const undo = change(next, () => next.undo());
+    await store.appendRoomUpdate({ ...args, epoch: 1, update: undo, opIds: [] });
+    const redo = change(next, () => next.redo());
+    await store.appendRoomUpdate({ ...args, epoch: 1, update: redo, opIds: [] });
+    const reconnect = device(await store.canvasState({ _id: args.projectId, roomId: args.roomId }));
+    expect(reconnect.ops(reconnect.layerIds()[0])).toEqual(next.ops(next.layerIds()[0]));
+    expect(await store.canvasCleanupStatus(args.projectId)).toBe("preserve");
+    await store.archiveRoomCanvas(args.projectId);
+    expect(
+      JSON.stringify(
+        await CanvasUpdate.find({
+          _id: mongoose.trusted({ $in: rows.map((row) => row._id) }),
+        }).lean(),
+      ),
+    ).toBe(original);
+    for (const s of [client, next, reconnect]) {
+      s.destroy();
+      s.doc.destroy();
+    }
+  });
+
+  it("rejects a stale preview after an append without partial checkpoint persistence", async () => {
+    const { client, args } = await fixture();
+    const preview = await store.checkpointRoomCanvas({ ...args, epoch: 0 });
+    await store.appendRoomUpdate({ ...args, update: draw(client, args.userId), opIds: [] });
+    const before = JSON.stringify(await CanvasUpdate.find({ projectId: args.projectId }).lean());
+    await expect(
+      store.checkpointRoomCanvas({
+        ...args,
+        epoch: 0,
+        revision: preview.revision,
+        requestId: crypto.randomUUID(),
+      }),
+    ).rejects.toMatchObject({ code: "CONFLICT" });
+    expect(JSON.stringify(await CanvasUpdate.find({ projectId: args.projectId }).lean())).toBe(
+      before,
+    );
+    expect((await Project.findById(args.projectId).lean())!.canvasEpoch).toBe(0);
+    client.destroy();
+    client.doc.destroy();
+  });
+
+  it("serializes a concurrent append and checkpoint; an accepted append is never lost", async () => {
+    const { client, args } = await fixture();
+    const preview = await store.checkpointRoomCanvas({ ...args, epoch: 0 });
+    const update = draw(client, args.userId);
+    const [append, checkpoint] = await Promise.allSettled([
+      store.appendRoomUpdate({ ...args, update, opIds: [] }),
+      store.checkpointRoomCanvas({
+        ...args,
+        epoch: 0,
+        revision: preview.revision,
+        requestId: crypto.randomUUID(),
+      }),
+    ]);
+    expect([append.status, checkpoint.status].sort()).toEqual(["fulfilled", "rejected"]);
+    if (append.status === "fulfilled") {
+      const loaded = device(await store.canvasState({ _id: args.projectId, roomId: args.roomId }));
+      expect(loaded.ops(loaded.layerIds()[0])).toEqual(client.ops(client.layerIds()[0]));
+      loaded.destroy();
+      loaded.doc.destroy();
+    }
+    client.destroy();
+    client.doc.destroy();
+  });
+});
 
 function req(p: string, init: RequestInit & { bytes?: Uint8Array } = {}) {
   const headers = new Headers(init.headers);
@@ -110,6 +383,22 @@ function overLimitState(n: number, by: string) {
 /* ------------------------------------------------------------------- pure */
 
 describe("counting layers (no database)", () => {
+  it("keeps production room defaults unchanged and the 8 MB experiment off unless explicitly selected for Pro", () => {
+    expect(store.ROOM_HISTORY_BUDGET).toEqual({
+      maxRows: 10_000,
+      maxStoredBytes: 2_000_000,
+      maxMergedBytes: 3_000_000,
+    });
+    vi.stubEnv("CANVAS_PRO_CAPACITY_ENABLED", "false");
+    expect(store.roomAppendBudget(true)).toBe(store.ROOM_HISTORY_BUDGET);
+    vi.stubEnv("CANVAS_PRO_CAPACITY_ENABLED", "true");
+    expect(store.roomAppendBudget(false)).toBe(store.ROOM_HISTORY_BUDGET);
+    expect(store.roomAppendBudget(true)).toEqual({
+      maxRows: 10_000,
+      maxStoredBytes: 8_000_000,
+      maxMergedBytes: 16_000_000,
+    });
+  });
   it("counts exactly as the engine does, on random edits by several devices", () => {
     for (let seed = 1; seed <= 25; seed++) {
       const rnd = engine.mulberry32(seed);
@@ -215,6 +504,7 @@ afterAll(async () => {
   await db?.stop();
 });
 beforeEach(async () => {
+  vi.unstubAllEnvs();
   await db.reset();
   takeCanvasWrites();
 });
@@ -256,6 +546,24 @@ async function errorCode(res: Response) {
 }
 
 describe("solo canvases (every save counted exactly)", () => {
+  it("Pro accepts 64 layers; expiry keeps them and drawing, but rejects a layer increase", async () => {
+    const ada = await person("Pro artist");
+    const { setBillingSnapshot } = await import("@/lib/billing/gate");
+    await setBillingSnapshot(new Types.ObjectId(ada.id), {
+      plan: "pro_monthly",
+      proUntil: new Date(Date.now() + 86_400_000),
+    });
+    const id = await soloCanvas(ada);
+    const s = withLayers(PRO_LIMITS.layers, ada.id);
+    expect((await save(ada, id, full(s))).status).toBe(201);
+    await setBillingSnapshot(new Types.ObjectId(ada.id), { plan: "free", proUntil: null });
+    expect((await save(ada, id, draw(s, ada.id))).status).toBe(201);
+    expect(layersOf(await storedSolo(id))).toBe(64);
+    expect((await save(ada, id, deleteLayer(s, s.layers()[0].id))).status).toBe(201);
+    expect(layersOf(await storedSolo(id))).toBe(63);
+    expect((await save(ada, id, addLayer(s, ada.id))).status).toBe(403);
+    expect(layersOf(await storedSolo(id))).toBe(63);
+  });
   it("saves layers up to the limit; one more is refused with LAYER_LIMIT and nothing is stored", async () => {
     const ada = await person("Ada");
     const id = await soloCanvas(ada);
@@ -389,6 +697,111 @@ describe("room canvases (every update validated under the owner gate)", () => {
   }
   const roomState = (projectId: Types.ObjectId) =>
     store.canvasState({ _id: projectId, roomId: new Types.ObjectId() });
+
+  it("read-triggered compaction never inflates already compressed history and preserves its exact state", async () => {
+    const owner = await person("Compressed history"),
+      w = await room(owner),
+      s = blank(owner.id);
+    const updates = [full(s)];
+    const points = Array.from({ length: 256 }, (_, j) => [
+      Math.round(800 + 240 * Math.cos((j * 2 * Math.PI) / 256)),
+      Math.round(800 + 240 * Math.sin((j * 2 * Math.PI) / 256)),
+    ]).flat();
+    for (let i = 0; i < store.COMPACT_AT; i++) {
+      // Substantial compressible geometry reproduces the measured compressed→raw growth;
+      // tiny rectangles mostly measure the overhead of individual codec frames.
+      const op = {
+        ...engine.lassoFillOp([70, 70, 130, 70, 130, 130, 70, 130], 0x3366ff, owner.id)!,
+        pts: points,
+        bbox: [70, 70, 60, 60] as [number, number, number, number],
+      };
+      updates.push(change(s, () => s.transact("local", (tx) => tx.addOp(s.layerIds()[0], op))));
+    }
+    const merged = engine.mergeDocumentUpdates(updates);
+    const packed = await Promise.all(updates.map(packState));
+    const beforeBytes = packed.reduce((sum, row) => sum + row.bytes.byteLength, 0);
+    expect(beforeBytes).toBeLessThan(merged.byteLength); // reproduces raw-snapshot inflation
+    await canvasFixture(() =>
+      CanvasUpdate.insertMany(packed.map((row) => ({ ...w, update: row.bytes, codec: row.codec }))),
+    );
+    expect(Buffer.from((await roomState(w.projectId))!)).toEqual(Buffer.from(merged));
+    const rows = await CanvasUpdate.find({ projectId: w.projectId });
+    expect(rows).toHaveLength(1);
+    expect(rows[0].codec).toBeTruthy();
+    expect(Buffer.from(rows[0].update).byteLength).toBeLessThanOrEqual(beforeBytes);
+    const { unpackState } = await import("@/lib/sync/codec");
+    expect(Buffer.from(await unpackState(rows[0].codec!, Buffer.from(rows[0].update)))).toEqual(
+      Buffer.from(merged),
+    );
+    s.destroy();
+    s.doc.destroy();
+  });
+
+  it("retains known deleted image binaries and row identities until an approved undo/epoch policy exists", async () => {
+    const owner = await person("Image history");
+    const w = await room(owner),
+      s = blank(owner.id),
+      imageLayers: string[] = [];
+    for (let i = 0; i < 4; i++) {
+      const prepared = await engine.prepareBlob(new Uint8Array(pngPatch(i + 1)), "patch");
+      s.transact("local", (tx) => {
+        const layer = tx.addLayer({ name: `Image ${i}`, kind: "image", createdBy: owner.id });
+        imageLayers.push(layer);
+        tx.putBlobRef(prepared.hash, prepared.ref);
+        tx.addOp(layer, {
+          v: 1,
+          id: engine.newId(),
+          by: owner.id,
+          t: i,
+          bbox: [0, 0, 48, 48],
+          k: "raster",
+          place: { patch: prepared.hash, at: [0, 0] },
+        });
+      });
+    }
+    const stateBeforeDelete = full(s);
+    for (const id of imageLayers) deleteLayer(s, id);
+    await canvasFixture(() =>
+      CanvasUpdate.insertMany([
+        { ...w, update: Buffer.from(full(s)) },
+        ...Array.from({ length: store.COMPACT_AT }, () => ({ ...w, update: Buffer.from([0, 0]) })),
+      ]),
+    );
+    const snapshot = async () =>
+      (await CanvasUpdate.find({ projectId: w.projectId }).sort({ _id: 1 })).map((r) => ({
+        id: r._id.toString(),
+        bytes: Buffer.from(r.update),
+      }));
+    const original = await snapshot();
+    expect(original[0].bytes.byteLength).toBeGreaterThan(30_000);
+    expect(original.every((row) => row.bytes.byteLength > 0)).toBe(true);
+    expect(await store.canvasCleanupStatus(w.projectId)).toBe("preserve");
+    const deletedState = (await roomState(w.projectId))!; // read triggers the real compaction boundary
+    expect(layersOf(deletedState)).toBe(1);
+    expect(await store.archiveRoomCanvas(w.projectId)).toBeNull();
+    expect(Buffer.from(store.withoutDeletedContent(deletedState))).toEqual(
+      Buffer.from(deletedState),
+    );
+    expect(await snapshot()).toEqual(original);
+    const beforeUndo = s.encodeStateVector();
+    imageLayers.forEach(() => expect(s.undo()).toBe(true));
+    await append(w, owner, s.encodeDiff(beforeUndo));
+    const reconnect = device(await roomState(w.projectId));
+    expect(reconnect.layers()).toHaveLength(5);
+    expect(reconnect.doc.getMap("blobs").size).toBe(4);
+    expect(engine.inspectDocumentState(full(reconnect)).status).toBe("valid");
+    const beforeRedo = s.encodeStateVector();
+    imageLayers.forEach(() => expect(s.redo()).toBe(true));
+    await append(w, owner, s.encodeDiff(beforeRedo));
+    const offline = device(stateBeforeDelete);
+    offline.applyRemoteUpdate((await roomState(w.projectId))!);
+    expect(offline.layers()).toHaveLength(1);
+    expect(offline.doc.getMap("blobs").size).toBe(4);
+    for (const doc of [s, reconnect, offline]) {
+      doc.destroy();
+      doc.doc.destroy();
+    }
+  });
 
   it("drawing and layer changes both take the gate and validate their resulting state", async () => {
     const ada = await person("Ada");

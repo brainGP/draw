@@ -15,7 +15,7 @@ import { entitlementsFor, type BillingSnapshot } from "@/lib/billing/entitlement
 import { entitlementClock } from "@/lib/billing/clock";
 import { proAt, gateOwner } from "@/lib/billing/gate";
 import { FREE_LIMITS, PRO_LIMITS } from "@/lib/billing/plans";
-import { MAX_COLLABORATORS, NAME_MAX, THUMBNAIL_MAX_BYTES, TRASH_KEEP_DAYS } from "./constants";
+import { NAME_MAX, THUMBNAIL_MAX_BYTES, TRASH_KEEP_DAYS } from "./constants";
 import { canvasLimitHint, restoreBlockedMessage } from "./quota-copy";
 import {
   assertCopyAllowed,
@@ -169,6 +169,7 @@ function toDTO(
   };
   return {
     id: p._id.toString(),
+    canvasEpoch: p.canvasEpoch ?? 0,
     name: p.name,
     description: p.description ?? "",
     canvasWidth: p.canvasWidth,
@@ -363,11 +364,7 @@ export async function createRoomCanvases(
 ): Promise<Types.ObjectId[]> {
   const ids: Types.ObjectId[] = [];
   for (const spec of specs) {
-    // A room holds at most 16 people, so a room canvas never comes near the limit; this only
-    // fails if that invariant breaks.
-    if (spec.collaborators.length > MAX_COLLABORATORS) {
-      throw ApiError.conflict(`A canvas can be shared with at most ${MAX_COLLABORATORS} people.`);
-    }
+    await assertSharingAllowed(spec.ownerId, spec.collaborators.length, session);
     try {
       await reserveSlot(spec.ownerId, session);
     } catch (err) {
@@ -424,39 +421,50 @@ export async function setRoomCollaboratorRole(
   );
 }
 
-/**
- * Adds one person to a room canvas (joining a shared room that already started, or a game
- * opening canvases to everyone). Room canvases are bounded by the room's 16 people, so the
- * cap here is the plan-independent Free limit, checked in the same atomic update: the push
- * only happens while the list has fewer than MAX_COLLABORATORS entries. Already a member,
- * the owner, or the canvas gone: nothing to do. Full: an error (that would break the
- * room-size invariant, so it shouldn't happen).
- */
+/** Every sharing addition conflicts with billing changes on the owner's document. */
+export async function assertSharingAllowed(
+  ownerId: Types.ObjectId,
+  count: number,
+  session: ClientSession,
+) {
+  const decision = await gateOwner(ownerId, session);
+  if (!decision) throw ApiError.notFound("Canvas owner not found");
+  const limit = decision.limits.collaborators;
+  if (count > limit)
+    throw new ApiError(
+      409,
+      "SHARING_LIMIT",
+      `This canvas owner's plan allows sharing with ${limit} people. Existing access is preserved.`,
+      { limit },
+    );
+}
+
+/** Idempotent for existing members, including grandfathered sharing after a downgrade. */
 export async function addRoomCollaborator(
   projectId: Types.ObjectId,
   userId: Types.ObjectId,
   role: "editor" | "viewer",
   addedBy: Types.ObjectId,
+  session?: ClientSession,
 ): Promise<void> {
-  const res = await Project.updateOne(
+  if (!session) return withTxn((s) => addRoomCollaborator(projectId, userId, role, addedBy, s));
+  const project = await Project.findById(projectId).session(session).lean<LeanProject>();
+  if (
+    !project ||
+    project.ownerId.equals(userId) ||
+    project.collaborators.some((c) => c.userId.equals(userId))
+  )
+    return;
+  await assertSharingAllowed(project.ownerId, project.collaborators.length + 1, session);
+  await Project.updateOne(
     {
       _id: projectId,
       "collaborators.userId": trusted({ $ne: userId }),
       ownerId: trusted({ $ne: userId }),
-      [`collaborators.${MAX_COLLABORATORS - 1}`]: trusted({ $exists: false }),
     },
     { $push: { collaborators: { userId, role, addedBy, addedAt: new Date() } } },
-    { timestamps: false },
+    { timestamps: false, session },
   );
-  if (res.matchedCount === 1) return;
-  const full = await Project.exists({
-    _id: projectId,
-    "collaborators.userId": trusted({ $ne: userId }),
-    ownerId: trusted({ $ne: userId }),
-  });
-  if (full) {
-    throw ApiError.conflict(`A canvas can be shared with at most ${MAX_COLLABORATORS} people.`);
-  }
 }
 
 /** A project's access facts for the sync endpoints (no DTO work). Non-members get 404. */

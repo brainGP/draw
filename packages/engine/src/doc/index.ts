@@ -1,4 +1,9 @@
 export * from "./types";
+export {
+  prepareEpochCheckpoint,
+  CheckpointUnavailableError,
+  type EpochCheckpoint,
+} from "./checkpoint";
 export { mergeDocumentUpdates } from "./updates";
 export {
   createInspectionDoc,

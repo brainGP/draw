@@ -163,7 +163,7 @@ describe("create + validation", () => {
     expect(res.status).toBe(409);
     expect((await res.json()).error).toMatchObject({
       code: "PROJECT_LIMIT_REACHED",
-      details: { limit: 100 },
+      details: { limit: MAX_PROJECTS_PER_USER },
     });
   });
 
@@ -188,7 +188,7 @@ describe("list, read, update, rename, duplicate, delete, restore", () => {
       await collection.GET(req("/api/projects?sort=name&limit=10"), noParams)
     ).json();
     expect(list.items.map((p: { id: string }) => p.id)).toEqual([id]);
-    expect(list.quota).toEqual({ used: 1, limit: 100 });
+    expect(list.quota).toEqual({ used: 1, limit: MAX_PROJECTS_PER_USER });
 
     expect((await item.GET(req(`/api/projects/${id}`), ctx(id))).status).toBe(200);
 

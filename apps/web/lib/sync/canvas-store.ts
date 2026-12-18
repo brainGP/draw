@@ -1,9 +1,14 @@
 import "server-only";
 import { trusted, Types, type ClientSession } from "mongoose";
 import * as Y from "yjs";
-import { inspectDocumentState, mergeDocumentUpdates } from "@drawtogether/engine";
+import {
+  inspectDocumentState,
+  mergeDocumentUpdates,
+  prepareEpochCheckpoint,
+} from "@drawtogether/engine";
 import { ApiError } from "@/lib/api/errors";
 import { gateOwner } from "@/lib/billing/gate";
+import { entitlementsFor } from "@/lib/billing/entitlements";
 import {
   LAYER_FLOOR,
   assertLayersAllowed,
@@ -14,6 +19,7 @@ import { connectDB } from "@/lib/db/connect";
 import { CanvasDoc } from "@/models/CanvasDoc";
 import { CanvasUpdate } from "@/models/CanvasUpdate";
 import { Project } from "@/models/Project";
+import { User } from "@/models/User";
 import { MAX_CANVAS_RAW_BYTES, packState, unpackState, type StoredCodec } from "./codec";
 import { runCanvasWrite } from "./canvas-write-guard";
 import { initialCanvasUpdate } from "./init-doc";
@@ -86,6 +92,22 @@ export const ROOM_HISTORY_BUDGET = {
   maxMergedBytes: 3_000_000,
 };
 
+/** Experimental only. Measured 8 MB stroke fixtures decode to 12.77 MB; 16 MB
+ * accommodates that document plus a maximum 1 MB append. This is a candidate,
+ * not an approved production capacity. Keep the rollout off until the documented
+ * mobile UI and accepted-update latency gates pass. Free defaults never change.
+ */
+export const PRO_ROOM_CAPACITY_CANDIDATE = Object.freeze({
+  maxRows: 10_000,
+  maxStoredBytes: 8_000_000,
+  maxMergedBytes: 16_000_000,
+});
+export function roomAppendBudget(pro: boolean) {
+  return pro && process.env.CANVAS_PRO_CAPACITY_ENABLED === "true"
+    ? PRO_ROOM_CAPACITY_CANDIDATE
+    : ROOM_HISTORY_BUDGET;
+}
+
 /**
  * Size ceiling for a room rewrite (compaction, archive packing), checked before history is
  * unpacked or merged. Deliberately separate from, and higher than, `ROOM_HISTORY_BUDGET`: with
@@ -101,9 +123,10 @@ export const ROOM_REWRITE_CEILING = {
 
 type LeanUpdate = {
   _id: Types.ObjectId;
+  epoch?: number;
   update: { buffer: ArrayBufferLike } | Uint8Array;
   opIds?: string[];
-  /** A packed (cold) row: `update` is compressed (see `archiveRoomCanvas`). */
+  /** A losslessly packed row: `update` is compressed (compaction or archive). */
   codec?: StoredCodec;
 };
 
@@ -153,9 +176,11 @@ function recoveryRequired() {
 async function roomHistorySize(
   projectId: Types.ObjectId,
   session?: ClientSession,
+  knownEpoch?: number,
 ): Promise<{ rows: number; bytes: number }> {
+  const epoch = knownEpoch ?? (await activeEpoch(projectId, session));
   const [size] = await CanvasUpdate.aggregate<{ rows: number; bytes: number }>([
-    { $match: { projectId } },
+    { $match: { projectId, ...epochFilter(epoch) } },
     { $group: { _id: null, rows: { $sum: 1 }, bytes: { $sum: { $binarySize: "$update" } } } },
   ]).session(session ?? null);
   return { rows: size?.rows ?? 0, bytes: size?.bytes ?? 0 };
@@ -175,8 +200,10 @@ function historyTooLarge() {
  * it). Rounded down to hundredths: the client uses it only to warn people before the canvas
  * stops taking changes (lib/drawing/canvas-sync.ts `NEAR_FULL_AT`), never to refuse anything.
  */
-export function historyUsed(size: { rows: number; bytes: number; mergedBytes: number }): number {
-  const b = ROOM_HISTORY_BUDGET;
+export function historyUsed(
+  size: { rows: number; bytes: number; mergedBytes: number },
+  b = ROOM_HISTORY_BUDGET,
+): number {
   const used = Math.max(
     size.rows / b.maxRows,
     size.bytes / b.maxStoredBytes,
@@ -191,12 +218,20 @@ export async function roomHistoryUsed(
   projectId: Types.ObjectId,
   mergedBytes: number,
 ): Promise<number> {
-  return historyUsed({ ...(await roomHistorySize(projectId)), mergedBytes });
+  const project = await Project.findById(projectId).select({ ownerId: 1 }).lean();
+  const owner = project ? await User.findById(project.ownerId).select({ billing: 1 }).lean() : null;
+  return historyUsed(
+    { ...(await roomHistorySize(projectId)), mergedBytes },
+    roomAppendBudget(entitlementsFor(owner?.billing, new Date()).pro),
+  );
 }
 
 /** Refuses (before any unpack/merge) a history past the budget; `rows` counts the append. */
-function assertHistoryWithinBudget(size: { rows: number; bytes: number }) {
-  if (size.rows > ROOM_HISTORY_BUDGET.maxRows || size.bytes > ROOM_HISTORY_BUDGET.maxStoredBytes) {
+function assertHistoryWithinBudget(
+  size: { rows: number; bytes: number },
+  budget = ROOM_HISTORY_BUDGET,
+) {
+  if (size.rows > budget.maxRows || size.bytes > budget.maxStoredBytes) {
     throw historyTooLarge();
   }
 }
@@ -206,10 +241,41 @@ export function compactsAfterAppend(rowsAfter: number): boolean {
   return rowsAfter > COMPACT_AT && (rowsAfter - COMPACT_AT - 1) % COMPACT_RETRY_EVERY === 0;
 }
 
-function roomRows(projectId: Types.ObjectId, session?: ClientSession) {
-  return CanvasUpdate.find({ projectId })
+function epochFilter(epoch: number) {
+  return epoch === 0 ? { $or: [{ epoch: 0 }, { epoch: trusted({ $exists: false }) }] } : { epoch };
+}
+
+async function activeEpoch(projectId: Types.ObjectId, session?: ClientSession) {
+  const project = await Project.findById(projectId)
+    .select({ canvasEpoch: 1 })
+    .session(session ?? null)
+    .lean();
+  return project?.canvasEpoch ?? 0;
+}
+
+export function epochMismatch() {
+  return new ApiError(
+    409,
+    "CANVAS_EPOCH_CHANGED",
+    "The owner started a new canvas generation. Your previous artwork and queued changes remain on this device. Reload to open the new generation; recover the previous one separately.",
+  );
+}
+
+export async function assertCanvasEpoch(
+  projectId: Types.ObjectId,
+  expected: number,
+  session?: ClientSession,
+) {
+  if ((await activeEpoch(projectId, session)) !== expected) throw epochMismatch();
+}
+
+async function roomRows(projectId: Types.ObjectId, session?: ClientSession, epoch?: number) {
+  return CanvasUpdate.find({
+    projectId,
+    ...epochFilter(epoch ?? (await activeEpoch(projectId, session))),
+  })
     .sort({ _id: 1 })
-    .select({ update: 1, opIds: 1, codec: 1, roomId: 1 })
+    .select({ update: 1, opIds: 1, codec: 1, roomId: 1, epoch: 1 })
     .session(session ?? null)
     .lean<(LeanUpdate & { roomId: Types.ObjectId | null })[]>();
 }
@@ -224,14 +290,17 @@ async function gateRoomCanvas(
 ) {
   const decision = await gateOwner(ownerId, session);
   if (!decision) throw ApiError.notFound("Canvas owner not found");
-  const project = await Project.exists({
+  const project = await Project.findOne({
     _id: projectId,
     ownerId,
     roomId,
     ...(allowDeleted ? {} : { deletedAt: null }),
-  }).session(session);
+  })
+    .select({ canvasEpoch: 1 })
+    .session(session)
+    .lean();
   if (!project) throw ApiError.notFound("Canvas not found");
-  return decision.limits.layers;
+  return { ...decision, canvasEpoch: project.canvasEpoch ?? 0 };
 }
 
 /** Owner lookup is only a hint; identity and all state are checked again after the gate. */
@@ -250,13 +319,13 @@ async function roomRewrite<T>(
   if (!hint?.roomId) return null;
   const roomId = hint.roomId;
   return inTxn(async (session) => {
-    await gateRoomCanvas(hint.ownerId, projectId, roomId, session, true);
+    const decision = await gateRoomCanvas(hint.ownerId, projectId, roomId, session, true);
     // Rewrites only shrink history; skip (rather than refuse) one too large to merge safely.
     // The ceiling is not the append budget, so a canvas over the budget can still shrink.
     // A row-count overrun alone is exactly what compaction fixes, so it doesn't skip.
-    const size = await roomHistorySize(projectId, session);
+    const size = await roomHistorySize(projectId, session, decision.canvasEpoch);
     if (size.bytes > ROOM_REWRITE_CEILING.maxStoredBytes) return null;
-    const rows = await roomRows(projectId, session);
+    const rows = await roomRows(projectId, session, decision.canvasEpoch);
     const state = await mergeRows(rows);
     if (state.byteLength > ROOM_REWRITE_CEILING.maxMergedBytes) return null;
     if (rows.length) validateStoredState(state);
@@ -341,16 +410,23 @@ export async function canvasCleanupStatus(
     .session(session ?? null)
     .lean<{ roomId?: Types.ObjectId | null }>();
   if (!project) return "preserve";
+  // Explicitly retained recovery generations are never subject to automatic retention.
+  if ((await activeEpoch(projectId, session)) > 0) return "preserve";
   if (project.roomId) return roomCanvasCleanupStatus(projectId, session);
   const current = await readSoloCanvas(projectId, session);
   return current ? inspectDocumentState(current.state).emptyCleanup : "empty";
 }
 
 /** Which of these op ids were ever stored on this room canvas. */
-export async function knownRoomOpIds(projectId: unknown, ids: string[]): Promise<Set<string>> {
+export async function knownRoomOpIds(
+  projectId: unknown,
+  ids: string[],
+  epoch = 0,
+): Promise<Set<string>> {
   return new Set(
     (await CanvasUpdate.distinct("opIds", {
       projectId: projectId as Types.ObjectId,
+      ...epochFilter(epoch),
       opIds: trusted({ $in: ids }),
     })) as string[],
   );
@@ -361,6 +437,7 @@ export async function roomCanvasCleanupStatus(
   projectId: Types.ObjectId,
   session?: ClientSession,
 ): Promise<"empty" | "drawing" | "preserve"> {
+  if ((await activeEpoch(projectId, session)) > 0) return "preserve";
   const rows = await roomRows(projectId, session);
   if (!rows.length) return "empty";
   const state = await mergeRows(rows);
@@ -483,6 +560,7 @@ export async function appendRoomUpdate(a: {
   userId: string;
   update: Uint8Array;
   opIds: string[];
+  epoch?: number;
 }): Promise<{ id: string; historyUsed: number }> {
   const appended = await runCanvasWrite("gated", "appendRoomUpdate", async () => {
     const row = {
@@ -491,27 +569,40 @@ export async function appendRoomUpdate(a: {
       by: new Types.ObjectId(a.userId),
       update: Buffer.from(a.update),
       opIds: a.opIds,
+      epoch: a.epoch ?? 0,
     };
     return inTxn(async (session) => {
-      const limit = await gateRoomCanvas(a.ownerId, a.projectId, a.roomId, session);
-      const size = await roomHistorySize(a.projectId, session);
+      const decision = await gateRoomCanvas(a.ownerId, a.projectId, a.roomId, session);
+      const limit = decision.limits.layers,
+        budget = roomAppendBudget(decision.pro);
+      if (decision.canvasEpoch !== (a.epoch ?? 0)) throw epochMismatch();
+      const size = await roomHistorySize(a.projectId, session, decision.canvasEpoch);
       const after = { rows: size.rows + 1, bytes: size.bytes + a.update.byteLength };
-      assertHistoryWithinBudget(after);
-      const rows = await roomRows(a.projectId, session);
+      assertHistoryWithinBudget(after, budget);
+      const rows = await roomRows(a.projectId, session, decision.canvasEpoch);
       const state = rows.length ? await mergeRows(rows) : null;
-      if (state && state.byteLength > ROOM_HISTORY_BUDGET.maxMergedBytes) throw historyTooLarge();
+      if ((state?.byteLength ?? 0) + a.update.byteLength > budget.maxMergedBytes)
+        throw historyTooLarge();
       const layers = layersBeforeAfter(state, a.update);
       if (layers.after > layers.before && layers.after > limit) {
         throw layerLimitError(limit, layers.after);
       }
+      await Project.updateOne(
+        { _id: a.projectId },
+        { $inc: { canvasWriteRevision: 1 } },
+        { session, timestamps: false },
+      );
       const [doc] = await CanvasUpdate.create([row], { session });
       return {
         id: doc._id.toString(),
         rowsAfter: rows.length + 1,
-        historyUsed: historyUsed({
-          ...after,
-          mergedBytes: (state?.byteLength ?? 0) + a.update.byteLength,
-        }),
+        historyUsed: historyUsed(
+          {
+            ...after,
+            mergedBytes: (state?.byteLength ?? 0) + a.update.byteLength,
+          },
+          budget,
+        ),
       };
     });
   });
@@ -593,6 +684,122 @@ export function assertCopyAllowed(
 
 /* ------------------------------------------------------------- fixed writes */
 
+/** Manual room-only checkpoint. All original rows remain immutable recovery data.
+ * The gate serializes appends, rewrites and this generation switch across instances.
+ * A preview is optimistic: commit refuses if any append changed the source revision.
+ * Disabled until operators complete the homogeneous-server rollout checklist.
+ */
+export async function checkpointRoomCanvas(a: {
+  projectId: Types.ObjectId;
+  ownerId: Types.ObjectId;
+  epoch: number;
+  revision?: number;
+  requestId?: string;
+}): Promise<{
+  epoch: number;
+  committed: boolean;
+  revision?: number;
+  bytesBefore?: number;
+  bytesAfter?: number;
+  layers?: number;
+  removedLayers?: number;
+  removedBlobs?: number;
+}> {
+  if (process.env.CANVAS_CHECKPOINT_ENABLED !== "true") {
+    throw new ApiError(503, "CHECKPOINT_UNAVAILABLE", "Manual checkpoints are not enabled yet.");
+  }
+  return runCanvasWrite("non-increasing", "checkpointRoomCanvas", () =>
+    inTxn(async (session) => {
+      const decision = await gateOwner(a.ownerId, session);
+      if (!decision) throw ApiError.notFound("Owner not found");
+      const project = await Project.findOne({
+        _id: a.projectId,
+        ownerId: a.ownerId,
+        deletedAt: null,
+      })
+        .session(session)
+        .lean();
+      if (!project?.roomId) throw ApiError.notFound("Room canvas not found");
+      const epoch = project.canvasEpoch ?? 0;
+      if (a.requestId && project.checkpointRequestId === a.requestId && epoch === a.epoch + 1) {
+        return { epoch, committed: true as const };
+      }
+      if (epoch !== a.epoch) throw epochMismatch();
+      const revision = project.canvasWriteRevision ?? 0;
+      if (a.requestId && a.revision !== revision)
+        throw ApiError.conflict(
+          "This canvas changed after preview. Preview the latest artwork before confirming.",
+        );
+      const size = await roomHistorySize(a.projectId, session, epoch);
+      if (size.bytes > ROOM_REWRITE_CEILING.maxStoredBytes) throw historyTooLarge();
+      const rows = await roomRows(a.projectId, session, epoch);
+      const state = await mergeRows(rows);
+      if (!rows.length || state.byteLength > ROOM_REWRITE_CEILING.maxMergedBytes)
+        throw historyTooLarge();
+      let checkpoint;
+      try {
+        checkpoint = await prepareEpochCheckpoint(state);
+      } catch {
+        throw recoveryRequired();
+      }
+      const packed = await packState(checkpoint.update);
+      // A checkpoint may reduce an over-budget canvas but must never inflate stored data.
+      if (packed.bytes.byteLength > size.bytes || packed.bytes.byteLength > MAX_STORED_BYTES)
+        throw historyTooLarge();
+      if (!a.requestId)
+        return {
+          epoch,
+          revision,
+          committed: false as const,
+          bytesBefore: size.bytes,
+          bytesAfter: packed.bytes.byteLength,
+          layers: checkpoint.layers,
+          removedLayers: checkpoint.removedLayers,
+          removedBlobs: checkpoint.removedBlobs,
+        };
+      await CanvasUpdate.create(
+        [
+          {
+            projectId: a.projectId,
+            roomId: project.roomId,
+            epoch: epoch + 1,
+            by: a.ownerId,
+            update: packed.bytes,
+            codec: packed.codec,
+            opIds: [...new Set(rows.flatMap((row) => row.opIds ?? []))],
+            compacted: true,
+          },
+        ],
+        { session },
+      );
+      await Project.updateOne(
+        { _id: a.projectId },
+        {
+          $set: { canvasEpoch: epoch + 1, checkpointRequestId: a.requestId, archivedAt: null },
+          $inc: { canvasWriteRevision: 1 },
+        },
+        { session, timestamps: false },
+      );
+      // No delete/update of old rows, even when the new generation is empty.
+      return { epoch: epoch + 1, committed: true as const };
+    }),
+  );
+}
+
+/** Read-only recovery export: never uses the compaction-on-read path. Owner check is in the route. */
+export async function readRoomRecovery(projectId: Types.ObjectId, epoch: number) {
+  const current = await activeEpoch(projectId);
+  if (epoch < 0 || epoch >= current) throw ApiError.notFound("Recovery generation not found");
+  const rows = await roomRows(projectId, undefined, epoch);
+  // Return original stored rows, not a rewritten Yjs update. Unknown content stays byte-exact.
+  return rows.map((row) => ({
+    id: String(row._id),
+    codec: row.codec ?? "raw",
+    bytes: Buffer.from(bytesOf(row.update)).toString("base64"),
+    opIds: row.opIds ?? [],
+  }));
+}
+
 export type RoomCanvasSeed = {
   projectId: Types.ObjectId;
   roomId: Types.ObjectId;
@@ -642,9 +849,28 @@ async function compactRoomCanvas(projectId: Types.ObjectId) {
   await runCanvasWrite("non-increasing", "compactRoomCanvas", () =>
     roomRewrite(projectId, async (rows, merged, session, roomId) => {
       if (rows.length <= COMPACT_AT || merged.byteLength > COMPACT_MAX_BYTES) return;
+      // Inputs may already be compressed. A raw merged row can inflate stored history
+      // past the append budget just by reading it. Keep the smaller lossless encoding,
+      // and never grow stored bytes to reduce row count. This does not collect history.
+      const packed = await packState(merged);
+      const compressed = packed.bytes.byteLength < merged.byteLength;
+      const update = compressed ? packed.bytes : Buffer.from(merged);
+      const bytesBefore = rows.reduce((sum, row) => sum + bytesOf(row.update).byteLength, 0);
+      if (update.byteLength > bytesBefore) return;
       const opIds = [...new Set(rows.flatMap((r) => r.opIds ?? []))];
       await CanvasUpdate.create(
-        [{ projectId, roomId, by: null, update: Buffer.from(merged), opIds, compacted: true }],
+        [
+          {
+            projectId,
+            epoch: rows[0]?.epoch ?? 0,
+            roomId,
+            by: null,
+            update,
+            ...(compressed ? { codec: packed.codec } : {}),
+            opIds,
+            compacted: true,
+          },
+        ],
         { session },
       );
       await CanvasUpdate.deleteMany({ _id: trusted({ $in: rows.map((r) => r._id) }) }, { session });
@@ -698,6 +924,7 @@ export async function archiveRoomCanvas(projectId: Types.ObjectId): Promise<Pack
         [
           {
             projectId,
+            epoch: rows[0]?.epoch ?? 0,
             roomId,
             by: null,
             update: bytes,

@@ -13,7 +13,15 @@ import type { LeanRoom } from "@/lib/rooms/service";
  * ephemeral traffic (live strokes, presence) goes over Redis (`lib/realtime/bus.ts`).
  */
 export type HubEvent =
-  | { type: "update"; roomId: string; projectId: string; by: string | null; data: string }
+  | {
+      type: "update";
+      roomId: string;
+      projectId: string;
+      by: string | null;
+      data: string;
+      epoch: number;
+    }
+  | { type: "canvas-epoch"; roomId: string; projectId: string; epoch: number }
   | { type: "room"; roomId: string; room: LeanRoom }
   /** The change stream restarted: events may have been missed; clients re-sync. */
   | { type: "resync"; roomId: string };
@@ -32,6 +40,11 @@ const PIPELINE = [
           "fullDocument.compacted": { $ne: true },
         },
         { "ns.coll": "rooms", operationType: { $in: ["insert", "update", "replace"] } },
+        {
+          "ns.coll": "projects",
+          operationType: "update",
+          "updateDescription.updatedFields.canvasEpoch": { $exists: true },
+        },
       ],
     },
   },
@@ -190,6 +203,15 @@ class RoomHub {
         projectId: String(doc.projectId),
         by: doc.by ? String(doc.by) : null,
         data: Buffer.from(bytes).toString("base64"),
+        epoch: typeof doc.epoch === "number" ? doc.epoch : 0,
+      });
+    } else if (coll === "projects" && doc?.roomId) {
+      const roomId = String(doc.roomId);
+      this.emit(roomId, {
+        type: "canvas-epoch",
+        roomId,
+        projectId: String(doc._id),
+        epoch: typeof doc.canvasEpoch === "number" ? doc.canvasEpoch : 0,
       });
     } else if (coll === "rooms" && doc) {
       const roomId = String(doc._id);

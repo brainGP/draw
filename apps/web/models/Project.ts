@@ -66,6 +66,10 @@ const ProjectSchema = new Schema(
     deletedAt: { type: Date, default: null },
     /** Save/open lifecycle fence: conflicts with deletion without changing activity timestamps. */
     canvasWriteRevision: { type: Number, default: 0 },
+    /** Explicit checkpoint generation. Missing on legacy canvases means zero. */
+    canvasEpoch: { type: Number, default: 0, min: 0, validate: Number.isSafeInteger },
+    /** Idempotency token for the latest owner-confirmed checkpoint. */
+    checkpointRequestId: { type: String, default: null },
     /**
      * F8: set once, the first time any authorized device saves artwork for this project
      * LOCALLY (Phase 3 saves only on the device). It means "a drawing exists somewhere",

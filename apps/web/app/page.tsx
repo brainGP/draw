@@ -1,3 +1,4 @@
+import { FREE_LIMITS } from "@/lib/billing/plans";
 import { LEGAL_LINKS } from "@/lib/site/legal";
 import type { Metadata } from "next";
 import Link from "next/link";
@@ -105,7 +106,7 @@ export default function LandingPage() {
           // Static content defined above (no user input).
           dangerouslySetInnerHTML={{ __html: JSON.stringify(JSON_LD).replace(/</g, "\\u003c") }}
         />
-        <header className="mx-auto flex h-20 w-full max-w-[1440px] items-center justify-between px-3 sm:px-10">
+        <header className="mx-auto flex h-20 w-full max-w-[1440px] items-center justify-between gap-2 px-3 sm:px-10">
           <Brand />
           <Suspense fallback={<div className="h-11 w-28" aria-hidden />}>
             <HeaderAction />
@@ -146,8 +147,8 @@ export default function LandingPage() {
                 style={{ "--d": "240ms" } as React.CSSProperties}
               >
                 A big drawing canvas right in your browser: pressure-sensitive brushes, layers and
-                up to 100 canvases of your own. Draw alone or with friends, live, on desktop, tablet
-                or phone. Nothing to download.
+                up to {FREE_LIMITS.projects} canvases of your own. Draw alone or with friends, live,
+                on desktop, tablet or phone. Nothing to download.
               </p>
               <div
                 className="rise relative mt-10 flex flex-wrap gap-3"
@@ -268,11 +269,17 @@ export default function LandingPage() {
 async function HeaderAction() {
   const user = await getCurrentUser();
   return user ? (
-    <Link href="/canvas" className={buttonClasses({ variant: "secondary" })}>
+    <Link
+      href="/canvas"
+      className={buttonClasses({ variant: "secondary", className: "px-3 sm:px-5" })}
+    >
       Your canvases
     </Link>
   ) : (
-    <Link href="/login" className={buttonClasses({ variant: "primary" })}>
+    <Link
+      href="/login"
+      className={buttonClasses({ variant: "primary", className: "px-3 sm:px-5" })}
+    >
       Sign in
     </Link>
   );

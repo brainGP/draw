@@ -374,6 +374,7 @@ test("relay: canvases swap at the host's signal, then the gallery shows them all
   browser,
   makeUser,
   signIn,
+  db,
 }) => {
   const ada = await person(browser, await makeUser("Ada"), signIn);
   const bo = await person(browser, await makeUser("Bo"), signIn);
@@ -505,6 +506,21 @@ test("relay: canvases swap at the host's signal, then the gallery shows them all
     expect(ink.some((v) => v > full * 0.1 && v < full * 0.4)).toBe(true);
     if (process.env.SHOTS)
       await ada.page.screenshot({ path: `${process.env.SHOTS}/timelapse-dialog.png` });
+    // Free keeps playback; saving/share controls require the viewer's Pro plan.
+    await expect(lapse.getByTestId("timelapse-save")).toHaveCount(0);
+    await expect(lapse.getByTestId("timelapse-upgrade")).toBeVisible();
+    await db
+      .collection("users")
+      .updateOne(
+        { _id: ada.user.id },
+        { $set: { billing: { plan: "pro_monthly", proUntil: new Date(Date.now() + 86_400_000) } } },
+      );
+    await ada.page.keyboard.press("Escape");
+    // A new page requests fresh entitlements after the upgrade.
+    await ada.page.reload();
+    await ada.page.getByTestId("results-carousel").getByTestId("timelapse-open").click();
+    await expect(lapse.getByTestId("timelapse-save")).toBeVisible();
+    await expect(video).toBeVisible({ timeout: 60_000 });
     const [download] = await Promise.all([
       ada.page.waitForEvent("download"),
       lapse.getByTestId("timelapse-save").click(),

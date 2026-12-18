@@ -101,6 +101,9 @@ export default async function globalSetup() {
       REALTIME_TICKET_SECRET: "",
       // Expose developer-only pages (Phase 3 capability probe) to the E2E server only.
       DRAWTOGETHER_DEV_PAGES: "1",
+      // Explicit isolated checkpoint regression coverage; production remains default-off.
+      CANVAS_CHECKPOINT_ENABLED: "true",
+      CANVAS_PRO_CAPACITY_ENABLED: "false",
       ...realtimeEnv,
     },
     stdio: ["ignore", "ignore", "inherit"],

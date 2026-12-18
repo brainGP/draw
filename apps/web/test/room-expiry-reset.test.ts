@@ -133,7 +133,7 @@ describe("resetting room close times (one time, before the TTL index)", () => {
     );
     const r = await script("db-rooms-reset-expiry.mjs", []);
     expect(r.code).toBe(0);
-    expect(r.out).toContain("2 hosts at their configured 5-room limit");
+    expect(r.out).toContain("2 hosts at their configured 2-room limit");
     expect(r.out).not.toContain("15-room limit"); // Pro's five open rooms aren't full.
     await rooms.insertMany(
       Array.from({ length: 10 }, (_, j) => ({

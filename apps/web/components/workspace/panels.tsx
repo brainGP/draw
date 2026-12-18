@@ -23,7 +23,7 @@ import {
 import { DropdownMenu, Select } from "radix-ui";
 import { useLayoutEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import { hex } from "@/lib/drawing/color";
-import { MAX_LAYERS, type Studio, type StudioState } from "@/lib/drawing/studio";
+import { type Studio, type StudioState } from "@/lib/drawing/studio";
 import { cn } from "@/lib/utils";
 import { ColorPicker } from "./color-picker";
 import { iconButtonClasses } from "@/components/ui/icon-button";
@@ -651,7 +651,7 @@ function useLayerOrderAnimation(order: string) {
 
 export function LayersPanel({ studio, state }: { studio: Studio; state: StudioState }) {
   const active = state.layers.find((l) => l.id === state.activeLayerId) ?? null;
-  const full = state.layers.length >= MAX_LAYERS;
+  const full = state.layers.length >= state.layerLimit;
   const [renaming, setRenaming] = useState<string | null>(null);
   const [drag, setDrag] = useState<LayerDrag | null>(null);
   const list = useLayerOrderAnimation(state.layers.map((l) => l.id).join(","));
@@ -702,7 +702,7 @@ export function LayersPanel({ studio, state }: { studio: Studio; state: StudioSt
             onClick={() => studio.pickImage()}
             disabled={state.readOnly || full || state.importing}
             aria-label="Add an image"
-            title={full ? `Up to ${MAX_LAYERS} layers` : "Add an image as a new layer"}
+            title={full ? `Up to ${state.layerLimit} layers` : "Add an image as a new layer"}
             data-testid="add-image"
             className={iconButtonClasses({ variant: "soft" })}
           >
@@ -712,7 +712,7 @@ export function LayersPanel({ studio, state }: { studio: Studio; state: StudioSt
             type="button"
             onClick={() => studio.addLayer()}
             disabled={state.readOnly || full}
-            title={full ? `Up to ${MAX_LAYERS} layers` : "Add a layer above the selected one"}
+            title={full ? `Up to ${state.layerLimit} layers` : "Add a layer above the selected one"}
             className="flex h-9 items-center gap-1.5 rounded-full bg-grass px-3 text-[13px] font-semibold text-midnight disabled:opacity-50"
           >
             <Plus size={16} aria-hidden /> Add layer
@@ -920,7 +920,7 @@ function LayerMenu({
           </DropdownMenu.Item>
           <DropdownMenu.Item
             className={menuClasses.item}
-            disabled={state.layers.length >= MAX_LAYERS}
+            disabled={state.layers.length >= state.layerLimit}
             onSelect={() => studio.duplicateLayer(layer.id)}
           >
             <Copy size={15} aria-hidden /> Duplicate

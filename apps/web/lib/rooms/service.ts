@@ -7,6 +7,7 @@ import type { CurrentUser } from "@/lib/auth/session";
 import { connectDB } from "@/lib/db/connect";
 import {
   addRoomCollaborator,
+  assertSharingAllowed,
   createRoomCanvases,
   inTransaction,
   setRoomCollaboratorRole,
@@ -343,7 +344,12 @@ async function createCanvasesWithFirstState(
  * Lets people see game canvases as a phase opens them (battle vote, telephone steps, the
  * reveal). Adding a viewer twice is a no-op, so a lost race repeating it is harmless.
  */
-async function openGameCanvases(room: LeanRoom, state: GameState, effects: PhaseEffects) {
+async function openGameCanvases(
+  room: LeanRoom,
+  state: GameState,
+  effects: PhaseEffects,
+  session: ClientSession,
+) {
   const ctx = gameCtxOf(room)!;
   const grants: [string, string][] = [];
   const everyone = ctx.players.map((p) => p.userId);
@@ -366,16 +372,16 @@ async function openGameCanvases(room: LeanRoom, state: GameState, effects: Phase
       for (const u of everyone) if (u !== e.by) grants.push([e.canvasId, u]);
     }
   }
-  await Promise.all(
-    grants.map(([projectId, userId]) =>
-      addRoomCollaborator(
-        new Types.ObjectId(projectId),
-        new Types.ObjectId(userId),
-        "viewer",
-        room.hostId,
-      ),
-    ),
-  );
+  // MongoDB transactions must execute their operations sequentially.
+  for (const [projectId, userId] of grants) {
+    await addRoomCollaborator(
+      new Types.ObjectId(projectId),
+      new Types.ObjectId(userId),
+      "viewer",
+      room.hostId,
+      session,
+    );
+  }
 }
 
 /**
@@ -458,8 +464,15 @@ async function advanceGameRoom(room: LeanRoom, now: Date, force = false): Promis
     });
   } else {
     // Open canvases before the phase shows them, so nobody loads one they can't read yet.
-    await openGameCanvases(room, next, effects);
-    updated = await write();
+    updated = await inTransaction(async (session) => {
+      await openGameCanvases(room, next, effects, session);
+      const res = await write(session);
+      if (!res) throw new LostRace();
+      return res;
+    }).catch((err) => {
+      if (err instanceof LostRace) return null;
+      throw err;
+    });
   }
   if (!updated) return null;
   if (effects.end && room.mode === "impostor") {
@@ -494,28 +507,31 @@ async function endGame(room: LeanRoom, now: Date): Promise<LeanRoom> {
       : room.mode === "telephone"
         ? { openTelephoneCanvases: true }
         : {};
-  await openGameCanvases(room, state, effects);
-  const ended = await Room.findOneAndUpdate(
-    { _id: room._id, rev: room.rev, ...stillOpen(), status: trusted({ $ne: "ended" }) },
-    {
-      $set: {
-        status: "ended",
-        endedAt: now,
-        roundEndsAt: null,
-        pausedRemainingMs: null,
-        expiresAt: expiryFor("ended", now),
-        game: storedGame({
-          ...state,
-          phase: "results",
-          phaseEndsAt: null,
-          phaseStartedAt: now.getTime(),
-        }),
+  const ended = await inTransaction(async (session) => {
+    await openGameCanvases(room, state, effects, session);
+    const result = await Room.findOneAndUpdate(
+      { _id: room._id, rev: room.rev, ...stillOpen(), status: trusted({ $ne: "ended" }) },
+      {
+        $set: {
+          status: "ended",
+          endedAt: now,
+          roundEndsAt: null,
+          pausedRemainingMs: null,
+          expiresAt: expiryFor("ended", now),
+          game: storedGame({
+            ...state,
+            phase: "results",
+            phaseEndsAt: null,
+            phaseStartedAt: now.getTime(),
+          }),
+        },
+        $inc: { rev: 1 },
       },
-      $inc: { rev: 1 },
-    },
-    { returnDocument: "after" },
-  ).lean<LeanRoom>();
-  if (!ended) throw ApiError.conflict("The room changed. Try again.");
+      { returnDocument: "after", session },
+    ).lean<LeanRoom>();
+    if (!result) throw ApiError.conflict("The room changed. Try again.");
+    return result;
+  });
   if (room.mode === "impostor") {
     const shared = room.participants[0]?.canvasId;
     if (shared) await setRoomCollaboratorRole([shared], "viewer");
@@ -1060,26 +1076,33 @@ export async function joinRoom(
       PARTICIPANT_COLORS.find((c) => !used.has(c)) ??
       PARTICIPANT_COLORS[room.participants.length % PARTICIPANT_COLORS.length];
     const shared = room.status !== "lobby" ? (room.participants[0]?.canvasId ?? null) : null;
-    const updated = await Room.findOneAndUpdate(
-      { _id: room._id, rev: room.rev, ...stillOpen() },
-      {
-        $push: {
-          participants: {
-            userId: me,
-            name: displayName(user),
-            image: user.image,
-            color,
-            joinedAt: new Date(),
-            canvasId: shared,
+    const updated = await inTransaction(async (session) => {
+      if (shared) await addRoomCollaborator(shared, me, "editor", room.hostId, session);
+      const result = await Room.findOneAndUpdate(
+        { _id: room._id, rev: room.rev, ...stillOpen() },
+        {
+          $push: {
+            participants: {
+              userId: me,
+              name: displayName(user),
+              image: user.image,
+              color,
+              joinedAt: new Date(),
+              canvasId: shared,
+            },
           },
+          $set: { expiresAt: expiryFor(room.status, new Date()) },
+          $inc: { rev: 1 },
         },
-        $set: { expiresAt: expiryFor(room.status, new Date()) },
-        $inc: { rev: 1 },
-      },
-      { returnDocument: "after" },
-    ).lean<LeanRoom>();
-    if (!updated) continue; // someone else changed the room first: re-check and retry
-    if (shared) await addRoomCollaborator(shared, me, "editor", room.hostId);
+        { returnDocument: "after", session },
+      ).lean<LeanRoom>();
+      if (!result) throw ApiError.conflict(ROOM_CHANGED);
+      return result;
+    }).catch((err) => {
+      if (err instanceof ApiError && err.message === ROOM_CHANGED) return null;
+      throw err;
+    });
+    if (!updated) continue;
     return { room: toRoomDTO(updated, undefined, user.id) };
   }
   throw ApiError.conflict("The room is busy. Try again.");
@@ -1357,12 +1380,16 @@ async function admit(
 
   if (room.mode === "shared") {
     const shared = room.participants[0]?.canvasId ?? null;
-    const updated = await cas({
-      $push: { participants: { ...person, canvasId: shared } },
-      $set: { requests },
+    return inTransaction(async (session) => {
+      if (shared) await addRoomCollaborator(shared, who, "editor", room.hostId, session);
+      return cas(
+        {
+          $push: { participants: { ...person, canvasId: shared } },
+          $set: { requests },
+        },
+        session,
+      );
     });
-    if (shared) await addRoomCollaborator(shared, who, "editor", room.hostId);
-    return updated;
   }
 
   const spec: RoomCanvasSpec = {
@@ -1378,6 +1405,8 @@ async function admit(
     addedBy: room.hostId,
   };
   const updated = await inTransaction(async (session) => {
+    for (const p of room.participants)
+      if (p.canvasId) await addRoomCollaborator(p.canvasId, who, "viewer", room.hostId, session);
     const [id] = await createRoomCanvases([spec], session);
     await seedRoomCanvases(
       [
@@ -1398,9 +1427,6 @@ async function admit(
       session,
     );
   });
-  // The newcomer watches everyone else's canvas.
-  for (const p of room.participants)
-    if (p.canvasId) await addRoomCollaborator(p.canvasId, who, "viewer", room.hostId);
   return updated;
 }
 
@@ -1524,6 +1550,10 @@ async function startGameRoom(room: LeanRoom, now: Date): Promise<LeanRoom> {
           ]
         : [];
   return inTransaction(async (session) => {
+    // Games reveal private drawings later: fail before play if sharing cannot fit.
+    const owners = room.mode === "impostor" ? [host] : people;
+    for (const owner of owners)
+      await assertSharingAllowed(owner.userId, people.length - 1, session);
     const ids = await createCanvasesWithFirstState(specs, session, room._id, now);
     const participants = people.map((p, i) => ({
       ...p,

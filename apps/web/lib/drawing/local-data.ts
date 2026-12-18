@@ -30,7 +30,16 @@ function deleteDb(name: string): Promise<boolean> {
 /** Deletes one canvas's local artwork (after it was deleted forever). */
 export async function deleteLocalDrawing(projectId: string): Promise<boolean> {
   if (typeof indexedDB === "undefined") return false;
-  return deleteDb(`${DOC_PREFIX}${projectId}`);
+  const base = `${DOC_PREFIX}${projectId}`;
+  const names = await listLocalDrawings();
+  // This function is called only after an explicit permanent purge, never a checkpoint.
+  const generations = (names ?? []).filter(
+    (name) =>
+      name.startsWith(`${base}:epoch:`) &&
+      /^(0|[1-9][0-9]*)$/.test(name.slice(`${base}:epoch:`.length)),
+  );
+  const deleted = await Promise.all([base, ...generations].map(deleteDb));
+  return names !== null && deleted.every(Boolean);
 }
 
 /**

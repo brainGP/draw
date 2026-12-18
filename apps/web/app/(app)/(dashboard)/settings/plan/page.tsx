@@ -1,5 +1,13 @@
 import type { Metadata } from "next";
 import Link from "next/link";
+import {
+  Check,
+  Clapperboard,
+  Image as ImageIcon,
+  Sparkles,
+  Layers,
+  ArrowUpRight,
+} from "lucide-react";
 import { Suspense, type ReactNode } from "react";
 import { BuyProButtons, ManageProButton } from "@/components/billing/billing-buttons";
 import { PageBanner } from "@/components/page-banner";
@@ -21,7 +29,6 @@ import {
   REFUND_DAYS,
   type PlanLimits,
 } from "@/lib/billing/plans";
-import { MAX_COLLABORATORS } from "@/lib/projects/constants";
 import { BANNER_BADGES } from "@/lib/site/badges";
 import { contactEmail, PADDLE_LINKS } from "@/lib/site/legal";
 import { cn } from "@/lib/utils";
@@ -43,7 +50,7 @@ export default function PlanPage({ searchParams }: PageProps<"/settings/plan">) 
           motif="classic"
           badge={BANNER_BADGES.plan}
           title="Plan"
-          subtitle="What your account allows."
+          subtitle="A little space to start. More room to make something great."
         />
         <Suspense fallback={<PlanSkeleton />}>
           <Plan searchParams={searchParams} />
@@ -51,14 +58,6 @@ export default function PlanPage({ searchParams }: PageProps<"/settings/plan">) 
       </main>
     </PageTransition>
   );
-}
-
-/**
- * What each plan really allows. Only limits that are enforced are shown: Pro's sharing
- * allowance isn't on yet (lib/projects/constants.ts), so sharing shows the cap everyone has.
- */
-function allowed(limits: PlanLimits, key: keyof PlanLimits): number {
-  return key === "collaborators" ? MAX_COLLABORATORS : limits[key];
 }
 
 const ROWS: { key: keyof PlanLimits; label: string; unit: string }[] = [
@@ -120,6 +119,9 @@ async function Plan({
         </section>
       )}
       <section className={cardClasses({ className: "settle-in mt-3" })}>
+        <div className="mb-3 flex items-center gap-2 text-xs font-bold tracking-widest text-dim uppercase">
+          <span className="size-2 rounded-full bg-grass" /> Your creative space
+        </div>
         <Heading as="h2" data-testid="plan-name">
           {pro ? "Pro" : "Free"}
         </Heading>
@@ -131,7 +133,7 @@ async function Plan({
             <ManageProButton />
           </div>
         )}
-        <dl className="mt-6 space-y-5">
+        <dl className="mt-6 grid gap-6 md:grid-cols-2">
           <Usage label="Canvases" used={usage.projects} limit={limits.projects} testId="projects">
             Canvases in Recently deleted don&apos;t count.{" "}
             <Link href="/canvas?view=trash" className="font-semibold underline">
@@ -148,15 +150,68 @@ async function Plan({
           </Usage>
         </dl>
         <p className="mt-6 text-sm text-dim">
-          Each canvas can be shared with up to {allowed(limits, "collaborators")} people and have up
-          to {limits.layers} layers.
+          Each canvas can be shared with up to {limits.collaborators} people and have up to{" "}
+          {limits.layers} layers.
         </p>
       </section>
 
+      <div className="mt-3 grid gap-3 lg:grid-cols-2" data-testid="plan-cards">
+        <section className={cardClasses({ className: "flex flex-col" })}>
+          <div className="flex items-center justify-between">
+            <span className="rounded-full bg-sky px-3 py-1 text-xs font-bold">
+              For everyday ideas
+            </span>
+            {!pro && <span className="text-xs font-semibold">Your plan</span>}
+          </div>
+          <h2 className="mt-6 text-3xl font-bold tracking-tight">Free</h2>
+          <p className="mt-2 text-5xl font-bold tracking-tight">
+            $0<span className="text-sm font-medium tracking-normal text-dim"> / forever</span>
+          </p>
+          <p className="mt-3 text-sm text-dim">Sketch an idea, find your people, make a start.</p>
+          <PlanPerks limits={FREE_LIMITS} />
+          <p className="mt-6 rounded-panel bg-daylight p-4 text-sm">
+            Standard image exports. Watch your timelapses in the app.
+          </p>
+        </section>
+        <section
+          className={cardClasses({
+            className: "relative flex flex-col overflow-hidden bg-sunshine",
+          })}
+        >
+          <div className="flex items-center justify-between gap-2">
+            <span className="flex items-center gap-1.5 rounded-full bg-midnight px-3 py-1 text-xs font-bold text-paper">
+              <Sparkles size={14} /> More room to create
+            </span>
+            {pro && <span className="text-xs font-semibold">Your plan</span>}
+          </div>
+          <h2 className="mt-6 text-3xl font-bold tracking-tight">Pro</h2>
+          <p className="mt-2 text-5xl font-bold tracking-tight">
+            {PRO_PRICES.month.label}
+            <span className="text-sm font-medium tracking-normal"> / month</span>
+          </p>
+          <p className="mt-3 text-sm">
+            Or {PRO_PRICES.year.label} a year. Final total and any tax shown at checkout.
+          </p>
+          <PlanPerks limits={PRO_LIMITS} />
+          <p className="mt-6 rounded-panel bg-paper/60 p-4 text-sm font-medium">
+            Up to 4K images, transparent PNG/WebP and timelapse video downloads.
+          </p>
+          <a
+            href="#plan-checkout"
+            className="mt-5 flex min-h-11 items-center justify-center gap-2 rounded-full bg-midnight px-5 py-3 text-sm font-bold text-paper"
+          >
+            {pro ? "Manage your plan" : forSale ? "Choose Pro" : "Availability & details"}
+            <ArrowUpRight size={16} />
+          </a>
+        </section>
+      </div>
       <section className={cardClasses({ className: "settle-in mt-3" })}>
-        <Heading as="h2" size="section">
-          Free and Pro
-        </Heading>
+        <div className="flex items-center gap-3">
+          <Layers size={24} />
+          <Heading as="h2" size="section">
+            Free and Pro
+          </Heading>
+        </div>
         <div className="mt-4 overflow-x-auto">
           <table
             className="w-full table-fixed text-left text-xs sm:table-auto sm:text-sm"
@@ -195,22 +250,50 @@ async function Plan({
                     <span className="block text-xs font-normal text-dim">{r.unit}</span>
                   </th>
                   <td className="px-1 py-2 text-center tabular-nums sm:text-left">
-                    {allowed(FREE_LIMITS, r.key)}
+                    {FREE_LIMITS[r.key]}
                   </td>
                   <td className="px-1 py-2 text-center tabular-nums sm:text-left">
-                    {allowed(PRO_LIMITS, r.key)}
+                    {PRO_LIMITS[r.key]}
                   </td>
                 </tr>
               ))}
             </tbody>
           </table>
         </div>
+        <div className="mt-5 grid gap-3 md:grid-cols-3">
+          <Feature
+            icon={<ImageIcon size={22} />}
+            title="Export your artwork"
+            text="Free: PNG, JPEG and WebP up to 2048 px. Pro: up to 4096 px at native resolution, plus transparent PNG/WebP."
+          />
+          <Feature
+            icon={<Clapperboard size={22} />}
+            title="Play it back"
+            text="Watch room timelapses for free. Pro can save and share the MP4 video (WebM fallback where needed)."
+          />
+          <Feature
+            icon={<Sparkles size={22} />}
+            title="On the drawing board"
+            text="Larger room capacity, GIF and SVG/PDF export are coming soon. They are not included as available features today."
+            soon
+          />
+        </div>
+        <p className="mt-4 text-sm text-dim">
+          Sharing excludes the owner. Rooms hold up to 16 people; each canvas must also fit its
+          owner&apos;s sharing allowance.
+        </p>
         <p className="mt-4 text-sm text-dim">
           If a plan ends, nothing is removed. You keep everything, and only adding more waits until
           you&apos;re under the limit again.
         </p>
       </section>
 
+      <div id="plan-checkout" className="scroll-mt-6" />
+      {!forSale && !management && (
+        <p className="mt-3 rounded-slab bg-paper p-6 text-sm text-dim">
+          Pro checkout is not available yet. Free is ready whenever inspiration strikes.
+        </p>
+      )}
       {(forSale || management) && (
         <section className={cardClasses({ className: "settle-in mt-3" })} data-testid="plan-buy">
           <Heading as="h2" size="section">
@@ -343,6 +426,50 @@ function PlanSkeleton() {
       <Skeleton className="mt-2 h-4 w-72 max-w-full rounded-full" />
       <Skeleton className="mt-6 h-3 w-full rounded-full" />
       <Skeleton className="mt-6 h-3 w-full rounded-full" />
+    </div>
+  );
+}
+
+function PlanPerks({ limits }: { limits: PlanLimits }) {
+  return (
+    <ul className="mt-6 grid gap-3">
+      {ROWS.map((row) => (
+        <li key={row.key} className="flex items-center gap-3 text-sm">
+          <Check size={17} aria-hidden className="shrink-0" />
+          <strong className="tabular-nums">{limits[row.key]}</strong>{" "}
+          {row.key === "collaborators"
+            ? "people shared per canvas"
+            : row.key === "layers"
+              ? "layers per canvas"
+              : row.label.toLowerCase()}
+        </li>
+      ))}
+    </ul>
+  );
+}
+function Feature({
+  icon,
+  title,
+  text,
+  soon = false,
+}: {
+  icon: ReactNode;
+  title: string;
+  text: string;
+  soon?: boolean;
+}) {
+  return (
+    <div className="rounded-panel bg-daylight p-4">
+      <div className="mb-3 flex items-center justify-between">
+        {icon}
+        {soon && (
+          <span className="rounded-full bg-bubblegum px-2 py-1 text-[11px] font-bold">
+            Coming soon
+          </span>
+        )}
+      </div>
+      <h3 className="text-sm font-bold">{title}</h3>
+      <p className="mt-2 text-xs leading-relaxed text-dim">{text}</p>
     </div>
   );
 }

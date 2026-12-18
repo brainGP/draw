@@ -828,6 +828,44 @@ describe("live slices: short permission cache, cancel", () => {
     return { ada, bo, room, canvas };
   }
 
+  it("rejects stale preview epochs and legacy grants after a real checkpoint, while relaying new HTTP previews", async () => {
+    const { ada, room, canvas } = await sharedRoom();
+    vi.stubEnv("CANVAS_CHECKPOINT_ENABLED", "true");
+    const { checkpointRoomCanvas } = await import("@/lib/sync/canvas-store");
+    const { Types } = await import("mongoose");
+    const args = {
+      projectId: new Types.ObjectId(canvas),
+      ownerId: new Types.ObjectId(ada.id),
+      epoch: 0,
+    };
+    try {
+      const preview = await checkpointRoomCanvas(args);
+      await checkpointRoomCanvas({
+        ...args,
+        revision: preview.revision,
+        requestId: crypto.randomUUID(),
+      });
+      expect((await post(ada, room.id, slice(canvas))).status).toBe(409);
+      const { liveGrantFor } = await import("@/lib/rooms/live");
+      await expect(liveGrantFor(ada.id, room.id, canvas)).rejects.toMatchObject({
+        code: "CANVAS_EPOCH_CHANGED",
+      });
+      const received: BusEvent[] = [];
+      const sub = roomBus().subscribe(room.id, (event) => received.push(event));
+      await sub.ready;
+      try {
+        expect((await post(ada, room.id, slice(canvas, { epoch: 1 }))).status).toBe(204);
+        await vi.waitFor(() =>
+          expect(received.some((event) => event.type === "live" && event.epoch === 1)).toBe(true),
+        );
+      } finally {
+        sub.close();
+      }
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it("a started shared room is read once per person, not for every slice", async () => {
     const { ada, bo, room, canvas } = await sharedRoom();
     const reads = vi.spyOn(Room, "findById");

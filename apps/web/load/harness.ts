@@ -132,6 +132,10 @@ export async function startEnv(port = Number(process.env.LOAD_PORT ?? 3219)): Pr
             .join(" ")
             .trim(),
           LOAD_ELD_FILE: p === port ? ELD_FILE : `${ELD_FILE}.${p}`,
+          // Explicit isolated-only capacity/checkpoint experiments. Never read .env values.
+          CANVAS_PRO_CAPACITY_ENABLED:
+            process.env.F6_CAPACITY_CANDIDATE === "8mb" ? "true" : "false",
+          CANVAS_CHECKPOINT_ENABLED: process.env.F6_CHECKPOINT_TEST === "true" ? "true" : "false",
         },
         stdio: ["ignore", "ignore", process.env.LOAD_SERVER_LOGS ? "inherit" : "ignore"],
       },

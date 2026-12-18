@@ -105,11 +105,24 @@ export const GET = withRoute<Params>({}, async ({ req, params, user }) => {
             return;
           case "update":
             if (hidden(e.projectId)) return;
+            // Legacy clients must never apply a new CRDT identity through their old listener.
+            if (e.epoch > 0) {
+              send("epoch-update", e);
+              return;
+            }
             write(sharedFrame(e));
+            return;
+          case "canvas-epoch":
+            if (!hidden(e.projectId))
+              send("canvas-epoch", { projectId: e.projectId, epoch: e.epoch });
             return;
           case "live": {
             if (e.userId === me) return; // you see your own stroke already
             if (hidden(e.projectId)) return;
+            if ((e.epoch ?? 0) > 0) {
+              send("epoch-live", e);
+              return;
+            }
             write(sharedFrame(e));
             return;
           }

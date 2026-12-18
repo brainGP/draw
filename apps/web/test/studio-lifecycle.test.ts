@@ -156,6 +156,8 @@ vi.mock("@drawtogether/engine", () => {
 
 const { Studio } = await import("@/lib/drawing/studio");
 
+type RendererStats = import("@drawtogether/engine").RendererStats;
+
 const project = {
   id: "p1",
   name: "Test",
@@ -175,6 +177,38 @@ const fakeCanvas = () =>
     removeEventListener() {},
     getBoundingClientRect: () => ({ left: 0, top: 0, width: 1000, height: 800 }),
   }) as unknown as HTMLCanvasElement;
+
+it("publishes the final idle frame even inside the HUD throttle window", () => {
+  const clock = vi.spyOn(performance, "now");
+  const studio = new Studio({ project, userId: "u1", serverSave: false });
+  const changed = vi.fn();
+  const unsubscribe = studio.subscribePerf(changed);
+  const frame = (idle: boolean, time: number) => {
+    clock.mockReturnValue(time);
+    (studio as unknown as { onPerfFrame(stats: RendererStats, gpu: string): void }).onPerfFrame(
+      { idle } as RendererStats,
+      "test GPU",
+    );
+  };
+  try {
+    frame(false, 1000);
+    expect(changed).toHaveBeenCalledTimes(1);
+    frame(false, 1050);
+    expect(changed).toHaveBeenCalledTimes(1);
+    frame(true, 1100); // renderer stops here: no later callback can correct a stale sample
+    expect(changed).toHaveBeenCalledTimes(2);
+    expect(studio.getPerf()?.stats.idle).toBe(true);
+    frame(false, 1120);
+    expect(studio.getPerf()?.stats.idle).toBe(false);
+    frame(false, 1150);
+    expect(changed).toHaveBeenCalledTimes(3);
+    frame(false, 1300);
+    expect(changed).toHaveBeenCalledTimes(4);
+  } finally {
+    unsubscribe();
+    clock.mockRestore();
+  }
+});
 
 beforeEach(() => {
   Object.assign(live, { persistence: 0, renderer: 0, router: 0, store: 0 });
@@ -281,6 +315,20 @@ describe("Studio lifecycle (React Strict Mode double mount)", () => {
     imagePreparation.prepare.mockResolvedValueOnce({ w: 1, h: 1, name: "test", pieces: [] });
     await studio.importImage(new Blob(["test"]));
     expect(studio.internals.store!.transact).toHaveBeenCalledOnce();
+    await studio.dispose();
+  });
+
+  it("rechecks the layer allowance immediately before committing a deferred image import", async () => {
+    const studio = new Studio({ project, userId: "u1", serverSave: false });
+    await studio.start(fakeCanvas());
+    const prepared = deferred<{ w: number; h: number; name: string; pieces: [] }>();
+    imagePreparation.prepare.mockReturnValueOnce(prepared.promise);
+    const importing = studio.importImage(new Blob(["test"]));
+    studio.setLayerLimit(1); // the existing layer now fills this fixture's allowance
+    prepared.resolve({ w: 1, h: 1, name: "test", pieces: [] });
+    await importing;
+    expect(studio.internals.store!.transact).not.toHaveBeenCalled();
+    expect(studio.getState().toolNotice).toContain("allows 1 layers");
     await studio.dispose();
   });
 

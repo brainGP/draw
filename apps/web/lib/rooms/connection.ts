@@ -5,6 +5,7 @@ import { RoomDTO, RoomResponse } from "./schemas";
 
 export type LiveSlice = {
   projectId: string;
+  epoch?: number;
   userId: string;
   strokeId: string;
   seq: number;
@@ -67,7 +68,11 @@ export class RoomConnection {
   private readonly presenceL = new Set<Fn<Set<string>>>();
   private readonly syncedL = new Set<() => void>();
   private readonly removedL = new Set<() => void>();
-  private readonly updateL = new Map<string, Set<(u: Uint8Array, by: string | null) => void>>();
+  private readonly updateL = new Map<
+    string,
+    Set<(u: Uint8Array, by: string | null, epoch?: number) => void>
+  >();
+  private readonly epochL = new Map<string, Set<Fn<number>>>();
   private readonly liveL = new Map<string, Set<Fn<LiveSlice>>>();
   /** Slices already handed on (they may come over the socket and the stream both). */
   private readonly seenLive = new Set<string>();
@@ -138,7 +143,7 @@ export class RoomConnection {
     return () => void this.removedL.delete(cb);
   }
   /** A change to this canvas from the room; `by` is who made it (null if unknown). */
-  onUpdate(projectId: string, cb: (u: Uint8Array, by: string | null) => void) {
+  onUpdate(projectId: string, cb: (u: Uint8Array, by: string | null, epoch?: number) => void) {
     let s = this.updateL.get(projectId);
     if (!s) this.updateL.set(projectId, (s = new Set()));
     s.add(cb);
@@ -147,8 +152,13 @@ export class RoomConnection {
       if (s.size === 0 && this.updateL.get(projectId) === s) this.updateL.delete(projectId);
     };
   }
-  onLive(projectId: string, cb: Fn<LiveSlice>) {
-    return this.addTo(this.liveL, projectId, cb);
+  onLive(projectId: string, cb: Fn<LiveSlice>, epoch = 0) {
+    return this.addTo(this.liveL, projectId, (slice) => {
+      if ((slice.epoch ?? 0) === epoch) cb(slice);
+    });
+  }
+  onEpoch(projectId: string, cb: Fn<number>) {
+    return this.addTo(this.epochL, projectId, cb);
   }
   private addTo<T>(map: Map<string, Set<Fn<T>>>, key: string, cb: Fn<T>) {
     let s = map.get(key);
@@ -165,7 +175,7 @@ export class RoomConnection {
    * handed to the canvas's listeners once, whichever path brings it first.
    */
   receiveLive(s: LiveSlice) {
-    const key = `${s.projectId}|${s.userId}|${s.strokeId}|${s.seq}`;
+    const key = `${s.projectId}|${s.epoch ?? 0}|${s.userId}|${s.strokeId}|${s.seq}`;
     if (this.seenLive.has(key)) return;
     this.seenLive.add(key);
     if (this.seenLive.size > SEEN_LIVE_MAX)
@@ -236,14 +246,21 @@ export class RoomConnection {
       this.synced();
     });
     on("room", (d) => this.setRoom(RoomDTO.parse(d)));
-    on("update", (d) => {
-      const u = d as { projectId: string; by?: string | null; data: string };
+    const receiveUpdate = (d: unknown) => {
+      const u = d as { projectId: string; by?: string | null; data: string; epoch?: number };
       const set = this.updateL.get(u.projectId);
       if (!set) return;
       const bytes = b64ToBytes(u.data);
-      for (const cb of [...set]) cb(bytes, u.by ?? null);
+      for (const cb of [...set]) cb(bytes, u.by ?? null, u.epoch ?? 0);
+    };
+    on("update", receiveUpdate);
+    on("epoch-update", receiveUpdate);
+    on("canvas-epoch", (d) => {
+      const e = d as { projectId: string; epoch: number };
+      for (const cb of this.epochL.get(e.projectId) ?? []) cb(e.epoch);
     });
     on("live", (d) => this.receiveLive(d as LiveSlice));
+    on("epoch-live", (d) => this.receiveLive(d as LiveSlice));
     on("presence", (d) => {
       const p = d as { userId: string; key: string; online: boolean };
       if (p.online) this.online.set(p.key, p.userId);

@@ -18,7 +18,7 @@ test.describe("canvases page workflows", () => {
 
     await expect(page.getByRole("heading", { name: "Welcome back, Ada" })).toBeVisible();
     await expect(page.getByText("Start your first canvas")).toBeVisible();
-    await expect(page.getByTestId("quota-summary")).toHaveText("0 of 100 canvases used");
+    await expect(page.getByTestId("quota-summary")).toHaveText("0 of 20 canvases used");
 
     await page.getByRole("button", { name: "New canvas" }).first().click();
     const dialog = page.getByRole("dialog", { name: "New canvas" });
@@ -65,7 +65,7 @@ test.describe("canvases page workflows", () => {
     await expect
       .poll(() => card.locator("img").evaluate((img: HTMLImageElement) => img.naturalWidth))
       .toBeGreaterThan(0);
-    await expect(page.getByTestId("quota-summary")).toHaveText("1 of 100 canvases used");
+    await expect(page.getByTestId("quota-summary")).toHaveText("1 of 20 canvases used");
   });
 
   test("rename, duplicate, search, sort and list view", async ({
@@ -204,23 +204,23 @@ test.describe("canvases page workflows", () => {
     expect(await db.collection("projects").countDocuments({ _id: id })).toBe(0);
   });
 
-  test("the 100-canvas limit is shown and enforced", async ({
+  test("the 20-canvas limit is shown and enforced", async ({
     page,
     makeUser,
     signIn,
     seedProject,
   }) => {
-    const ada = await makeUser("Ada", { projectCount: 99 });
-    await seedProject(ada, { name: "Number 100" });
+    const ada = await makeUser("Ada", { projectCount: 19 });
+    await seedProject(ada, { name: "Number 20" });
     await signIn(page, ada);
     await page.goto("/canvas");
-    await expect(page.getByTestId("quota-summary")).toHaveText("100 of 100 canvases used");
+    await expect(page.getByTestId("quota-summary")).toHaveText("20 of 20 canvases used");
     await expect(page.getByRole("button", { name: "New canvas" }).first()).toBeDisabled();
 
     // Even if the UI is bypassed (deep link), the dialog and the API refuse.
     await page.goto("/canvas?new=1");
     const dialog = page.getByRole("dialog", { name: "New canvas" });
-    await expect(dialog.getByText(/reached the limit of 100 canvases/)).toBeVisible();
+    await expect(dialog.getByText(/reached the limit of 20 canvases/)).toBeVisible();
     await expect(dialog.getByRole("button", { name: "Create canvas" })).toBeDisabled();
     const res = await page.request.post("/api/projects", {
       data: { name: "Sneaky", canvasWidth: 100, canvasHeight: 100 },
@@ -236,7 +236,7 @@ test.describe("canvases page workflows", () => {
     signIn,
     seedProject,
   }) => {
-    const ada = await makeUser("Ada", { projectCount: 100 });
+    const ada = await makeUser("Ada", { projectCount: 20 });
     const deletedAt = new Date(Date.now() - 2 * 24 * 60 * 60 * 1000);
     await seedProject(ada, { name: "Old sketch", deletedAt });
     await signIn(page, ada);
@@ -244,7 +244,7 @@ test.describe("canvases page workflows", () => {
     await expect(page.getByRole("heading", { name: "Recently deleted" })).toBeVisible();
     await expect(
       page.getByText(
-        "Deleted canvases stay here for at least 30 days, then they are deleted for good. Restoring one needs a free canvas slot, and you're using 100 of 100.",
+        "Deleted canvases stay here for at least 30 days, then they are deleted for good. Restoring one needs a free canvas slot, and you're using 20 of 20.",
       ),
     ).toBeVisible();
 
@@ -263,7 +263,7 @@ test.describe("canvases page workflows", () => {
     );
     await expect(
       page.getByText(
-        `Restoring needs a free canvas slot, and you're using 100 of 100. Delete 1 canvas first, then restore this one. It stays in Recently deleted until at least ${day}; after that it can be deleted for good.`,
+        `Restoring needs a free canvas slot, and you're using 20 of 20. Delete 1 canvas first, then restore this one. It stays in Recently deleted until at least ${day}; after that it can be deleted for good.`,
       ),
     ).toBeVisible();
     // Still in the bin, untouched.

@@ -36,6 +36,7 @@ export class LiveSender {
     private readonly opts: {
       roomId: string;
       projectId: string;
+      epoch?: number;
       style: () => LiveStyle;
       enabled: () => boolean;
       fetchImpl?: typeof fetch;
@@ -99,6 +100,7 @@ export class LiveSender {
     if (!strokeId || !style) return;
     const body = {
       projectId: this.opts.projectId,
+      ...(this.opts.epoch ? { epoch: this.opts.epoch } : {}),
       strokeId,
       seq: this.seq++,
       pts: this.pts.splice(0),
@@ -118,7 +120,7 @@ export class LiveSender {
       }).catch(() => {});
     };
     // The socket may hold it for a grant on its way, and post it later if that fails.
-    if (this.opts.realtime?.trySend(body.projectId, body, post)) return;
+    if (!this.opts.epoch && this.opts.realtime?.trySend(body.projectId, body, post)) return;
     post();
   }
 

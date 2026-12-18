@@ -12,13 +12,15 @@ import { guardCanvasWrites } from "@/lib/sync/canvas-write-guard";
 const CanvasUpdateSchema = new Schema(
   {
     projectId: { type: Schema.Types.ObjectId, ref: "Project", required: true },
+    /** Old generations are immutable recovery data; missing means legacy epoch zero. */
+    epoch: { type: Number, default: 0, min: 0, validate: Number.isSafeInteger },
     roomId: { type: Schema.Types.ObjectId, ref: "Room", default: null },
     by: { type: Schema.Types.ObjectId, ref: "User", default: null },
     update: { type: Buffer, required: true },
     opIds: { type: [String], default: [] },
     compacted: { type: Boolean, default: false },
     /**
-     * Set on a packed (cold) row: `update` is compressed with this codec (lib/sync/codec.ts).
+     * Set on a packed row (compaction or archive): `update` uses this codec (lib/sync/codec.ts).
      * Missing on ordinary rows, whose `update` is the raw Yjs update.
      */
     codec: { type: String, enum: ["zstd", "br"], default: undefined },

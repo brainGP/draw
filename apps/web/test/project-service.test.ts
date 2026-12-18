@@ -240,6 +240,11 @@ describe("read, list, search, sort, paginate", () => {
 
   it("paginates with stable cursors without duplicates or gaps", async () => {
     const ada = await makeUser();
+    const { setBillingSnapshot } = await import("@/lib/billing/gate");
+    await setBillingSnapshot(new Types.ObjectId(ada), {
+      plan: "pro_monthly",
+      proUntil: new Date(Date.now() + 86_400_000),
+    });
     for (let i = 0; i < 23; i++) await createProject(ada, input(`P${String(i).padStart(2, "0")}`));
     for (const sort of ["updated", "created", "name"] as const) {
       const seen: string[] = [];

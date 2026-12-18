@@ -23,6 +23,7 @@ export type BusEvent =
       type: "live";
       roomId: string;
       projectId: string;
+      epoch?: number;
       userId: string;
       strokeId: string;
       seq: number;
@@ -206,6 +207,7 @@ function parse(roomId: string, w: Wire): BusEvent | null {
     const pts = d.pts;
     if (
       !str(d.projectId) ||
+      (d.epoch !== undefined && (!Number.isSafeInteger(d.epoch) || (d.epoch as number) < 0)) ||
       !str(d.userId) ||
       !str(d.strokeId) ||
       !num(d.seq) ||
@@ -222,6 +224,7 @@ function parse(roomId: string, w: Wire): BusEvent | null {
       type: "live",
       roomId,
       projectId: d.projectId as string,
+      ...(d.epoch === undefined ? {} : { epoch: d.epoch as number }),
       userId: d.userId as string,
       strokeId: d.strokeId as string,
       seq: d.seq as number,

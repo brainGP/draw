@@ -1,5 +1,6 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
+import { Types } from "mongoose";
 import type { CurrentUser } from "@/lib/auth/session";
 import { Room } from "@/models/Room";
 import { makeUser, PNG_BYTES, startReplSet } from "./helpers/replset";
@@ -202,6 +203,14 @@ async function viewsOf(people: U[], roomId: string) {
 
 async function gameWith(mode: string, names: string[]) {
   const people = await Promise.all(names.map((n) => user(n)));
+  if (names.length > 11) {
+    const { setBillingSnapshot } = await import("@/lib/billing/gate");
+    for (const p of people)
+      await setBillingSnapshot(new Types.ObjectId(p.id), {
+        plan: "pro_monthly",
+        proUntil: new Date(Date.now() + 86_400_000),
+      });
+  }
   const [host, ...rest] = people;
   const room = await createRoom(host, { mode });
   for (const p of rest) expect((await joinRoom(p, room.code)).status).toBe(200);

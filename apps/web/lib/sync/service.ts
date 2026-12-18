@@ -11,6 +11,7 @@ import { gameCtxOf, gameStateOf } from "@/lib/games/stored";
 import { Project } from "@/models/Project";
 import {
   appendRoomUpdate,
+  assertCanvasEpoch,
   canvasState,
   knownRoomOpIds,
   prepareCanvasCopy,
@@ -49,8 +50,15 @@ export async function readCanvas(
   userId: string,
   projectId: string,
   sv: Uint8Array | null,
-): Promise<{ update: Uint8Array; stateVector: Uint8Array; historyUsed: number | null }> {
+  epoch = 0,
+): Promise<{
+  update: Uint8Array;
+  stateVector: Uint8Array;
+  historyUsed: number | null;
+  epoch: number;
+}> {
   const { project } = await loadProjectAccess(userId, projectId, "view");
+  await assertCanvasEpoch(project._id as Types.ObjectId, epoch);
   const merged = await canvasState(project);
   let update: Uint8Array;
   try {
@@ -62,7 +70,8 @@ export async function readCanvas(
   const historyUsed = project.roomId
     ? await roomHistoryUsed(project._id as Types.ObjectId, merged.byteLength)
     : null;
-  return { update, stateVector: Y.encodeStateVectorFromUpdate(merged), historyUsed };
+  await assertCanvasEpoch(project._id as Types.ObjectId, epoch);
+  return { update, stateVector: Y.encodeStateVectorFromUpdate(merged), historyUsed, epoch };
 }
 
 /**
@@ -75,9 +84,11 @@ export async function appendUpdate(
   userId: string,
   projectId: string,
   update: Uint8Array,
+  epoch = 0,
 ): Promise<{ id: string; historyUsed?: number }> {
   if (update.byteLength === 0) throw ApiError.badRequest("Empty update");
   const { project } = await loadProjectAccess(userId, projectId, "edit");
+  await assertCanvasEpoch(project._id as Types.ObjectId, epoch);
   if (!project.roomId) {
     inspectUpdate(update); // 400 unless it's a Yjs update
     // Unlike rooms (open to anyone with the code), a solo canvas is only changed by its owner
@@ -122,7 +133,7 @@ export async function appendUpdate(
   }
   const foreign = [...new Set(facts.ops.filter((o) => o.by !== userId).map((o) => o.id))];
   if (foreign.length > 0) {
-    const known = await knownRoomOpIds(project._id, foreign);
+    const known = await knownRoomOpIds(project._id, foreign, epoch);
     if (foreign.some((id) => !known.has(id))) {
       throw ApiError.forbidden("Strokes can only be added in your own name");
     }
@@ -136,6 +147,7 @@ export async function appendUpdate(
     userId,
     update,
     opIds: facts.ops.map((o) => o.id),
+    epoch,
   });
   await touchProject(project._id as Types.ObjectId, userId);
   if (project.archivedAt) {

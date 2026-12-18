@@ -1,6 +1,9 @@
 "use client";
 
 import { useState } from "react";
+import Link from "next/link";
+import { usePlanFeatures } from "@/lib/billing/use-features";
+import { exportScale } from "@/lib/billing/export-policy";
 import { Check, Download } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent } from "@/components/ui/dialog";
@@ -52,6 +55,9 @@ export function ExportDialog({
   height: number;
 }) {
   const [format, setFormat] = useState<ExportFormat>("png");
+  const features = usePlanFeatures();
+  const pro = features.data?.pro === true;
+  const [transparent, setTransparent] = useState(true);
   const [scale, setScale] = useState<1 | 0.5>(1);
   const [busy, setBusy] = useState(false);
   const [done, setDone] = useState<string | null>(null);
@@ -64,7 +70,10 @@ export function ExportDialog({
     setError(null);
     setDone(null);
     try {
-      const out = await studio.exportImage({ format, scale });
+      const current = await features.refetch();
+      if (!current.data || current.isError)
+        throw new Error("Couldn't check your plan. Please try again.");
+      const out = await studio.exportImage({ format, scale, pro: current.data.pro, transparent });
       const url = URL.createObjectURL(out.blob);
       const a = document.createElement("a");
       a.href = url;
@@ -85,11 +94,16 @@ export function ExportDialog({
   };
 
   const sizes = [
-    { id: 1 as const, label: "Full size", dims: `${width}×${height}`, note: "Recommended" },
+    {
+      id: 1 as const,
+      label: pro ? "Full size · up to 4K" : "Standard · up to 2048 px",
+      dims: `${Math.max(1, Math.floor(width * exportScale(width, height, 1, pro)))}×${Math.max(1, Math.floor(height * exportScale(width, height, 1, pro)))}`,
+      note: "Native resolution, within your plan",
+    },
     {
       id: 0.5 as const,
       label: "Half size",
-      dims: `${Math.max(1, Math.floor(width / 2))}×${Math.max(1, Math.floor(height / 2))}`,
+      dims: `${Math.max(1, Math.floor(width * exportScale(width, height, 0.5, pro)))}×${Math.max(1, Math.floor(height * exportScale(width, height, 0.5, pro)))}`,
       note: "Smaller file",
     },
   ];
@@ -98,7 +112,7 @@ export function ExportDialog({
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent
         title="Export drawing"
-        description="Save your drawing as an image, at the canvas's full resolution."
+        description="PNG, JPEG or WebP. Pro adds up to 4K and transparent backgrounds."
         className="sm:max-w-lg"
       >
         <div className="space-y-5" data-testid="export-dialog">
@@ -168,6 +182,31 @@ export function ExportDialog({
             </div>
           </fieldset>
 
+          <label className="flex items-center gap-3 rounded-panel bg-daylight p-4 text-sm">
+            <input
+              type="checkbox"
+              checked={pro && transparent}
+              disabled={!pro || format === "jpeg"}
+              onChange={(e) => setTransparent(e.target.checked)}
+            />
+            Keep transparent background{" "}
+            <span className="ml-auto rounded-full bg-sunshine px-2 py-1 text-xs font-bold">
+              Pro
+            </span>
+          </label>
+          {!pro && (
+            <p className="text-sm text-dim">
+              Free exports have a solid background and up to 2048 px on the longest side.{" "}
+              <Link href="/settings/plan" className="font-semibold underline">
+                Explore Pro
+              </Link>
+            </p>
+          )}
+          {features.isError && (
+            <p role="alert" className="text-sm text-danger">
+              Couldn&apos;t check your plan. Try again.
+            </p>
+          )}
           {error && (
             <p
               role="alert"

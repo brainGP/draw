@@ -30,6 +30,102 @@ test("Plan comparison exposes both plans without horizontal scrolling", async ({
     expect(geometry.left).toBeGreaterThanOrEqual(0);
     expect(geometry.right).toBeLessThanOrEqual(geometry.viewport);
     await expect(table.getByRole("columnheader", { name: "Pro", exact: true })).toBeVisible();
+    for (const [label, free, pro] of [
+      ["Canvases", 20, 300],
+      ["Open rooms", 2, 15],
+      ["Sharing", 10, 50],
+      ["Layers", 32, 64],
+    ] as const) {
+      const row = table
+        .getByRole("row")
+        .filter({ has: page.getByRole("rowheader", { name: new RegExp(`^${label}`) }) });
+      await expect(row.getByRole("cell")).toHaveText([String(free), String(pro)]);
+    }
+    await expect(page.getByTestId("plan-cards")).toBeVisible();
+    await expect(page.getByText("Coming soon", { exact: true })).toBeVisible();
+    if (process.env.SHOTS)
+      await page.screenshot({
+        path: `${process.env.SHOTS}/plan-free-${width}.png`,
+        fullPage: true,
+      });
+  }
+});
+
+test("Pro shows the effective quota and retains management details", async ({
+  page,
+  makeUser,
+  signIn,
+  db,
+}) => {
+  const user = await makeUser("Pro Reader");
+  await db
+    .collection("users")
+    .updateOne(
+      { _id: user.id },
+      { $set: { billing: { plan: "pro_monthly", proUntil: new Date(Date.now() + 86_400_000) } } },
+    );
+  await signIn(page, user);
+  await page.setViewportSize({ width: 375, height: 900 });
+  await page.goto("/settings/plan");
+  await expect(page.getByTestId("plan-name")).toHaveText("Pro");
+  await expect(page.getByTestId("plan-usage-projects")).toHaveText("0 / 300");
+  await expect(page.getByTestId("plan-usage-rooms")).toHaveText("0 / 15");
+});
+
+test("Free exports a standard opaque image; Pro preserves native 4K and transparency", async ({
+  page,
+  makeUser,
+  signIn,
+  seedProject,
+  db,
+}) => {
+  const user = await makeUser("Export Plans");
+  const id = await seedProject(user, {
+    canvasWidth: 4000,
+    canvasHeight: 2000,
+    backgroundTransparent: true,
+  });
+  await signIn(page, user);
+  for (const pro of [false, true]) {
+    if (pro)
+      await db.collection("users").updateOne(
+        { _id: user.id },
+        {
+          $set: { billing: { plan: "pro_monthly", proUntil: new Date(Date.now() + 86_400_000) } },
+        },
+      );
+    await page.goto(`/canvas/${id}`);
+    await expect(page.getByTestId("workspace")).toHaveAttribute("data-status", "ready", {
+      timeout: 45_000,
+    });
+    await page.getByRole("button", { name: "Export image" }).click();
+    const dialog = page.getByTestId("export-dialog");
+    const transparency = dialog.getByRole("checkbox", { name: /Keep transparent/ });
+    if (pro) {
+      await expect(transparency).toBeEnabled();
+      await expect(transparency).toBeChecked();
+    } else await expect(transparency).toBeDisabled();
+    const [download] = await Promise.all([
+      page.waitForEvent("download"),
+      dialog.getByTestId("export-download").click(),
+    ]);
+    const { readFileSync } = await import("node:fs");
+    const bytes = readFileSync((await download.path())!);
+    expect(bytes.readUInt32BE(16)).toBe(pro ? 4000 : 2048);
+    expect(bytes.readUInt32BE(20)).toBe(pro ? 2000 : 1024);
+    const alpha = await page.evaluate(async (base64) => {
+      const bitmap = await createImageBitmap(
+        await (await fetch(`data:image/png;base64,${base64}`)).blob(),
+      );
+      const canvas = new OffscreenCanvas(1, 1),
+        context = canvas.getContext("2d")!;
+      context.drawImage(bitmap, 0, 0);
+      const a = context.getImageData(0, 0, 1, 1).data[3];
+      bitmap.close();
+      return a;
+    }, bytes.toString("base64"));
+    expect(alpha).toBe(pro ? 0 : 255);
+    await page.keyboard.press("Escape");
   }
 });
 

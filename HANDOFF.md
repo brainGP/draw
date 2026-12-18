@@ -22,20 +22,34 @@ Read `apps/web/AGENTS.md` before changing Next.js code.
 - Don't install packages or change lockfiles without approval.
 - Don't remove or weaken tests, assertions or timing limits to get a pass.
 - Keep authentication, authorization, room isolation and rate limits as strict as they are.
-- Don't start C3 (billing data model, Paddle) without separate approval.
+- Do not expand billing/provider scope without separate approval. The later approved sandbox billing implementation already exists; the historical C3 planning boundary below is not a claim that billing is absent.
 - Pro stays at 64 layers until the low-end device benchmark passes and the owner approves a change.
 - Port 3000 is the owner's dev server. Stop only processes you started.
 
 ## Done
 
-### C1: plan limits (committed in `50605b9`)
+Current plan/UI update: see [Plan features and capacity measurement](docs/PLAN_FEATURES.md).
+Approved limits are now Free 20 canvases / 2 open rooms / 10 collaborators / 32 layers,
+Pro 300 / 15 / 50 / 64. Existing content is preserved. Raster/video download gates cover
+existing exporters; GIF, SVG/PDF and larger room capacity remain coming soon.
 
-| Limit         | Free | Pro | Enforced                        |
-| ------------- | ---- | --- | ------------------------------- |
-| Canvases      | 100  | 300 | yes                             |
-| Open rooms    | 5    | 15  | yes                             |
-| Layers        | 64   | 64  | yes (C2)                        |
-| Collaborators | 50   | 100 | 50 for everyone; Pro's isn't on |
+C2/F6 follow-up: ordinary compaction now preserves the smaller lossless encoding and
+never grows stored bytes just to reduce rows. This is not history GC; uncertain/deleted
+history remains protected. See [capacity evidence](docs/F6_CAPACITY_BENCHMARK.md) and the
+[checkpoint/epoch implementation](docs/F6_CHECKPOINT_EPOCH_DESIGN.md). The owner approved
+manual checkpoints, fresh undo, preserved read-only old generations and no automatic replay
+of old offline queues. Checkpoints are default-off (`CANVAS_CHECKPOINT_ENABLED`). The separate
+8 MB Pro capacity experiment is default-off (`CANVAS_PRO_CAPACITY_ENABLED`); do not enable it
+unless measured acceptance gates pass. Free/default budgets and rewrite ceilings are unchanged.
+
+### Current approved plan limits (working tree supersedes the historical C1 catalog)
+
+| Limit         | Free | Pro | Enforced                       |
+| ------------- | ---- | --- | ------------------------------ |
+| Canvases      | 20   | 300 | yes                            |
+| Open rooms    | 2    | 15  | yes                            |
+| Layers        | 32   | 64  | yes; existing content retained |
+| Collaborators | 10   | 50  | yes, owner gate                |
 
 - Code: `apps/web/lib/billing/` (`plans`, `entitlements`, `gate`, `clock`, `layers`).
 - C1 limits are complete. C3 checkout/webhooks now exist (see below); live sales remain blocked by the legal-identity release gate and provider readiness. Missing or malformed billing counts as Free.
@@ -74,11 +88,12 @@ This work has had no independent review yet.
    `COMPACT_AT` compact right after they commit (retrying every `COMPACT_RETRY_EVERY` rows).
    The `hostroom` probe in `load/f6-audit.load.ts` (8 players, M2) showed that cost follows the
    total drawing, not rows: append p99 61 ms at 0.07 MB stored, 1.0 s at 1.8 MB, 5.2 s at 3.3 MB.
-   **The budget values are provisional and need the owner's approval for production**: a room
+   **The existing production budget must remain unchanged in this task**: a room
    canvas already over 2 MB stored stops taking strokes (its artwork stays readable). Compaction
    and archive packing check the separate `ROOM_REWRITE_CEILING` (24 MB stored, 32 MB merged), so
    such a canvas can still shrink and take strokes again once it fits. The real fix,
-   validating only the incoming update against a stored snapshot, is still out of scope.
+   a revisioned materialized snapshot/batching design, still needs its own measured correctness
+   review. Drawing-shaped updates must never bypass exact resulting-state validation.
    **Early warning:** the server says how full a room canvas's history is (`historyUsed` in
    `canvas-store.ts`: the largest of rows, stored and merged bytes against the budget, rounded
    down to hundredths) in the `X-History-Used` header of `/sync` and as `historyUsed` in the

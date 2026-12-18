@@ -23,9 +23,16 @@ test.describe("export", () => {
     makeUser,
     signIn,
     seedProject,
+    db,
   }) => {
     test.setTimeout(90_000);
     const ada = await makeUser("Ada");
+    await db
+      .collection("users")
+      .updateOne(
+        { _id: ada.id },
+        { $set: { billing: { plan: "pro_monthly", proUntil: new Date(Date.now() + 86_400_000) } } },
+      );
     // Bigger than the screen's drawing buffer: the export needs several pieces.
     const id = await seedProject(ada, {
       name: "Harbor at dusk",
@@ -278,6 +285,13 @@ test("CanvasTogether header fits 320px and 375px, signed in and signed out", asy
       await expect(
         header.getByRole("link", { name: signedIn ? "Your canvases" : "Sign in", exact: true }),
       ).toBeVisible();
+      const brand = await header
+        .getByRole("link", { name: "CanvasTogether", exact: true })
+        .boundingBox();
+      const action = await header
+        .getByRole("link", { name: signedIn ? "Your canvases" : "Sign in", exact: true })
+        .boundingBox();
+      expect(action!.x - (brand!.x + brand!.width)).toBeGreaterThanOrEqual(8);
       expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(
         width,
       );

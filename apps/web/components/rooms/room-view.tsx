@@ -1360,16 +1360,20 @@ function MiniCanvasInner({
   const heldUntil = useRef(0);
   useEffect(() => {
     if (!follow || !conn) return;
-    const off = conn.onLive(project.id, (s) => {
-      if (s.userId !== follow || s.pts.length < 3) return;
-      if (Date.now() < heldUntil.current) return;
-      studio.followPoint(s.pts[s.pts.length - 3], s.pts[s.pts.length - 2]);
-    });
+    const off = conn.onLive(
+      project.id,
+      (s) => {
+        if (s.userId !== follow || s.pts.length < 3) return;
+        if (Date.now() < heldUntil.current) return;
+        studio.followPoint(s.pts[s.pts.length - 3], s.pts[s.pts.length - 2]);
+      },
+      project.canvasEpoch ?? 0,
+    );
     return () => {
       off();
       studio.stopFollow(true);
     };
-  }, [follow, conn, project.id, studio]);
+  }, [follow, conn, project.id, project.canvasEpoch, studio]);
   return (
     <>
       <canvas

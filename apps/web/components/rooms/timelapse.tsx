@@ -1,11 +1,14 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import Link from "next/link";
+import { usePlanFeatures } from "@/lib/billing/use-features";
 import { Clapperboard, Download, RotateCcw, Share2 } from "lucide-react";
 import { Dialog, DialogContent } from "@/components/ui/dialog";
 import { buttonClasses } from "@/components/ui/button";
 import type { TimelapseArtist, TimelapseResult } from "@/lib/drawing/timelapse";
 import type { RoomDTO } from "@/lib/rooms/schemas";
+import { currentCanvasEpoch } from "@/lib/drawing/canvas-identity";
 import { cn } from "@/lib/utils";
 
 /** Everyone in the room, for the video's captions. */
@@ -14,7 +17,8 @@ export function timelapseArtists(room: RoomDTO): TimelapseArtist[] {
 }
 
 /** Videos made on this page, by canvas: opening one again shows it at once. */
-const made = new Map<string, { result: TimelapseResult; url: string }>();
+type CachedVideo = { epoch: number; result: TimelapseResult; url: string };
+const made = new Map<string, CachedVideo>();
 
 function fileName(title: string, ext: string) {
   const slug =
@@ -77,21 +81,27 @@ export function TimelapseButton({ look = "pill", className, ...props }: Props) {
  * it's ready, how far along it is, and what went wrong.
  */
 function useTimelapse({ canvasId, artists, turns }: Pick<Props, "canvasId" | "artists" | "turns">) {
-  const [video, setVideo] = useState(() => made.get(canvasId) ?? null);
+  const [video, setVideo] = useState<CachedVideo | null>(null);
   const [progress, setProgress] = useState(0);
   const [error, setError] = useState<string | null>(null);
   const [attempt, setAttempt] = useState(0);
   const artistsKey = JSON.stringify(artists);
 
   useEffect(() => {
-    if (made.has(canvasId)) return;
     const ac = new AbortController();
     let last = 0;
     void (async () => {
       try {
+        const epoch = await currentCanvasEpoch(canvasId, ac.signal);
+        const cached = made.get(canvasId);
+        if (cached?.epoch === epoch) {
+          if (!ac.signal.aborted) setVideo(cached);
+          return;
+        }
         const { makeTimelapse } = await import("@/lib/drawing/timelapse");
         const result = await makeTimelapse({
           canvasId,
+          epoch,
           artists: JSON.parse(artistsKey) as TimelapseArtist[],
           turns,
           signal: ac.signal,
@@ -101,9 +111,13 @@ function useTimelapse({ canvasId, artists, turns }: Pick<Props, "canvasId" | "ar
             if (pct !== last) setProgress((last = pct) / 100);
           },
         });
-        const entry = { result, url: URL.createObjectURL(result.blob) };
+        if (ac.signal.aborted) return;
+        const previous = made.get(canvasId);
+        if (previous && previous.epoch > epoch) return;
+        const entry = { epoch, result, url: URL.createObjectURL(result.blob) };
+        if (previous) URL.revokeObjectURL(previous.url);
         made.set(canvasId, entry);
-        if (!ac.signal.aborted) setVideo(entry);
+        setVideo(entry);
       } catch (err) {
         if (ac.signal.aborted) return;
         setError(err instanceof Error && err.message ? err.message : "The video couldn't be made.");
@@ -192,11 +206,15 @@ function Making({ progress, label }: { progress: number; label: string }) {
 }
 
 function TimelapseBody({ canvasId, title, artists, turns }: Props) {
+  const features = usePlanFeatures();
+  const pro = features.data?.pro === true;
   const { video, progress, error, retry } = useTimelapse({ canvasId, artists, turns });
 
   const ratio = `${video?.result.width ?? 16} / ${video?.result.height ?? 9}`;
   const share = async () => {
-    if (!video) return;
+    if (!video || !pro) return;
+    const current = await features.refetch();
+    if (current.isError || !current.data?.pro) return;
     const file = new File([video.result.blob], fileName(title, video.result.ext), {
       type: video.result.blob.type,
     });
@@ -229,6 +247,8 @@ function TimelapseBody({ canvasId, title, artists, turns }: Props) {
             muted
             playsInline
             controls
+            controlsList={pro ? undefined : "nodownload"}
+            disablePictureInPicture={!pro}
             data-testid="timelapse-video"
             className="pop-in absolute inset-0 size-full object-contain"
           />
@@ -258,7 +278,7 @@ function TimelapseBody({ canvasId, title, artists, turns }: Props) {
             ? `${Math.round(video.result.seconds)} s · ${video.result.width}×${video.result.height} · ${video.result.ext.toUpperCase()}`
             : "Drawn again stroke by stroke, at full quality."}
         </p>
-        {canShare && (
+        {canShare && pro && (
           <button
             type="button"
             onClick={() => void share()}
@@ -267,18 +287,41 @@ function TimelapseBody({ canvasId, title, artists, turns }: Props) {
             <Share2 size={16} aria-hidden /> Share
           </button>
         )}
-        <a
-          href={video?.url}
-          download={video ? fileName(title, video.result.ext) : undefined}
-          aria-disabled={!video}
-          data-testid="timelapse-save"
-          className={buttonClasses({
-            className: cn(!video && "pointer-events-none opacity-50"),
-          })}
-        >
-          <Download size={16} aria-hidden /> Save video
-        </a>
+        {pro ? (
+          <a
+            onClick={async (event) => {
+              event.preventDefault();
+              if (!video) return;
+              const current = await features.refetch();
+              if (current.isError || !current.data?.pro) return;
+              const link = document.createElement("a");
+              link.href = video.url;
+              link.download = fileName(title, video.result.ext);
+              link.click();
+            }}
+            href={video?.url}
+            download={video ? fileName(title, video.result.ext) : undefined}
+            aria-disabled={!video}
+            data-testid="timelapse-save"
+            className={buttonClasses({
+              className: cn(!video && "pointer-events-none opacity-50"),
+            })}
+          >
+            <Download size={16} aria-hidden /> Save video
+          </a>
+        ) : (
+          <Link
+            href="/settings/plan"
+            data-testid="timelapse-upgrade"
+            className={buttonClasses({ variant: "secondary" })}
+          >
+            Save video with Pro
+          </Link>
+        )}
       </div>
+      <p className="mt-3 text-xs text-dim">
+        Playback is free. Pro saves the browser-supported video format. GIF export is coming soon.
+      </p>
     </div>
   );
 }

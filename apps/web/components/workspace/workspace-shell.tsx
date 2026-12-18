@@ -1,6 +1,8 @@
 "use client";
 
 import Link from "next/link";
+import Image from "next/image";
+import { usePlanFeatures } from "@/lib/billing/use-features";
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import type * as Engine from "@drawtogether/engine";
@@ -50,6 +52,7 @@ import { hex } from "@/lib/drawing/color";
 import { nearFullNotice } from "@/lib/drawing/canvas-sync";
 import { CanvasHome } from "./canvas-home";
 import { PaintCover } from "./paint-cover";
+import { CheckpointDialog } from "./checkpoint-dialog";
 import {
   comboFromEvent,
   comboText,
@@ -153,6 +156,7 @@ export function WorkspaceShell({
   room?: WorkspaceRoom;
 }) {
   const qc = useQueryClient();
+  const features = usePlanFeatures(project.id);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const overlayRef = useRef<HTMLCanvasElement>(null);
   const liveRef = useRef<HTMLCanvasElement>(null);
@@ -175,6 +179,9 @@ export function WorkspaceShell({
       }),
   );
   const lock = room?.lock ?? null;
+  useEffect(() => {
+    if (features.data) studio.setLayerLimit(features.data.layerLimit);
+  }, [studio, features.data]);
   useEffect(() => {
     studio.setLock(lock);
   }, [studio, lock]);
@@ -467,6 +474,11 @@ export function WorkspaceShell({
         </button>
 
         <Notices studio={studio} state={state} project={project} />
+        {project.roomId && (
+          <div className="absolute bottom-3 left-3 z-30 max-md:bottom-44">
+            <CheckpointDialog project={project} />
+          </div>
+        )}
         <PerfHud studio={studio} />
 
         {/* Phone: brush strip + bottom dock + sheets */}
@@ -566,11 +578,24 @@ export function WorkspaceShell({
             aria-busy="true"
             className="absolute inset-0 z-[5] flex flex-col items-center justify-center gap-5 bg-[#e9e9f1] p-24 max-md:px-6 max-md:pb-44 lg:pr-[340px]"
           >
-            <Skeleton
-              tone="paper"
-              className="max-h-[70%] w-full max-w-3xl rounded-none"
+            <div
+              data-testid="canvas-preview"
+              className="relative max-h-[70%] w-full max-w-3xl"
               style={{ aspectRatio: `${project.canvasWidth} / ${project.canvasHeight}` }}
-            />
+            >
+              {project.thumbnailUrl ? (
+                <Image
+                  src={project.thumbnailUrl}
+                  alt="Last saved canvas preview; full artwork is still loading"
+                  fill
+                  unoptimized
+                  sizes="(max-width: 768px) 90vw, 768px"
+                  className="object-contain"
+                />
+              ) : (
+                <Skeleton tone="paper" className="h-full w-full rounded-none" />
+              )}
+            </div>
             <p
               role="status"
               className="flex items-center gap-3 rounded-full bg-paper px-5 py-3 text-sm font-semibold"

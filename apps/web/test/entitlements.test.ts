@@ -173,10 +173,10 @@ describe("entitlementsFor / hasPro (pure)", () => {
     expect(entitlementsFor(b, new Date(now.getTime() + 2 * DAY)).pro).toBe(false);
   });
 
-  it("keeps Pro layers at 64 until stage C2 is approved; participants are not a plan limit", () => {
+  it("enforces the approved Free and Pro catalog; participants are not a plan limit", () => {
     expect(PRO_LIMITS.layers).toBe(64);
-    expect(FREE_LIMITS).toEqual({ projects: 100, openRooms: 5, collaborators: 50, layers: 64 });
-    expect(PRO_LIMITS).toMatchObject({ projects: 300, openRooms: 15, collaborators: 100 });
+    expect(FREE_LIMITS).toEqual({ projects: 20, openRooms: 2, collaborators: 10, layers: 32 });
+    expect(PRO_LIMITS).toMatchObject({ projects: 300, openRooms: 15, collaborators: 50 });
   });
 });
 
@@ -282,12 +282,13 @@ describe("open rooms per host", () => {
     await roomAction(ada, made[0].id, { action: "settings", name: "Still mine" });
     expect((await Room.findById(made[0].id).lean())?.name).toBe("Still mine");
 
-    for (const r of made.slice(0, 3)) await roomAction(ada, r.id, { action: "end" });
-    expect(await openRooms(ada)).toBe(5);
-    await apiError(newRoom(ada)); // 5 open: still at the Free limit
-    await roomAction(ada, made[3].id, { action: "end" });
-    await newRoom(ada); // 4 open: one more fits
-    expect(await openRooms(ada)).toBe(5);
+    for (const r of made.slice(0, 8 - FREE_LIMITS.openRooms))
+      await roomAction(ada, r.id, { action: "end" });
+    expect(await openRooms(ada)).toBe(FREE_LIMITS.openRooms);
+    await apiError(newRoom(ada)); // At the Free limit
+    await roomAction(ada, made[8 - FREE_LIMITS.openRooms].id, { action: "end" });
+    await newRoom(ada); // Below the Free limit: one more fits
+    expect(await openRooms(ada)).toBe(FREE_LIMITS.openRooms);
   });
 
   it("Pro that ran out by time counts as Free (no write needed)", async () => {
@@ -316,7 +317,7 @@ describe("open rooms per host", () => {
     const first = await newRoom(ada);
     for (let i = 1; i < FREE_LIMITS.openRooms; i++) await newRoom(ada);
     await Room.updateOne({ _id: first.id }, { $set: { status: "ended" } });
-    await newRoom(ada); // back to 5 open
+    await newRoom(ada); // Back at the Free limit
     const err = await apiError(roomAction(ada, first.id, { action: "again" }));
     expect(err.status).toBe(409);
     expect((await Room.findById(first.id).lean())?.status).toBe("ended");
@@ -523,7 +524,7 @@ describe("canvases per owner", () => {
     expect(err.code).toBe("PROJECT_LIMIT_REACHED");
     expect(err.details).toEqual({ limit: FREE_LIMITS.projects, used: 150 });
     expect(err.message).toBe(
-      "You have 150 canvases and your plan allows 100. They all stay, but a new one needs room: delete 51 canvases first.",
+      "You have 150 canvases and your plan allows 20. They all stay, but a new one needs room: delete 131 canvases first.",
     );
     // Nothing removed or locked: every canvas is still there and still the owner's.
     expect(await Project.countDocuments({ ownerId: oid(ada), deletedAt: null })).toBe(3);
@@ -796,7 +797,10 @@ describe("M1: hasPro accepts only a valid Date", () => {
     });
     for (let n = 0; n < FREE_LIMITS.openRooms; n++) await newRoom(ada);
     expect((await apiError(newRoom(ada))).message).toContain(`${FREE_LIMITS.openRooms} open rooms`);
-    expect(await getQuota(ada.id)).toEqual({ used: 100, limit: FREE_LIMITS.projects });
+    expect(await getQuota(ada.id)).toEqual({
+      used: FREE_LIMITS.projects,
+      limit: FREE_LIMITS.projects,
+    });
   });
 });
 
@@ -1082,6 +1086,7 @@ describe("L6: what people are told when there's no room", () => {
 describe("L3: room canvases stay within the room size", () => {
   it("a full started shared room's canvas has 15 collaborators, and nobody leaves after the start", async () => {
     const host = await person("Host");
+    await makePro(host);
     const room = await newRoom(host);
     const guests = [];
     for (let n = 1; n < ROOM_MAX_PARTICIPANTS; n++) {
@@ -1093,12 +1098,108 @@ describe("L3: room canvases stay within the room size", () => {
     const canvasId = (await Room.findById(room.id).lean())!.participants[0].canvasId;
     const canvas = await Project.findById(canvasId).lean();
     expect(canvas!.collaborators).toHaveLength(ROOM_MAX_PARTICIPANTS - 1);
-    expect(canvas!.collaborators.length).toBeLessThan(FREE_LIMITS.collaborators);
+    expect(canvas!.collaborators.length).toBeLessThan(PRO_LIMITS.collaborators);
     // Started rooms never lose people, so the list can't be refilled by leave-and-join.
     expect((await apiError(roomAction(guests[0], room.id, { action: "leave" }))).status).toBe(409);
     expect(
       (await apiError(roomAction(host, room.id, { action: "remove", userId: guests[0].id })))
         .status,
     ).toBe(409);
+  });
+});
+
+describe("sharing uses the owner's plan atomically", () => {
+  it("Pro concurrent additions stop at fifty", async () => {
+    const owner = await person("Pro owner");
+    await makePro(owner);
+    const p = await createProject(owner.id, projectInput());
+    await Project.updateOne(
+      { _id: p.id },
+      {
+        $set: {
+          collaborators: Array.from({ length: 49 }, () => ({
+            userId: new Types.ObjectId(),
+            role: "viewer",
+            addedBy: oid(owner),
+            addedAt: new Date(),
+          })),
+        },
+      },
+    );
+    const guests = await Promise.all([person("First"), person("Second")]);
+    const results = await Promise.allSettled(
+      guests.map((u) =>
+        addRoomCollaborator(new Types.ObjectId(p.id), oid(u), "viewer", oid(owner)),
+      ),
+    );
+    expect(results.filter((r) => r.status === "fulfilled")).toHaveLength(1);
+    expect((await Project.findById(p.id).lean())!.collaborators).toHaveLength(50);
+  });
+
+  it("admission over the Free sharing limit rolls back room membership and the request", async () => {
+    const host = await person("Host");
+    const room = await newRoom(host);
+    for (let i = 0; i < 10; i++) await joinRoom(await person(`Guest${i}`), room.code);
+    await roomAction(host, room.id, { action: "start" });
+    const extra = await person("Extra");
+    await joinRoom(extra, room.code);
+    const before = await Room.findById(room.id).lean();
+    expect(
+      (await apiError(roomAction(host, room.id, { action: "admit", userId: extra.id }))).code,
+    ).toBe("SHARING_LIMIT");
+    const after = await Room.findById(room.id).lean();
+    expect(after!.participants).toEqual(before!.participants);
+    expect(after!.requests).toEqual(before!.requests);
+    expect(after!.rev).toBe(before!.rev);
+  });
+  it("concurrent additions stop at ten for Free, and Pro can share beyond ten", async () => {
+    const owner = await person("Owner");
+    const p = await createProject(owner.id, projectInput());
+    const guests = await Promise.all(Array.from({ length: 12 }, (_, i) => person(`Member${i}`)));
+    const add = (u: CurrentUser) =>
+      addRoomCollaborator(new Types.ObjectId(p.id), oid(u), "viewer", oid(owner));
+    const first = await Promise.allSettled(guests.map(add));
+    expect(first.filter((r) => r.status === "fulfilled")).toHaveLength(10);
+    expect((await Project.findById(p.id).lean())!.collaborators).toHaveLength(10);
+    await makePro(owner);
+    await Promise.all(guests.map(add));
+    expect((await Project.findById(p.id).lean())!.collaborators).toHaveLength(12);
+    await setBillingSnapshot(oid(owner), { plan: "free", proUntil: null });
+    await Promise.all(guests.map(add)); // existing access is idempotent above the Free cap
+    const extra = await person("Extra");
+    expect((await apiError(add(extra))).code).toBe("SHARING_LIMIT");
+    expect((await Project.findById(p.id).lean())!.collaborators).toHaveLength(12);
+  });
+
+  it("refuses a Free room start above the sharing limit without creating partial canvases", async () => {
+    const host = await person("Host");
+    const room = await newRoom(host);
+    for (let i = 0; i < 11; i++) await joinRoom(await person(`Guest${i}`), room.code);
+    expect((await apiError(roomAction(host, room.id, { action: "start" }))).code).toBe(
+      "SHARING_LIMIT",
+    );
+    expect(await Project.countDocuments({ roomId: room.id })).toBe(0);
+    expect((await Room.findById(room.id).lean())!.status).toBe("lobby");
+    expect((await User.findById(host.id).lean())!.projectCount).toBe(0);
+  });
+
+  it("the feature endpoint uses the owner's layer allowance and the viewer's export plan", async () => {
+    const owner = await person("Owner"),
+      viewer = await person("Viewer"),
+      outsider = await person("Outsider");
+    await makePro(owner);
+    const p = await createProject(owner.id, projectInput());
+    await addRoomCollaborator(new Types.ObjectId(p.id), oid(viewer), "viewer", oid(owner));
+    const { GET } = await import("@/app/api/billing/features/route");
+    const read = () =>
+      GET(new Request(`http://localhost/api/billing/features?projectId=${p.id}`), {
+        params: Promise.resolve({}),
+      });
+    currentUser.value = viewer;
+    expect(await (await read()).json()).toEqual({ pro: false, layerLimit: 64 });
+    currentUser.value = outsider;
+    expect((await read()).status).toBe(404);
+    currentUser.value = null;
+    expect((await read()).status).toBe(401);
   });
 });

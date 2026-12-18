@@ -1,3 +1,4 @@
+import { FREE_LIMITS } from "@/lib/billing/plans";
 import { CANVAS_MAX_SIDE } from "@/lib/projects/constants";
 
 /**
@@ -26,7 +27,7 @@ export const SEO_KEYWORDS = [
 export const FAQ: { q: string; a: string }[] = [
   {
     q: "Can I draw online for free?",
-    a: "Yes. CanvasTogether is free: sign in and you get up to 100 canvases of your own, saved to your account.",
+    a: `Yes. CanvasTogether is free: sign in and you get up to ${FREE_LIMITS.projects} canvases of your own, saved to your account.`,
   },
   {
     q: "Do I need to download anything?",
@@ -34,7 +35,7 @@ export const FAQ: { q: string; a: string }[] = [
   },
   {
     q: "How do I draw online with friends?",
-    a: "Start a room and share its 8-character code or link. Up to 16 people can draw live: on one shared canvas, side by side on their own canvases, or in a timed relay game where canvases swap.",
+    a: "Start a room and share its 8-character code or link. Rooms hold up to 16 people (canvas sharing is limited by the owner’s plan): on one shared canvas, side by side on their own canvases, or in a timed relay game where canvases swap.",
   },
   {
     q: "Does it work with a drawing tablet or Apple Pencil?",
