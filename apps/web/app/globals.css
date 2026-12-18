@@ -297,6 +297,12 @@ h3,
     transform: translateY(8px);
   }
 }
+@keyframes toast-out {
+  to {
+    opacity: 0;
+    transform: translateY(4px) scale(0.98);
+  }
+}
 
 /* Range sliders: a chunky pill track with a Midnight thumb (DESIGN.md pills). */
 .dt-range {
@@ -646,4 +652,24 @@ canvas[data-brush-cursor="ring"] {
 }
 .ballot-bump {
   animation: ballot-bump 300ms cubic-bezier(0.3, 0.9, 0.4, 1.2);
+}
+
+/* "Hide tools" in the drawing screen (Tab): everything marked data-chrome fades out and then
+   leaves the tab order and the accessibility tree (visibility). <html data-ui="hidden"> is set
+   before the first paint, so a reload with the tools hidden doesn't flash them. */
+[data-chrome] {
+  transition:
+    opacity 160ms ease-out,
+    visibility 0s linear 0s;
+}
+html[data-ui="hidden"] [data-chrome],
+html[data-ui="hidden"] [data-chrome] * {
+  pointer-events: none;
+}
+html[data-ui="hidden"] [data-chrome] {
+  opacity: 0;
+  visibility: hidden;
+  transition:
+    opacity 140ms ease-in,
+    visibility 0s linear 140ms;
 }

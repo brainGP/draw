@@ -17,7 +17,10 @@ type Toast = {
   kind: "success" | "error";
   message: string;
   action?: { label: string; onClick: () => void };
+  leaving?: boolean;
 };
+
+const TOAST_OUT_MS = 160;
 type ToastApi = {
   success: (message: string, action?: Toast["action"]) => void;
   error: (message: string) => void;
@@ -36,7 +39,11 @@ export function ToastProvider({ children }: { children: ReactNode }) {
   const [toasts, setToasts] = useState<Toast[]>([]);
   const nextId = useRef(1);
 
-  const dismiss = useCallback((id: number) => setToasts((t) => t.filter((x) => x.id !== id)), []);
+  // A dismissed toast fades out (TOAST_OUT_MS) before it leaves the list, instead of vanishing.
+  const dismiss = useCallback((id: number) => {
+    setToasts((list) => list.map((x) => (x.id === id ? { ...x, leaving: true } : x)));
+    setTimeout(() => setToasts((list) => list.filter((x) => x.id !== id)), TOAST_OUT_MS);
+  }, []);
   const push = useCallback(
     (t: Omit<Toast, "id">) => {
       const id = nextId.current++;
@@ -66,7 +73,9 @@ export function ToastProvider({ children }: { children: ReactNode }) {
             role={t.kind === "error" ? "alert" : "status"}
             className={cn(
               "pointer-events-auto flex w-full max-w-sm items-center gap-3 rounded-full bg-midnight py-3 pr-4 pl-5 text-sm font-medium text-paper",
-              "animate-[toast-in_180ms_ease-out]",
+              t.leaving
+                ? "pointer-events-none animate-[toast-out_160ms_ease-in_both]"
+                : "animate-[toast-in_180ms_ease-out]",
             )}
           >
             {t.kind === "error" ? (

@@ -2,13 +2,39 @@
 
 import { X } from "lucide-react";
 import { Dialog as D } from "radix-ui";
-import type { ReactNode } from "react";
+import { createContext, useContext, useState, type ComponentProps, type ReactNode } from "react";
 import { sheetDrag } from "./bottom-sheet";
+import { nextHeld } from "@/lib/ui/held";
 import { cn } from "@/lib/utils";
 import { iconButtonClasses } from "./icon-button";
 import { headingClasses, textClasses } from "./typography";
 
-export const Dialog = D.Root;
+/** Whether the dialog is open (undefined when the dialog keeps its own state). */
+const OpenContext = createContext<boolean | undefined>(undefined);
+
+export function Dialog({ open, ...props }: ComponentProps<typeof D.Root>) {
+  return (
+    <OpenContext value={open}>
+      <D.Root open={open} {...props} />
+    </OpenContext>
+  );
+}
+
+/**
+ * What a dialog shows while it animates closed: the title, description and body it had when
+ * it was last open. Callers often drop the body (or its subject) the moment they close it,
+ * as in `{open && <Form />}` or `project={null}`; without this the sheet would shrink to its
+ * bare heading, or show "undefined", for the length of the closing animation.
+ */
+export function useHeldWhileClosing<T extends Record<string, unknown>>(
+  live: T,
+  open: boolean | undefined,
+): T {
+  const [held, setHeld] = useState(live);
+  const next = nextHeld(held, live, open);
+  if (next !== held) setHeld(next);
+  return open === false ? held : live;
+}
 export const DialogTrigger = D.Trigger;
 export const DialogClose = D.Close;
 
@@ -27,6 +53,8 @@ export function DialogContent({
   /** False for a step that must be finished (no close button, Escape and outside clicks do nothing). */
   dismissible?: boolean;
 }) {
+  const open = useContext(OpenContext);
+  const shown = useHeldWhileClosing({ title, description, children }, open);
   const stay = dismissible ? undefined : (e: Event) => e.preventDefault();
   const drag = dismissible ? sheetDrag : undefined;
   return (
@@ -60,13 +88,13 @@ export function DialogContent({
           className="flex items-start justify-between gap-4 px-6 pt-6 max-sm:touch-pan-x sm:px-8 sm:pt-8"
         >
           <div>
-            <D.Title className={headingClasses("title")}>{title}</D.Title>
-            {description ? (
+            <D.Title className={headingClasses("title")}>{shown.title}</D.Title>
+            {shown.description ? (
               <D.Description className={textClasses({ size: "sm", className: "mt-1" })}>
-                {description}
+                {shown.description}
               </D.Description>
             ) : (
-              <D.Description className="sr-only">{title}</D.Description>
+              <D.Description className="sr-only">{shown.title}</D.Description>
             )}
           </div>
           {dismissible && (
@@ -78,7 +106,7 @@ export function DialogContent({
             </D.Close>
           )}
         </div>
-        <div className="overflow-y-auto px-6 pt-5 pb-6 sm:px-8 sm:pb-8">{children}</div>
+        <div className="overflow-y-auto px-6 pt-5 pb-6 sm:px-8 sm:pb-8">{shown.children}</div>
       </D.Content>
     </D.Portal>
   );

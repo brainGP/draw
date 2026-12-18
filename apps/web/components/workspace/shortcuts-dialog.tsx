@@ -117,6 +117,9 @@ export function ShortcutsDialog({
                 <li className="flex h-9 items-center justify-between">
                   Cancel <Keys combo="esc" dark={false} />
                 </li>
+                <li className="flex h-9 items-center justify-between">
+                  Hide or show the tools <Keys combo="tab" dark={false} />
+                </li>
               </ul>
             </section>
           </div>

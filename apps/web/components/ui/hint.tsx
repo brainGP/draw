@@ -50,15 +50,18 @@ export function useShortcut(id: ShortcutId | undefined): string {
 export function Hint({
   label,
   shortcut,
+  keys,
   side = "bottom",
   children,
 }: {
   label: string;
   shortcut?: ShortcutId;
+  /** Fixed keys to show when the action isn't one of the customisable shortcuts ("tab"). */
+  keys?: string;
   side?: "top" | "bottom" | "left" | "right";
   children: ReactNode;
 }) {
-  const combo = useShortcut(shortcut);
+  const combo = useShortcut(shortcut) || keys || "";
   return (
     <Tooltip.Root>
       <Tooltip.Trigger asChild>{children}</Tooltip.Trigger>

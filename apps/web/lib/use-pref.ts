@@ -1,6 +1,6 @@
 "use client";
 
-import { useSyncExternalStore } from "react";
+import { useCallback, useSyncExternalStore } from "react";
 
 /**
  * A small choice remembered in this browser (localStorage), shared by every component that
@@ -29,9 +29,12 @@ export function usePref<T extends string>(
     },
     () => fallback,
   );
-  const set = (v: T) => {
-    localStorage.setItem(key, v);
-    window.dispatchEvent(new Event(`pref:${key}`));
-  };
+  const set = useCallback(
+    (v: T) => {
+      localStorage.setItem(key, v);
+      window.dispatchEvent(new Event(`pref:${key}`));
+    },
+    [key],
+  );
   return [value, set] as const;
 }

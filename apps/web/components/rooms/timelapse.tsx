@@ -69,15 +69,14 @@ export function TimelapseButton({ look = "pill", className, ...props }: Props) {
         <Clapperboard size={look === "pill" ? 15 : 14} aria-hidden />
         Timelapse
       </button>
-      {open && (
-        <DialogContent
-          title="Timelapse"
-          description={`How ${props.title.replace(/^Your/, "your")} was drawn, sped up.`}
-          className="sm:max-w-2xl"
-        >
-          <TimelapseBody {...props} />
-        </DialogContent>
-      )}
+      {/* The body mounts only while the dialog is open (Radix), so a closed one makes nothing. */}
+      <DialogContent
+        title="Timelapse"
+        description={`How ${props.title.replace(/^Your/, "your")} was drawn, sped up.`}
+        className="sm:max-w-2xl"
+      >
+        <TimelapseBody {...props} />
+      </DialogContent>
     </Dialog>
   );
 }

@@ -62,7 +62,8 @@ export function ExportDialog({
   const [busy, setBusy] = useState(false);
   const [done, setDone] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
-  // Mounted when the dialog opens (see TopBar), so the preview is of the drawing as it is now.
+  // Mounted afresh each time the dialog opens (see TopBar), so the preview is of the drawing
+  // as it is now.
   const [preview] = useState<string | null>(() => studio.previewImage(480));
 
   const download = async () => {

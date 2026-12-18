@@ -3,10 +3,26 @@
 import Link from "next/link";
 import Image from "next/image";
 import { usePlanFeatures } from "@/lib/billing/use-features";
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import {
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type ReactNode,
+} from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import type * as Engine from "@drawtogether/engine";
 import { lockPageGestures } from "@/lib/drawing/browser-quirks";
+import {
+  applyUiVisibility,
+  tabTogglesUi,
+  UI_VISIBILITY_KEY,
+  UI_VISIBILITY_VALUES,
+  type UiVisibility,
+} from "@/lib/drawing/ui-visibility";
+import { usePref } from "@/lib/use-pref";
 import { DropdownMenu, Popover } from "radix-ui";
 import {
   AlertTriangle,
@@ -35,6 +51,8 @@ import {
   Layers,
   Square,
   Download,
+  Eye,
+  EyeOff,
   Maximize,
   Navigation2,
   Pipette,
@@ -201,6 +219,21 @@ export function WorkspaceShell({
   // Tablets (768–1023 px) start with panels tucked away; ≥ 1024 px always shows them.
   const [panelsOpen, setPanelsOpen] = useState(false);
   const brushy = state.tool === "brush" || state.tool === "eraser";
+  // "Hide tools" (the top bar's eye button, or Tab): everything marked data-chrome goes.
+  const [ui, setUi] = usePref<UiVisibility>(UI_VISIBILITY_KEY, "shown", UI_VISIBILITY_VALUES);
+  const uiHidden = ui === "hidden";
+  const toggleUi = () => setUi(uiHidden ? "shown" : "hidden");
+  // Before paint, so a change (another tab, or opening a canvas from the list) never flashes.
+  useLayoutEffect(() => applyUiVisibility(document.documentElement, ui), [ui]);
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.defaultPrevented || !tabTogglesUi(e, document.body)) return;
+      e.preventDefault();
+      setUi(uiHidden ? "shown" : "hidden");
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [uiHidden, setUi]);
 
   // Tell "fit" which screen areas the floating UI covers.
   useEffect(() => {
@@ -208,7 +241,8 @@ export function WorkspaceShell({
       const w = window.innerWidth;
       // The room bar sits under the top bar.
       const top = hasBar ? 130 : 68;
-      if (w < 768) studio.setInsets({ top, right: 8, bottom: 124, left: 8 });
+      if (uiHidden) studio.setInsets({ top, right: 12 + reserveRight, bottom: 12, left: 12 });
+      else if (w < 768) studio.setInsets({ top, right: 8, bottom: 124, left: 8 });
       else
         studio.setInsets({
           top,
@@ -220,7 +254,7 @@ export function WorkspaceShell({
     update();
     window.addEventListener("resize", update);
     return () => window.removeEventListener("resize", update);
-  }, [studio, panelsOpen, hasBar, reserveRight]);
+  }, [studio, panelsOpen, hasBar, reserveRight, uiHidden]);
 
   useEffect(() => {
     const canvas = canvasRef.current!;
@@ -417,6 +451,8 @@ export function WorkspaceShell({
           project={project}
           backHref={room?.backHref}
           showRole={!room}
+          uiHidden={uiHidden}
+          onToggleUi={toggleUi}
         />
         {room?.bar && (
           <div className="pointer-events-none absolute inset-x-3 top-[74px] z-20 flex justify-center">
@@ -428,6 +464,7 @@ export function WorkspaceShell({
         {/* Tool rail: tablet and desktop */}
         <nav
           aria-label="Tools"
+          data-chrome
           className="absolute top-1/2 left-3 z-10 hidden -translate-y-1/2 flex-col items-center gap-1 rounded-full bg-paper p-1.5 md:flex [@media(max-height:560px)]:top-[76px] [@media(max-height:560px)]:translate-y-0 [@media(max-height:560px)]:gap-0"
         >
           {TOOLS.map((t) => (
@@ -466,13 +503,17 @@ export function WorkspaceShell({
         </nav>
 
         {/* Options for the current tool: tablet and desktop */}
-        <div className="pointer-events-none absolute inset-x-[84px] bottom-3 z-10 hidden justify-center min-[1600px]:right-[372px] md:flex lg:right-[332px]">
+        <div
+          data-chrome
+          className="pointer-events-none absolute inset-x-[84px] bottom-3 z-10 hidden justify-center min-[1600px]:right-[372px] md:flex lg:right-[332px]"
+        >
           <ToolOptions studio={studio} state={state} presets={presets} />
         </div>
 
         {/* Panels: right column on large screens (collapsible on tablets) */}
         <aside
           aria-label="Panels"
+          data-chrome
           className={cn(
             "absolute top-20 right-3 bottom-3 z-10 hidden w-[300px] flex-col gap-3 overflow-y-auto overscroll-contain pb-1 min-[1600px]:w-[340px] lg:flex",
             panelsOpen && "md:flex",
@@ -484,6 +525,7 @@ export function WorkspaceShell({
         <button
           type="button"
           onClick={() => setPanelsOpen((v) => !v)}
+          data-chrome
           aria-expanded={panelsOpen}
           aria-label={panelsOpen ? "Hide panels" : "Show panels"}
           className={iconButtonClasses({
@@ -496,14 +538,17 @@ export function WorkspaceShell({
 
         <Notices studio={studio} state={state} project={project} />
         {project.roomId && (
-          <div className="absolute bottom-3 left-3 z-30 max-md:bottom-44">
+          <div data-chrome className="absolute bottom-3 left-3 z-30 max-md:bottom-44">
             <CheckpointDialog project={project} />
           </div>
         )}
         <PerfHud studio={studio} />
 
         {/* Phone: brush strip + bottom dock + sheets */}
-        <div className="absolute inset-x-2 bottom-[max(0.5rem,env(safe-area-inset-bottom))] z-20 flex flex-col gap-2 md:hidden">
+        <div
+          data-chrome
+          className="absolute inset-x-2 bottom-[max(0.5rem,env(safe-area-inset-bottom))] z-20 flex flex-col gap-2 md:hidden"
+        >
           {brushy && !state.readOnly && (
             <div
               data-testid="brush-strip"
@@ -1347,6 +1392,8 @@ function TopBar({
   project,
   backHref = "/canvas",
   showRole = true,
+  uiHidden,
+  onToggleUi,
 }: {
   studio: Studio;
   state: StudioState;
@@ -1354,8 +1401,16 @@ function TopBar({
   backHref?: string;
   /** Rooms show just the name and size (everyone there draws). */
   showRole?: boolean;
+  /** "Hide tools" is on: the rail, options, panels and phone dock are tucked away. */
+  uiHidden: boolean;
+  onToggleUi: () => void;
 }) {
   const [exportOpen, setExportOpen] = useState(false);
+  const [exportSession, setExportSession] = useState(0);
+  const openExport = () => {
+    setExportSession((n) => n + 1);
+    setExportOpen(true);
+  };
   const [keysOpen, setKeysOpen] = useState(false);
   const ready = state.status === "ready";
   // Page-level shortcuts (the studio handles the drawing ones).
@@ -1372,6 +1427,7 @@ function TopBar({
       const id = matchShortcut(comboFromEvent(e), shortcutStore.get());
       if (id === "export" && ready) {
         e.preventDefault();
+        setExportSession((n) => n + 1);
         setExportOpen(true);
       } else if (id === "shortcuts") {
         e.preventDefault();
@@ -1453,10 +1509,26 @@ function TopBar({
           className="max-[400px]:hidden"
         />
         <div className="mx-0.5 h-6 w-px bg-midnight/10" aria-hidden />
+        <Hint label={uiHidden ? "Show tools" : "Hide tools"} keys="tab">
+          <button
+            type="button"
+            aria-label="Hide tools (Tab)"
+            aria-pressed={uiHidden}
+            onClick={onToggleUi}
+            data-testid="toggle-ui"
+            // Its look follows <html data-ui> (CSS), so it's right even before React loads.
+            className={iconButtonClasses({
+              className: "[html[data-ui=hidden]_&]:bg-midnight [html[data-ui=hidden]_&]:text-paper",
+            })}
+          >
+            <EyeOff size={18} aria-hidden className="[html[data-ui=hidden]_&]:hidden" />
+            <Eye size={18} aria-hidden className="[html:not([data-ui=hidden])_&]:hidden" />
+          </button>
+        </Hint>
         <BarButton
           label="Export image"
           shortcut="export"
-          onClick={() => setExportOpen(true)}
+          onClick={openExport}
           disabled={state.status !== "ready"}
           icon={<Download size={18} />}
         />
@@ -1464,7 +1536,10 @@ function TopBar({
       {/* Bottom-left corner, out of the way of drawing (keyboards only: hidden on phones). */}
       {/* Same padding and button size as the tool rail above it. On very short screens the
           rail needs the whole side (the dialog is still on "?"). */}
-      <div className="pointer-events-auto fixed bottom-3 left-3 z-20 rounded-full bg-paper p-1.5 max-md:hidden [@media(max-height:440px)]:hidden">
+      <div
+        data-chrome
+        className="pointer-events-auto fixed bottom-3 left-3 z-20 rounded-full bg-paper p-1.5 max-md:hidden [@media(max-height:440px)]:hidden"
+      >
         <BarButton
           label="Keyboard shortcuts"
           shortcut="shortcuts"
@@ -1474,9 +1549,12 @@ function TopBar({
           icon={<Keyboard size={20} />}
         />
       </div>
-      {keysOpen && <ShortcutsDialog open={keysOpen} onOpenChange={setKeysOpen} />}
-      {exportOpen && (
+      {/* Always mounted, so they animate closed instead of vanishing. Export starts afresh
+          (a new preview of the drawing as it is now) each time it opens. */}
+      <ShortcutsDialog open={keysOpen} onOpenChange={setKeysOpen} />
+      {exportSession > 0 && (
         <ExportDialog
+          key={exportSession}
           open={exportOpen}
           onOpenChange={setExportOpen}
           studio={studio}

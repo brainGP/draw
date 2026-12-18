@@ -4,6 +4,7 @@ import { SITE_DESCRIPTION, SITE_NAME, siteUrl } from "@/lib/site/url";
 import { SEO_KEYWORDS, SEO_TITLE } from "@/lib/site/seo";
 import "./globals.css";
 import { OpenInBrowser } from "@/components/open-in-browser";
+import { UI_VISIBILITY_SCRIPT } from "@/lib/drawing/ui-visibility";
 
 const inter = Inter({ variable: "--font-inter", subsets: ["latin"] });
 // Display face. DESIGN.md names Wallop, a commercial font this project has no licence or file
@@ -48,7 +49,16 @@ export const viewport: Viewport = {
 
 export default function RootLayout({ children }: LayoutProps<"/">) {
   return (
-    <html lang="en" className={`${inter.variable} ${outfit.variable} h-full antialiased`}>
+    // suppressHydrationWarning: the inline script may mark <html> (data-ui) before React loads.
+    <html
+      lang="en"
+      className={`${inter.variable} ${outfit.variable} h-full antialiased`}
+      suppressHydrationWarning
+    >
+      <head>
+        {/* Before the first paint: the drawing screen's "Hide tools" choice (no flash). */}
+        <script dangerouslySetInnerHTML={{ __html: UI_VISIBILITY_SCRIPT }} />
+      </head>
       <body className="flex min-h-full flex-col font-sans">
         {children}
         <OpenInBrowser />
