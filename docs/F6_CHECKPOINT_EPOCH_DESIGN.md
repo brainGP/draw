@@ -1,6 +1,6 @@
 # Manual checkpoint / epoch implementation and rollout
 
-Status: implementation in the uncommitted working tree, default-off pending rollout review. On December 18, 2026 the owner approved manual owner confirmation, fresh undo in the new epoch, old server history retained read-only, old IndexedDB/queued changes retained separately, and no automatic rebase or permanent deletion. Free/default room budgets and the rewrite ceiling stay unchanged. Pro's 8 MB experiment is independent and default-off until measured acceptance gates pass.
+Status: implemented on branch `f6-checkpoint` (not on main), default-off pending rollout review. On December 18, 2026 the owner approved manual owner confirmation, fresh undo in the new epoch, old server history retained read-only, old IndexedDB/queued changes retained separately, and no automatic rebase or permanent deletion. Free/default room budgets and the rewrite ceiling stay unchanged. Pro's 8 MB experiment is independent and default-off until measured acceptance gates pass.
 
 ## Implemented contract
 

@@ -22,7 +22,6 @@ function useAction() {
     try {
       const to = await go();
       // A full navigation is intended (see above).
-      // eslint-disable-next-line @next/next/no-location-assign-relative-destination
       window.location.assign(to);
     } catch (err) {
       setError(err instanceof ApiError ? err.message : "That didn't work. Try again.");

@@ -285,6 +285,10 @@ Every full-artwork load completed in this matrix; the earlier large-mobile load 
 
 Raw evidence: `/tmp/canvastogether-epoch-capacity-clients.json` and matching `.log` (1 audit test PASS, 73.12 s); `/tmp/canvastogether-epoch-capacity-browser.json` and matching `.log`. A passing audit harness means its consistency assertions passed; it does not make a failed performance cell acceptable.
 
+### Latest validation (December 18, branch `f6-checkpoint`)
+
+The owner's full check on the checkpoint branch (`env -u REALTIME_TICKET_SECRET npm run check`): typecheck, lint, Prettier and tests pass; web 715 tests / 69 files, engine 329 / 34, realtime 32. The earlier counts above (web 695, engine 323) predate the checkpoint work. The one lint warning (unused eslint-disable in `billing-buttons.tsx`) has been removed. The checkpoint browser test (`e2e/checkpoint.spec.ts`) and the load harnesses are not part of `npm run check`; run them separately before any rollout review.
+
 ### Release decision and remaining gaps
 
 **Do not enable the 8 MB Pro flag.** The measured accepted p95 gate fails. Manual checkpoint is separately default-off until homogeneous protocol-aware server rollout and review. Neither experiment changes production configuration in this task.
