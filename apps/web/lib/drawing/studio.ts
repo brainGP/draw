@@ -12,6 +12,15 @@ import { acquireRealtime } from "@/lib/realtime/socket";
 import { comboFromEvent, matchShortcut, shortcutStore, type ShortcutId } from "./shortcuts";
 import { decodeImageInBrowser, ImageImportError, placement, prepareImage } from "./image-import";
 import * as Sel from "./selection";
+import {
+  clipboard,
+  clipToken,
+  clipboardHolds,
+  pasteOffset,
+  pasteTargets,
+  type Clip,
+} from "./clipboard";
+import { Pinch, TouchSet, wrapAngle } from "./touch-gesture";
 
 /**
  * Studio: the drawing workspace's controller (client only). It owns the engine objects
@@ -87,6 +96,8 @@ export type StudioState = {
   canRedo: boolean;
   /** Camera scale (canvas px → CSS px). */
   zoom: number;
+  /** View rotation in radians, clockwise, in (-π, π]; 0 = the canvas upright. View only. */
+  rotation: number;
   pressure: "unknown" | "real" | "binary" | "none";
   penNotice: boolean;
   readOnly: boolean;
@@ -123,6 +134,8 @@ export type StudioState = {
   selection: SelectionInfo | null;
   /** What the select tool picks from: every visible, unlocked layer, or the current one. */
   selectScope: "all" | "layer";
+  /** Something has been copied (in this tab) that can be pasted. */
+  canPaste: boolean;
   /** A picture is being prepared to add. */
   importing: boolean;
   /**
@@ -216,14 +229,11 @@ export class Studio {
   private brushSeq = 0;
   private fitted = false;
   private penSeen = false;
-  private touches = new Map<number, { x: number; y: number }>();
-  private gesture: {
-    kind: "pan" | "pinch";
-    startCam: Engine.Camera;
-    startDist: number;
-    startMid: { x: number; y: number };
-    startPt: { x: number; y: number };
-  } | null = null;
+  private touches = new TouchSet();
+  private gesture:
+    | { kind: "pan"; startCam: Engine.Camera; startPt: { x: number; y: number } }
+    | { kind: "pinch"; pinch: Pinch }
+    | null = null;
   private panPointer: number | null = null;
   private thumbTimer: ReturnType<typeof setTimeout> | null = null;
   private thumbDirty = false;
@@ -257,6 +267,7 @@ export class Studio {
       canUndo: false,
       canRedo: false,
       zoom: 1,
+      rotation: 0,
       pressure: "unknown",
       penNotice: false,
       readOnly: viewer,
@@ -273,6 +284,7 @@ export class Studio {
       layerDeleted: null,
       selection: null,
       selectScope: "all",
+      canPaste: clipboard.get() !== null,
       importing: false,
       painting: null,
     };
@@ -315,6 +327,8 @@ export class Studio {
       selectScope: loadSelectScope(),
     });
     this.canvas = canvas;
+    this.set({ canPaste: clipboard.get() !== null });
+    this.cleanups.push(clipboard.subscribe(() => this.set({ canPaste: clipboard.get() !== null })));
     const { project, userId } = this.opts;
     try {
       const engine = await import("@drawtogether/engine");
@@ -1223,11 +1237,36 @@ export class Studio {
     this.setCamera(this.engine.zoomAt(r.camera, { x: v.cssW / 2, y: v.cssH / 2 }, 1 / v.dpr));
   }
 
+  /**
+   * Turns the view by `deg` degrees (positive: clockwise) around its middle, landing on 15°
+   * steps. Only the view turns: the artwork, other people's views and exports don't.
+   */
+  rotateBy(deg: number) {
+    const r = this.renderer;
+    if (!r || !this.engine) return;
+    const v = r.viewport;
+    const next = r.camera.rotation + (deg * Math.PI) / 180;
+    const cam = this.engine.rotateAt(r.camera, { x: v.cssW / 2, y: v.cssH / 2 }, next, true);
+    this.setCamera({ ...cam, rotation: wrapAngle(cam.rotation) });
+  }
+
+  /** Puts the canvas upright again, turning around the view's middle. */
+  resetRotation() {
+    const r = this.renderer;
+    if (!r || !this.engine || r.camera.rotation === 0) return;
+    const v = r.viewport;
+    this.setCamera(this.engine.rotateAt(r.camera, { x: v.cssW / 2, y: v.cssH / 2 }, 0));
+  }
+
   private setCamera(c: Engine.Camera, fromFit = false) {
     if (this.session || this.marquee) this.drawSelectionOverlay();
     if (!fromFit) this.fittedView = false;
     this.renderer?.setCamera(c);
-    if (Math.abs(c.scale - this.state.zoom) > 1e-6) this.set({ zoom: c.scale });
+    const patch: Partial<StudioState> = {};
+    if (Math.abs(c.scale - this.state.zoom) > 1e-6) patch.zoom = c.scale;
+    const rotation = wrapAngle(c.rotation ?? 0);
+    if (Math.abs(rotation - this.state.rotation) > 1e-6) patch.rotation = rotation;
+    if (patch.zoom !== undefined || patch.rotation !== undefined) this.set(patch);
     this.emitView();
   }
 
@@ -1326,10 +1365,49 @@ export class Studio {
     if (e.pointerType === "pen") this.penSeen = true;
     if (this.state.readOnly || this.state.blocked) return false;
     if (this.state.tool !== "brush" && this.state.tool !== "eraser") return false;
+    // The router asks before the studio's own pointerdown runs: note the finger first, so a
+    // finger that was lost earlier can't make this one look like the second of a pinch.
+    if (e.pointerType === "touch") this.noteTouchDown(e);
     if (this.state.spacePan || this.gesture) return false;
     // Palm rejection: once a pen has been used, touch is for gestures only.
     if (e.pointerType === "touch" && (this.penSeen || this.touches.size > 1)) return false;
     return true;
+  }
+
+  /**
+   * Lists a finger that went down on the canvas. A primary touch means no other finger is on
+   * the screen, so fingers still listed were lost (their pointerup went elsewhere or never
+   * came) and are dropped, together with a pinch they were part of.
+   */
+  private noteTouchDown(e: PointerEvent) {
+    if (
+      this.touches.down(e.pointerId, this.local(e), e.isPrimary) &&
+      this.gesture?.kind === "pinch"
+    )
+      this.gesture = null;
+  }
+
+  /** A finger lifted or was cancelled, on the canvas or anywhere else. */
+  private forgetTouch(id: number) {
+    if (!this.touches.up(id)) return;
+    const g = this.gesture;
+    if (g?.kind !== "pinch" || !g.pinch.ids.includes(id)) return;
+    // Two or more fingers left (a third was down): carry on with them from here, no jump.
+    if (this.touches.size >= 2) this.beginPinch();
+    else this.gesture = null;
+  }
+
+  /** No finger is on the canvas any more (the last touch ended): nothing can still be listed. */
+  private forgetAllTouches() {
+    // A finger moving the view (touch after a pen) is one of them.
+    if (this.panPointer !== null && this.touches.has(this.panPointer)) this.endPan();
+    this.touches.clear();
+    if (this.gesture?.kind === "pinch") this.gesture = null;
+  }
+
+  private endPan() {
+    this.panPointer = null;
+    if (this.gesture?.kind === "pan") this.gesture = null;
   }
 
   private local(e: { clientX: number; clientY: number }) {
@@ -1338,16 +1416,32 @@ export class Studio {
   }
 
   private bindGestures(canvas: HTMLCanvasElement) {
+    const capture = (id: number) => {
+      try {
+        canvas.setPointerCapture(id);
+      } catch {
+        /* synthetic, or the pointer is already gone */
+      }
+    };
     const down = (e: PointerEvent) => {
       this.unpickLayer();
       // Starting to draw or move around ends the first-paint cover at once.
       if (this.state.painting) this.endFirstPaint();
-      if (e.pointerType === "touch") this.touches.set(e.pointerId, this.local(e));
-      // Two fingers: cancel any stroke the first finger started and pinch instead.
-      if (e.pointerType === "touch" && this.touches.size === 2) {
-        this.router?.cancel("pinch");
-        this.beginPinch();
-        return;
+      if (e.pointerType === "touch") {
+        this.noteTouchDown(e);
+        // Every finger's pointerup comes back to the canvas, even when it lifts over a
+        // toolbar or panel drawn on top of it.
+        capture(e.pointerId);
+        // Two fingers: cancel any stroke the first finger started and pinch instead. More
+        // fingers join nothing (the pinch keeps its two).
+        if (this.touches.size >= 2) {
+          if (this.gesture?.kind !== "pinch") {
+            this.router?.cancel("pinch");
+            this.beginPinch();
+          }
+          e.preventDefault();
+          return;
+        }
       }
       const panning =
         this.state.tool === "hand" ||
@@ -1356,18 +1450,8 @@ export class Studio {
         (e.pointerType === "touch" && this.penSeen);
       if (panning && this.panPointer === null && !this.gesture) {
         this.panPointer = e.pointerId;
-        this.gesture = {
-          kind: "pan",
-          startCam: this.renderer!.camera,
-          startDist: 0,
-          startMid: { x: 0, y: 0 },
-          startPt: this.local(e),
-        };
-        try {
-          canvas.setPointerCapture(e.pointerId);
-        } catch {
-          /* synthetic */
-        }
+        this.gesture = { kind: "pan", startCam: this.renderer!.camera, startPt: this.local(e) };
+        capture(e.pointerId);
         e.preventDefault();
         return;
       }
@@ -1398,8 +1482,7 @@ export class Studio {
       }
     };
     const move = (e: PointerEvent) => {
-      if (e.pointerType === "touch" && this.touches.has(e.pointerId))
-        this.touches.set(e.pointerId, this.local(e));
+      if (e.pointerType === "touch") this.touches.move(e.pointerId, this.local(e));
       if (this.fillDrag && e.pointerId === this.fillDrag.pointerId) {
         this.moveFill(e);
         return;
@@ -1416,17 +1499,14 @@ export class Studio {
       if (g.kind === "pan" && e.pointerId === this.panPointer) {
         const p = this.local(e);
         this.setCamera(this.engine.panBy(g.startCam, p.x - g.startPt.x, p.y - g.startPt.y));
-      } else if (g.kind === "pinch" && this.touches.size >= 2) {
-        const [a, b] = [...this.touches.values()];
-        const dist = Math.hypot(a.x - b.x, a.y - b.y) || 1;
-        const mid = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
-        const scale = this.engine.clampScale((g.startCam.scale * dist) / g.startDist);
-        const zoomed = this.engine.zoomAt(g.startCam, g.startMid, scale);
-        this.setCamera(this.engine.panBy(zoomed, mid.x - g.startMid.x, mid.y - g.startMid.y));
+      } else if (g.kind === "pinch" && g.pinch.ids.includes(e.pointerId)) {
+        const a = this.touches.get(g.pinch.ids[0]);
+        const b = this.touches.get(g.pinch.ids[1]);
+        if (a && b) this.setCamera(g.pinch.camera(this.engine, a, b));
       }
     };
     const up = (e: PointerEvent) => {
-      this.touches.delete(e.pointerId);
+      if (e.pointerType === "touch") this.forgetTouch(e.pointerId);
       if (this.lasso && e.pointerId === this.lasso.pointerId) {
         if (e.type === "pointerup") this.addLassoPoint(e);
         this.endLasso(e.type === "pointerup");
@@ -1436,11 +1516,7 @@ export class Studio {
         if (e.type === "pointerup") this.moveFill(e);
         this.endFill(e.type === "pointerup");
       }
-      if (this.gesture?.kind === "pinch" && this.touches.size < 2) this.gesture = null;
-      if (e.pointerId === this.panPointer) {
-        this.panPointer = null;
-        this.gesture = null;
-      }
+      if (e.pointerId === this.panPointer) this.endPan();
     };
     const wheel = (e: WheelEvent) => {
       e.preventDefault();
@@ -1456,17 +1532,38 @@ export class Studio {
         this.setCamera(this.engine.panBy(r.camera, -e.deltaX * k, -e.deltaY * k));
       }
     };
+    // A finger's pointerup can land somewhere else (its capture was released mid-gesture, or
+    // the browser retargeted it): the window still hears it. Capture phase, so a handler that
+    // stops propagation on the way can't hide it.
+    const lifted = (e: PointerEvent) => {
+      if (e.target === canvas) return; // the canvas's own handler has it
+      if (e.pointerId === this.panPointer) this.endPan();
+      if (e.pointerType === "touch") this.forgetTouch(e.pointerId);
+    };
+    // Touch events stay with the element a touch started on, whatever pointer capture does:
+    // when none of the canvas's touches is left, no finger can still be listed.
+    const touchEnd = (e: TouchEvent) => {
+      if (e.targetTouches.length === 0 && this.touches.size > 0) this.forgetAllTouches();
+    };
     canvas.addEventListener("pointerdown", down);
     canvas.addEventListener("pointermove", move);
     canvas.addEventListener("pointerup", up);
     canvas.addEventListener("pointercancel", up);
     canvas.addEventListener("wheel", wheel, { passive: false });
+    canvas.addEventListener("touchend", touchEnd, { passive: true });
+    canvas.addEventListener("touchcancel", touchEnd, { passive: true });
+    window.addEventListener("pointerup", lifted, true);
+    window.addEventListener("pointercancel", lifted, true);
     this.cleanups.push(() => {
       canvas.removeEventListener("pointerdown", down);
       canvas.removeEventListener("pointermove", move);
       canvas.removeEventListener("pointerup", up);
       canvas.removeEventListener("pointercancel", up);
       canvas.removeEventListener("wheel", wheel);
+      canvas.removeEventListener("touchend", touchEnd);
+      canvas.removeEventListener("touchcancel", touchEnd);
+      window.removeEventListener("pointerup", lifted, true);
+      window.removeEventListener("pointercancel", lifted, true);
     });
   }
 
@@ -1481,19 +1578,25 @@ export class Studio {
       this.selDrag = null;
       this.selectionChanged();
     }
-    const [a, b] = [...this.touches.values()];
+    const [ia, ib] = this.touches.ids();
+    const a = this.touches.get(ia)!;
+    const b = this.touches.get(ib)!;
     this.panPointer = null;
-    this.gesture = {
-      kind: "pinch",
-      startCam: this.renderer!.camera,
-      startDist: Math.hypot(a.x - b.x, a.y - b.y) || 1,
-      startMid: { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 },
-      startPt: a,
-    };
+    this.gesture = { kind: "pinch", pinch: new Pinch([ia, ib], this.renderer!.camera, a, b) };
+    // Cancelling the first finger's stroke released its capture: take every finger back, so
+    // each lift is seen here wherever it happens.
+    for (const id of this.touches.ids()) {
+      try {
+        this.canvas?.setPointerCapture(id);
+      } catch {
+        /* synthetic, or already gone */
+      }
+    }
   }
 
   /** Runs a shortcut's action; false for ones the page handles (export, shortcut list). */
-  private runShortcut(id: ShortcutId): boolean {
+  /** True: handled (the key's default is stopped); "default": handled, default kept. */
+  private runShortcut(id: ShortcutId): boolean | "default" {
     switch (id) {
       case "undo":
         this.undo();
@@ -1512,6 +1615,15 @@ export class Studio {
         return true;
       case "actualSize":
         this.actualSize();
+        return true;
+      case "rotateLeft":
+        this.rotateBy(-15);
+        return true;
+      case "rotateRight":
+        this.rotateBy(15);
+        return true;
+      case "resetRotation":
+        this.resetRotation();
         return true;
       case "select":
       case "brush":
@@ -1543,6 +1655,25 @@ export class Studio {
         if (!this.session) return false;
         void this.duplicateSelection();
         return true;
+      case "copy":
+        if (!this.session) return false;
+        void this.copySelection();
+        return true;
+      case "cut":
+        if (!this.session || this.state.readOnly) return false;
+        void this.cutSelection();
+        return true;
+      case "paste":
+        // Left to the browser's paste event (it knows what's on the system clipboard: a
+        // picture copied elsewhere is added as an image). Some browsers send none for a page
+        // without a text field: then the selection is pasted from here.
+        if (!clipboard.get() || this.state.readOnly) return false;
+        if (this.pasteFallback) clearTimeout(this.pasteFallback);
+        this.pasteFallback = setTimeout(() => {
+          this.pasteFallback = null;
+          void this.pasteClip();
+        }, 120);
+        return "default";
       case "deleteSelection":
         if (this.session) {
           this.deleteSelection();
@@ -1619,8 +1750,8 @@ export class Studio {
       }
       // Everything else comes from this device's (customisable) shortcuts.
       const id = matchShortcut(comboFromEvent(e), shortcutStore.get());
-      if (!id || !this.runShortcut(id)) return;
-      e.preventDefault();
+      const done = id ? this.runShortcut(id) : false;
+      if (done === true) e.preventDefault();
     };
     const keyup = (e: KeyboardEvent) => {
       if (e.key === " ") this.set({ spacePan: false });
@@ -1979,10 +2110,13 @@ export class Studio {
         return { canvas: c, x: img.x, y: img.y };
       }),
     ).then((previews) => {
-      if (this.session !== session || previews.some((p) => !p)) return;
+      if (this.session !== session) return;
+      // A layer whose preview couldn't be drawn (too big, GPU busy) keeps showing its ops
+      // where they are: better than moving an invisible selection around.
       parts.forEach((part, i) => (part.preview = previews[i]));
+      if (!parts.some((p) => p.preview)) return;
       this.hiddenFor = session;
-      for (const part of parts) r.setHiddenOps(part.layerId, part.ids);
+      for (const part of parts) if (part.preview) r.setHiddenOps(part.layerId, part.ids);
       this.drawSelectionOverlay();
     });
   }
@@ -2098,6 +2232,20 @@ export class Studio {
     if (wrote) {
       this.noteCommit();
       this.refreshDoc();
+      // Put down wholly outside the artboard: nothing is lost (it's kept in the drawing, and
+      // shows again once moved back), but say so, or it looks deleted.
+      const meta = store.meta;
+      const corners = Sel.frameInView(s.base, s.m, Sel.IDENTITY);
+      const out =
+        meta &&
+        (corners.every((p) => p.x <= 0) ||
+          corners.every((p) => p.y <= 0) ||
+          corners.every((p) => p.x >= meta.width) ||
+          corners.every((p) => p.y >= meta.height));
+      if (out)
+        this.set({
+          toolNotice: "That's off the canvas now. It's kept: Select all brings it back.",
+        });
     }
     const finish = () => {
       if (this.settling !== s) return;
@@ -2174,6 +2322,205 @@ export class Studio {
     this.noteCommit();
     this.refreshDoc();
     this.beginSelection(new Map(copies.map((c) => [c.layerId, c.reps.map((r) => r.op.id)])));
+  }
+
+  /* -------------------------------------------------------- copy & paste */
+
+  /** The system clipboard holds this tab's selection marker (false when it couldn't be set). */
+  private clipOnSystem = false;
+  /** Ctrl/⌘+V: pasted from the keyboard if the browser sends no paste event. */
+  private pasteFallback: ReturnType<typeof setTimeout> | null = null;
+
+  /**
+   * Copies the selection as it is now (moved, scaled, turned) to this tab's clipboard; it
+   * stays selected. True when something was copied.
+   */
+  async copySelection(): Promise<boolean> {
+    const s = this.session;
+    const engine = this.engine;
+    const store = this.store;
+    if (!s || !engine || !store) return false;
+    const id = engine.newId();
+    // Mark the system clipboard straight away, while the key press or tap still counts as
+    // the person's own action (browsers refuse clipboard writes later).
+    this.clipOnSystem = false;
+    try {
+      const write = navigator.clipboard?.writeText(clipToken({ id }));
+      if (write) {
+        this.clipOnSystem = true;
+        write.catch(() => (this.clipOnSystem = false));
+      }
+    } catch {
+      /* no clipboard access: Paste in the app still works */
+    }
+    const parts: Clip["parts"] = [];
+    const brushes: Clip["brushes"] = {};
+    const all: Engine.KnownOp[] = [];
+    try {
+      for (const part of s.parts) {
+        let ops = this.knownOps(part.layerId).filter((o) => part.ids.has(o.id));
+        if (!Sel.isIdentity(s.m)) {
+          const reps = await engine.transformOps(ops, s.m, this.transformCtx());
+          for (const r of reps) if (r.brush) brushes[r.brush.hash] = r.brush.params;
+          ops = reps.map((r) => r.op);
+        }
+        for (const o of ops)
+          if (o.k === "stroke" && !brushes[o.brush]) {
+            const b = store.brush(o.brush);
+            if (b) brushes[o.brush] = b;
+          }
+        if (!ops.length) continue;
+        const copied = structuredClone(ops);
+        all.push(...copied);
+        parts.push({ layerId: part.layerId, image: part.image, ops: copied });
+      }
+    } catch (err) {
+      console.error("copy failed", err);
+      this.set({ toolNotice: "Couldn't copy that. Try a smaller selection." });
+      return false;
+    }
+    const b = engine.opsBounds(all);
+    if (!parts.length || !b) return false;
+    clipboard.set({
+      id,
+      canvasId: this.opts.project.id,
+      parts,
+      brushes,
+      bounds: { x: b[0], y: b[1], w: b[2], h: b[3] },
+      pastes: 0,
+    });
+    return true;
+  }
+
+  /** Copies the selection, then removes it (one undo step brings it back). */
+  async cutSelection(): Promise<boolean> {
+    if (this.state.readOnly || !this.session) return false;
+    const session = this.session;
+    if (!(await this.copySelection()) || this.session !== session) return false;
+    this.deleteSelection();
+    return true;
+  }
+
+  /**
+   * The browser's paste (Ctrl/⌘+V, Edit › Paste). True when it was this tab's selection and
+   * was pasted; false leaves the clipboard to others (a picture becomes an image layer).
+   */
+  pasteFromSystem(text: string | null, hasFiles: boolean): boolean {
+    if (this.pasteFallback) clearTimeout(this.pasteFallback);
+    this.pasteFallback = null;
+    const clip = clipboard.get();
+    if (!clip || this.state.readOnly) return false;
+    let holds = clipboardHolds(text, hasFiles, clip);
+    // The marker never reached the system clipboard: what's there may be older than the copy.
+    if (holds === "other" && !hasFiles && !this.clipOnSystem) holds = "unknown";
+    if (holds === "other") return false;
+    void this.pasteClip();
+    return true;
+  }
+
+  /**
+   * Pastes what was copied: on the layers it came from (same canvas) or on the current layer,
+   * a little down and right of the original, or in the middle of the screen when that's out
+   * of view. The copy is selected, ready to be moved. One undo step.
+   */
+  async pasteClip(): Promise<boolean> {
+    const clip = clipboard.get();
+    const engine = this.engine;
+    const store = this.store;
+    const r = this.renderer;
+    const canCommit = this.captureEdit();
+    if (!clip || !engine || !store || !r || !canCommit || this.state.readOnly) return false;
+    if (this.state.tool !== "select") this.setTool("select");
+    if (this.session) await this.commitSelection();
+    if (!canCommit()) return false;
+    const layers = store.layers().map((l) => {
+      const why = this.blockReason(l.id);
+      return { id: l.id, image: l.kind === "image", editable: !why || why === IMAGE_LAYER_BLOCK };
+    });
+    const where = pasteTargets(clip, this.opts.project.id, layers, this.state.activeLayerId);
+    if ("reason" in where) {
+      this.set({ toolNotice: where.reason });
+      return false;
+    }
+    // What's on screen, in canvas px (the view may be turned: its corners' bounds).
+    const c = this.canvas;
+    const corners = c
+      ? [
+          { x: 0, y: 0 },
+          { x: c.clientWidth, y: 0 },
+          { x: c.clientWidth, y: c.clientHeight },
+          { x: 0, y: c.clientHeight },
+        ].map((p) => engine.viewToCanvas(r.camera, p))
+      : [];
+    const xs = corners.map((p) => p.x);
+    const ys = corners.map((p) => p.y);
+    const visible = corners.length
+      ? {
+          x: Math.min(...xs),
+          y: Math.min(...ys),
+          w: Math.max(...xs) - Math.min(...xs),
+          h: Math.max(...ys) - Math.min(...ys),
+        }
+      : { x: 0, y: 0, w: store.meta?.width ?? 0, h: store.meta?.height ?? 0 };
+    const step = Math.max(4, Math.round(16 / (r.camera.scale || 1)));
+    const nth = clip.canvasId === this.opts.project.id ? clip.pastes + 1 : 1;
+    const { dx, dy } = pasteOffset(clip.bounds, visible, nth, step);
+    const ctx: Engine.TransformCtx = {
+      ...this.transformCtx(),
+      brushOf: (h) => store.brush(h) ?? clip.brushes[h],
+    };
+    const copies: { layerId: string; reps: Engine.Replacement[] }[] = [];
+    let skipped = 0;
+    try {
+      for (let i = 0; i < clip.parts.length; i++) {
+        const part = clip.parts[i];
+        const reps = await engine.transformOps(part.ops, [1, 0, 0, 1, dx, dy], ctx, {
+          author: this.opts.userId,
+        });
+        skipped += part.ops.length - reps.length;
+        // Strokes from another canvas bring their brush along.
+        for (const rep of reps)
+          if (rep.op.k === "stroke" && !rep.brush && !store.brush(rep.op.brush)) {
+            const params = clip.brushes[rep.op.brush];
+            if (params) rep.brush = await engine.prepareBrush(params);
+          }
+        copies.push({ layerId: where.targets[i], reps });
+      }
+    } catch (err) {
+      console.error("paste failed", err);
+      this.set({ toolNotice: "Couldn't paste that." });
+      return false;
+    }
+    if (!canCommit()) return false;
+    if (!copies.some((c) => c.reps.length)) {
+      this.set({
+        toolNotice: skipped
+          ? "Fills and pictures can only be pasted on the canvas they came from."
+          : "Nothing to paste.",
+      });
+      return false;
+    }
+    let wrote = false;
+    this.tx((tx) => {
+      for (const c of copies)
+        for (const x of c.reps) tx.addOp(c.layerId, x.op, x.brush ? { brush: x.brush } : {});
+      wrote = true;
+    });
+    if (!wrote) return false;
+    clip.pastes = nth;
+    this.noteCommit();
+    this.refreshDoc();
+    const picked: SelIds = new Map();
+    for (const c of copies) {
+      if (!c.reps.length) continue;
+      picked.set(c.layerId, [...(picked.get(c.layerId) ?? []), ...c.reps.map((x) => x.op.id)]);
+    }
+    this.beginSelection(picked);
+    if (skipped)
+      this.set({
+        toolNotice: "Fills and pictures from another canvas were left out: they stay on their own.",
+      });
+    return true;
   }
 
   /**
@@ -2897,6 +3244,18 @@ export class Studio {
           y: h.y + b.top,
         }));
       },
+      /** Each selected layer's preview area (canvas px), or null while it's being drawn. */
+      selectionPreview: () =>
+        this.session?.parts.map((p) =>
+          p.preview
+            ? {
+                x: p.preview.x,
+                y: p.preview.y,
+                w: p.preview.canvas.width,
+                h: p.preview.canvas.height,
+              }
+            : null,
+        ) ?? [],
       /** Where canvas pixel (x, y) is on screen (client px). */
       toClient: (x: number, y: number) => {
         const r = this.renderer;

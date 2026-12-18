@@ -38,9 +38,60 @@ export function tilesInRect(
   };
 }
 
+/**
+ * The pixel area a selection preview covers: the union of `rects`, rounded out to whole
+ * pixels and kept within the pasteboard around the canvas (one canvas size on every side), or
+ * null when nothing is left. Unlike the canvas's own tiles this runs past the canvas edges, so
+ * something moved off the artboard can still be shown (and brought back) while it's selected.
+ */
+export function previewArea(
+  rects: Iterable<{ x: number; y: number; w: number; h: number }>,
+  canvasW: number,
+  canvasH: number,
+): { x: number; y: number; w: number; h: number } | null {
+  let x0 = Infinity;
+  let y0 = Infinity;
+  let x1 = -Infinity;
+  let y1 = -Infinity;
+  for (const r of rects) {
+    if (!(r.w > 0 && r.h > 0)) continue;
+    x0 = Math.min(x0, r.x);
+    y0 = Math.min(y0, r.y);
+    x1 = Math.max(x1, r.x + r.w);
+    y1 = Math.max(y1, r.y + r.h);
+  }
+  x0 = Math.max(-canvasW, Math.floor(x0));
+  y0 = Math.max(-canvasH, Math.floor(y0));
+  x1 = Math.min(2 * canvasW, Math.ceil(x1));
+  y1 = Math.min(2 * canvasH, Math.ceil(y1));
+  if (!(x1 > x0 && y1 > y0)) return null;
+  return { x: x0, y: y0, w: x1 - x0, h: y1 - y0 };
+}
+
+/** Tiles (any, also outside the canvas) that intersect a rectangle, or null when it's empty. */
+export function tilesCovering(r: { x: number; y: number; w: number; h: number }): TileRange | null {
+  if (!(r.w > 0 && r.h > 0)) return null;
+  return {
+    tx0: Math.floor(r.x / TILE_SIZE),
+    ty0: Math.floor(r.y / TILE_SIZE),
+    tx1: Math.ceil((r.x + r.w) / TILE_SIZE) - 1,
+    ty1: Math.ceil((r.y + r.h) / TILE_SIZE) - 1,
+  };
+}
+
 export function* eachTile(r: TileRange | null): Generator<[number, number]> {
   if (!r) return;
   for (let ty = r.ty0; ty <= r.ty1; ty++) for (let tx = r.tx0; tx <= r.tx1; tx++) yield [tx, ty];
+}
+
+/** The overlap of two rectangles (w or h ≤ 0 when they don't meet). */
+export function intersectRect(
+  a: { x: number; y: number; w: number; h: number },
+  b: { x: number; y: number; w: number; h: number },
+) {
+  const x = Math.max(a.x, b.x);
+  const y = Math.max(a.y, b.y);
+  return { x, y, w: Math.min(a.x + a.w, b.x + b.w) - x, h: Math.min(a.y + a.h, b.y + b.h) - y };
 }
 
 export const rectsIntersect = (

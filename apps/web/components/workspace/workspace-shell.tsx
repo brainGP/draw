@@ -15,8 +15,11 @@ import {
   Brush,
   Check,
   ChevronUp,
+  ClipboardPaste,
   Ellipsis,
   Copy,
+  CopyPlus,
+  Scissors,
   ImagePlus,
   RotateCcw,
   RotateCw,
@@ -32,6 +35,7 @@ import {
   Square,
   Download,
   Maximize,
+  Navigation2,
   Pipette,
   Redo2,
   SlidersHorizontal,
@@ -274,6 +278,11 @@ export function WorkspaceShell({
       )
         return;
       const file = [...(e.clipboardData?.files ?? [])].find((f) => f.type.startsWith("image/"));
+      // Something copied with the select tool (Ctrl/⌘+C) is pasted as it was drawn.
+      if (studio.pasteFromSystem(e.clipboardData?.getData("text/plain") ?? null, !!file)) {
+        e.preventDefault();
+        return;
+      }
       if (!file) return;
       e.preventDefault();
       void studio.importImage(file);
@@ -668,7 +677,7 @@ function ToolOptions({
       : state.tool === "eyedropper"
         ? "Click to pick a colour · Alt+click for the second colour"
         : state.tool === "hand"
-          ? "Drag to move the view · pinch or ⌘+scroll to zoom"
+          ? "Drag to move · pinch or ⌘+scroll to zoom · twist to turn"
           : null;
   if (state.readOnly) return null;
   return (
@@ -804,30 +813,54 @@ function SelectOptions({
         </span>
       )}
       <span className="flex min-w-0 items-center gap-0.5">
+        {!compact && (
+          <>
+            <IconAction
+              label="Flip horizontally"
+              onClick={() => studio.flipSelection("h")}
+              className={btn}
+            >
+              <ArrowLeftRight size={18} />
+            </IconAction>
+            <IconAction
+              label="Flip vertically"
+              onClick={() => studio.flipSelection("v")}
+              className={btn}
+            >
+              <ArrowUpDown size={18} />
+            </IconAction>
+            <IconAction
+              label="Rotate 90°"
+              onClick={() => studio.rotateSelection(90)}
+              className={btn}
+            >
+              <RotateCw size={18} />
+            </IconAction>
+            <IconAction
+              label="Duplicate"
+              shortcut="duplicate"
+              onClick={() => void studio.duplicateSelection()}
+              className={btn}
+            >
+              <CopyPlus size={18} />
+            </IconAction>
+          </>
+        )}
         <IconAction
-          label="Flip horizontally"
-          onClick={() => studio.flipSelection("h")}
-          className={btn}
-        >
-          <ArrowLeftRight size={18} />
-        </IconAction>
-        <IconAction
-          label="Flip vertically"
-          onClick={() => studio.flipSelection("v")}
-          className={btn}
-        >
-          <ArrowUpDown size={18} />
-        </IconAction>
-        <IconAction label="Rotate 90°" onClick={() => studio.rotateSelection(90)} className={btn}>
-          <RotateCw size={18} />
-        </IconAction>
-        <IconAction
-          label="Duplicate"
-          shortcut="duplicate"
-          onClick={() => void studio.duplicateSelection()}
+          label="Copy"
+          shortcut="copy"
+          onClick={() => void studio.copySelection()}
           className={btn}
         >
           <Copy size={18} />
+        </IconAction>
+        <IconAction
+          label="Cut"
+          shortcut="cut"
+          onClick={() => void studio.cutSelection()}
+          className={btn}
+        >
+          <Scissors size={18} />
         </IconAction>
         <IconAction
           label="Delete"
@@ -837,6 +870,51 @@ function SelectOptions({
         >
           <Trash size={18} />
         </IconAction>
+        {compact && (
+          // Phones: the rest behind one button, so Cancel and Done keep their room.
+          <DropdownMenu.Root modal={false}>
+            <DropdownMenu.Trigger asChild>
+              <button
+                type="button"
+                aria-label="More for the selection"
+                data-testid="selection-more"
+                className={btn}
+              >
+                <Ellipsis size={18} />
+              </button>
+            </DropdownMenu.Trigger>
+            <DropdownMenu.Portal>
+              <DropdownMenu.Content
+                side="top"
+                align="end"
+                sideOffset={6}
+                collisionPadding={12}
+                className={menuClasses.content}
+              >
+                <MenuItem
+                  label="Flip horizontally"
+                  icon={<ArrowLeftRight size={15} />}
+                  onSelect={() => studio.flipSelection("h")}
+                />
+                <MenuItem
+                  label="Flip vertically"
+                  icon={<ArrowUpDown size={15} />}
+                  onSelect={() => studio.flipSelection("v")}
+                />
+                <MenuItem
+                  label="Rotate 90°"
+                  icon={<RotateCw size={15} />}
+                  onSelect={() => studio.rotateSelection(90)}
+                />
+                <MenuItem
+                  label="Duplicate"
+                  icon={<CopyPlus size={15} />}
+                  onSelect={() => void studio.duplicateSelection()}
+                />
+              </DropdownMenu.Content>
+            </DropdownMenu.Portal>
+          </DropdownMenu.Root>
+        )}
       </span>
       <span className="flex-1" />
       <button
@@ -869,6 +947,16 @@ function SelectOptions({
         )}
       </p>
       <ScopeSwitch studio={studio} state={state} />
+      {state.canPaste && !state.readOnly && (
+        <IconAction
+          label="Paste"
+          shortcut="paste"
+          onClick={() => void studio.pasteClip()}
+          className={btn}
+        >
+          <ClipboardPaste size={18} />
+        </IconAction>
+      )}
       <button
         type="button"
         onClick={() => studio.selectAll()}
@@ -1043,7 +1131,9 @@ function CanvasMenu({
           collisionPadding={12}
           aria-label="Canvas actions"
           data-testid="canvas-menu"
-          className={menuClasses.content}
+          // A long menu (a selection's) opened low on a short screen scrolls instead of running
+          // off the bottom, where its last items couldn't be reached.
+          className={`${menuClasses.content} max-h-(--radix-dropdown-menu-content-available-height) overflow-y-auto overscroll-contain`}
         >
           {sel ? (
             <>
@@ -1081,8 +1171,21 @@ function CanvasMenu({
               />
               <DropdownMenu.Separator className={menuClasses.separator} />
               <MenuItem
-                label="Duplicate"
+                label="Copy"
                 icon={<Copy size={15} />}
+                shortcut="copy"
+                onSelect={() => void studio.copySelection()}
+                testId="menu-copy"
+              />
+              <MenuItem
+                label="Cut"
+                icon={<Scissors size={15} />}
+                shortcut="cut"
+                onSelect={() => void studio.cutSelection()}
+              />
+              <MenuItem
+                label="Duplicate"
+                icon={<CopyPlus size={15} />}
                 shortcut="duplicate"
                 onSelect={() => void studio.duplicateSelection()}
               />
@@ -1126,6 +1229,16 @@ function CanvasMenu({
                 onSelect={() => studio.selectAll()}
                 testId="menu-select-all"
               />
+              {state.canPaste && (
+                <MenuItem
+                  label="Paste"
+                  icon={<ClipboardPaste size={15} />}
+                  shortcut="paste"
+                  disabled={ro}
+                  onSelect={() => void studio.pasteClip()}
+                  testId="menu-paste"
+                />
+              )}
               <MenuItem
                 label="Delete layer"
                 icon={<Trash size={15} />}
@@ -1303,6 +1416,22 @@ function TopBar({
           icon={<Redo2 size={18} />}
         />
         <div className="mx-0.5 h-6 w-px bg-midnight/10" aria-hidden />
+        {Math.abs(state.rotation) > 1e-3 && (
+          <BarButton
+            label={`Straighten view (turned ${Math.round((state.rotation * 180) / Math.PI)}°)`}
+            shortcut="resetRotation"
+            testId="reset-rotation"
+            onClick={() => studio.resetRotation()}
+            icon={
+              // Points where the top of the canvas is now.
+              <Navigation2
+                size={18}
+                aria-hidden
+                style={{ transform: `rotate(${state.rotation}rad)` }}
+              />
+            }
+          />
+        )}
         <ZoomMenu studio={studio} state={state} />
         <BarButton
           label="Fit to screen"
@@ -1350,12 +1479,17 @@ function TopBar({
 
 function ZoomMenu({ studio, state }: { studio: Studio; state: StudioState }) {
   const presets = [0.25, 0.5, 1, 2, 4];
+  const turned = Math.abs(state.rotation) > 1e-3;
   return (
     <DropdownMenu.Root>
       <DropdownMenu.Trigger
         aria-label="Zoom"
         data-testid="zoom-level"
-        className="h-10 min-w-14 rounded-full px-2.5 text-[13px] font-semibold tabular-nums hover:bg-daylight"
+        className={cn(
+          "h-10 min-w-14 rounded-full px-2.5 text-[13px] font-semibold tabular-nums hover:bg-daylight",
+          // Phones: while the view is turned, the straighten button takes this place.
+          turned && "max-[400px]:hidden",
+        )}
       >
         {Math.round(state.zoom * 100)}%
       </DropdownMenu.Trigger>
@@ -1390,6 +1524,33 @@ function ZoomMenu({ studio, state }: { studio: Studio; state: StudioState }) {
             <span className="flex-1">Actual pixels</span>
             <kbd className="text-paper/60">⌘1</kbd>
           </DropdownMenu.Item>
+          <DropdownMenu.Separator className={menuClasses.separator} />
+          <DropdownMenu.Item
+            className={menuClasses.item}
+            onSelect={(e) => {
+              e.preventDefault();
+              studio.rotateBy(-15);
+            }}
+          >
+            <RotateCcw size={15} aria-hidden /> <span className="flex-1">Turn left 15°</span>
+            <kbd className="text-paper/60">4</kbd>
+          </DropdownMenu.Item>
+          <DropdownMenu.Item
+            className={menuClasses.item}
+            onSelect={(e) => {
+              e.preventDefault();
+              studio.rotateBy(15);
+            }}
+          >
+            <RotateCw size={15} aria-hidden /> <span className="flex-1">Turn right 15°</span>
+            <kbd className="text-paper/60">6</kbd>
+          </DropdownMenu.Item>
+          {turned && (
+            <DropdownMenu.Item className={menuClasses.item} onSelect={() => studio.resetRotation()}>
+              <span className="flex-1">Straighten</span>
+              <kbd className="text-paper/60">5</kbd>
+            </DropdownMenu.Item>
+          )}
           <DropdownMenu.Separator className={menuClasses.separator} />
           {presets.map((z) => (
             <DropdownMenu.Item

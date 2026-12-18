@@ -40,6 +40,9 @@ import {
   TILE_SIZE,
   TILES_PER_PAGE,
   tilesInRect,
+  intersectRect,
+  previewArea,
+  tilesCovering,
   TileResidency,
   type TileRange,
 } from "./tiles";
@@ -722,7 +725,8 @@ export class Renderer {
 
   /**
    * Some ops of a layer rendered on their own, at canvas resolution, as premultiplied RGBA8
-   * (top-left origin) covering their bounds clipped to the canvas. For previews of a
+   * (top-left origin) covering their bounds, also past the canvas edges (within one canvas
+   * size of it). For previews of a
    * selection being moved. Resolves null when the renderer can't draw or nothing shows.
    */
   async renderOps(
@@ -739,29 +743,17 @@ export class Renderer {
       (h) => store.brush(h),
     );
     if (!plan.sources.length) return null;
-    const W = this.meta.width;
-    const H = this.meta.height;
-    let x0 = Infinity;
-    let y0 = Infinity;
-    let x1 = -Infinity;
-    let y1 = -Infinity;
-    for (const s of plan.sources) {
-      x0 = Math.min(x0, s.x);
-      y0 = Math.min(y0, s.y);
-      x1 = Math.max(x1, s.x + s.w);
-      y1 = Math.max(y1, s.y + s.h);
-    }
-    x0 = Math.max(0, Math.floor(x0));
-    y0 = Math.max(0, Math.floor(y0));
-    x1 = Math.min(W, Math.ceil(x1));
-    y1 = Math.min(H, Math.ceil(y1));
-    if (x1 <= x0 || y1 <= y0) return null;
-    const w = x1 - x0;
-    const h = y1 - y0;
+    // Past the canvas edges too: a selection moved partly (or wholly) off the artboard is
+    // still shown on the pasteboard while it's being moved, and comes back whole.
+    const area = previewArea(plan.sources, this.meta.width, this.meta.height);
+    if (!area) return null;
+    const { x: x0, y: y0, w, h } = area;
+    const x1 = x0 + w;
+    const y1 = y0 + h;
     if (w * h > (opts.maxPixels ?? 16_777_216)) return null;
     const tileSources = new Map<string, { tx: number; ty: number; srcs: RenderSource[] }>();
     for (const src of plan.sources) {
-      for (const [tx, ty] of eachTile(tilesInRect(src, W, H))) {
+      for (const [tx, ty] of eachTile(tilesCovering(intersectRect(src, area)))) {
         const k = tileKey(tx, ty);
         let e = tileSources.get(k);
         if (!e) tileSources.set(k, (e = { tx, ty, srcs: [] }));

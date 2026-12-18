@@ -117,8 +117,11 @@ export class InputRouter {
     if (this.pointerId !== null) {
       // The same mouse/pen pressing again: its pointerup was never delivered (released outside
       // the window, the OS took the pointer). Keep that stroke as drawn instead of joining the
-      // new one onto it.
-      if (e.pointerId !== this.pointerId || e.pointerType === "touch") return;
+      // new one onto it. A touch gets a new pointerId per finger; a *primary* touch means no
+      // other finger is on the screen, so a touch stroke still open had lost its pointerup too.
+      const sameDevice = e.pointerId === this.pointerId && e.pointerType !== "touch";
+      const lostTouch = e.pointerType === "touch" && this.pointerType === "touch" && e.isPrimary;
+      if (!sameDevice && !lostTouch) return;
       this.recovered ??= "missed-pointerup";
       this.finish();
     }

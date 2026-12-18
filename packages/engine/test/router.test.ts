@@ -172,6 +172,32 @@ describe("InputRouter: discards and late signals", () => {
     ]);
   });
 
+  it("a touch stroke whose pointerup was lost ends when the next first finger goes down", () => {
+    const { ev, results } = setup();
+    const touch = { pointerType: "touch", pressure: 0.5 };
+    ev("pointerdown", { ...touch, pointerId: 7 });
+    ev("pointermove", { ...touch, pointerId: 7, clientX: 150 });
+    // Lifted over a toolbar: no pointerup reached the canvas.
+    ev("pointerdown", { ...touch, pointerId: 8, clientX: 400 }); // primary: no finger is down
+    ev("pointermove", { ...touch, pointerId: 8, clientX: 450 });
+    ev("pointerup", { ...touch, pointerId: 8, clientX: 450, buttons: 0 });
+    expect(results.map((r) => [r.committed, r.recovered])).toEqual([
+      [true, "missed-pointerup"],
+      [true, undefined],
+    ]);
+  });
+
+  it("a second finger (not primary) never ends or joins the first finger's stroke", () => {
+    const { ev, results } = setup();
+    const touch = { pointerType: "touch", pressure: 0.5 };
+    ev("pointerdown", { ...touch, pointerId: 7 });
+    ev("pointerdown", { ...touch, pointerId: 8, isPrimary: false, clientX: 400 });
+    ev("pointermove", { ...touch, pointerId: 8, isPrimary: false, clientX: 450 });
+    ev("pointermove", { ...touch, pointerId: 7, clientX: 150 });
+    ev("pointerup", { ...touch, pointerId: 7, clientX: 150, buttons: 0 });
+    expect(results).toEqual([{ committed: true, opIds: ["op2"], pointerType: "touch" }]);
+  });
+
   it("commits back-to-back strokes", () => {
     const { stroke, results } = setup();
     for (let i = 0; i < 20; i++) stroke(i * 5);

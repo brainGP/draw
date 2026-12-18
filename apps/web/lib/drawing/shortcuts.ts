@@ -26,12 +26,18 @@ export type ShortcutId =
   | "importImage"
   | "selectAll"
   | "duplicate"
+  | "copy"
+  | "cut"
+  | "paste"
   | "deleteSelection"
   | "deleteLayer"
   | "zoomIn"
   | "zoomOut"
   | "fit"
   | "actualSize"
+  | "rotateLeft"
+  | "rotateRight"
+  | "resetRotation"
   | "export"
   | "shortcuts";
 
@@ -55,6 +61,9 @@ export const SHORTCUTS: readonly ShortcutDef[] = [
   { id: "redo", label: "Redo", group: "Edit", defaults: ["mod+shift+z", "mod+y"] },
   { id: "selectAll", label: "Select all on the layer", group: "Selection", defaults: ["mod+a"] },
   { id: "duplicate", label: "Duplicate selection", group: "Selection", defaults: ["mod+d"] },
+  { id: "copy", label: "Copy selection", group: "Selection", defaults: ["mod+c"] },
+  { id: "cut", label: "Cut selection", group: "Selection", defaults: ["mod+x"] },
+  { id: "paste", label: "Paste", group: "Selection", defaults: ["mod+v"] },
   {
     id: "deleteSelection",
     label: "Delete selection (or the layer picked in Layers)",
@@ -77,6 +86,10 @@ export const SHORTCUTS: readonly ShortcutDef[] = [
   { id: "zoomOut", label: "Zoom out", group: "View", defaults: ["mod+-"] },
   { id: "fit", label: "Fit to screen", group: "View", defaults: ["mod+0"] },
   { id: "actualSize", label: "Actual size (100%)", group: "View", defaults: ["mod+1"] },
+  // Krita's keys for turning the view (4 and 6 turn, 5 straightens).
+  { id: "rotateLeft", label: "Turn view left 15°", group: "View", defaults: ["4"] },
+  { id: "rotateRight", label: "Turn view right 15°", group: "View", defaults: ["6"] },
+  { id: "resetRotation", label: "Straighten view", group: "View", defaults: ["5"] },
   { id: "shortcuts", label: "Keyboard shortcuts", group: "View", defaults: ["?"] },
 ];
 

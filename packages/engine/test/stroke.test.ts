@@ -149,6 +149,32 @@ describe("StrokeFilter", () => {
     expect(196 - z.x[z.n - 1]).toBeCloseTo(10, 5);
   });
 
+  it("smoothing alone: the stroke still ends where the pen lifted", () => {
+    // A quick flick: one-euro smoothing trails the pen, so without a catch-up tail the ink
+    // stopped short of the lift point.
+    const pts = Array.from({ length: 12 }, (_, i) => [i * 12, i * 3, i * 8]);
+    const { f, out } = run(0.5, 0, pts);
+    const short = Math.hypot(132 - out.x[out.n - 1], 33 - out.y[out.n - 1]);
+    expect(short).toBeGreaterThan(2);
+    f.finish(out);
+    expect(out.x[out.n - 1]).toBeCloseTo(132, 6);
+    expect(out.y[out.n - 1]).toBeCloseTo(33, 6);
+    // The tail is evenly spaced and keeps the last pressure.
+    expect(out.pressure![out.n - 1]).toBeCloseTo(0.5, 3);
+    const n = out.n;
+    f.finish(out); // a second finish adds nothing
+    expect(out.n).toBe(n);
+  });
+
+  it("smoothing and stabilizer off: finish adds no tail", () => {
+    const { f, out } = run(0, 0, [
+      [0, 0, 0],
+      [10, 0, 8],
+    ]);
+    f.finish(out);
+    expect(out.n).toBe(2);
+  });
+
   it("stabilizer: movement inside the string emits nothing", () => {
     const { out } = run(0, 1, [
       [0, 0, 0],

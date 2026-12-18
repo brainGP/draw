@@ -50,6 +50,8 @@ class OneEuro {
 export const MAX_STABILIZER_PX = 40;
 /** Catch-up tail step on pointerup, canvas px. */
 const CATCHUP_STEP = 2;
+/** A tail shorter than this (canvas px) isn't drawn: it can't show and only adds a sample. */
+const MIN_CATCHUP = 0.05;
 
 export type FilterSettings = {
   /** 0–1 (BrushParams.smoothing). */
@@ -73,8 +75,6 @@ export class StrokeFilter {
   private bx = 0;
   private by = 0;
   private p = 0;
-  private penX = 0;
-  private penY = 0;
   private penP = 0;
   private tx = 0;
   private ty = 0;
@@ -148,8 +148,6 @@ export class StrokeFilter {
     // Light pressure filter: driver pressure is jittery at low force.
     const a = 1 - 0.5 * this.smoothing;
     this.p = this.started ? this.p + a * (pressure - this.p) : pressure;
-    this.penX = sx;
-    this.penY = sy;
     this.penP = this.p;
     this.tx = v[3];
     this.ty = v[4];
@@ -192,20 +190,26 @@ export class StrokeFilter {
     out.pushSlot(o);
   }
 
-  /** On pointerup: the stabilized brush catches up to the pen (Engine §4.3 step 3). */
+  /**
+   * On pointerup: the brush catches up to where the pen actually lifted (Engine §4.3 step 3).
+   * Both the stabilizer's string and the one-euro smoothing leave the brush behind the pen, so
+   * the tail runs to the last raw sample, not the filtered one: a quick flick with smoothing on
+   * otherwise ended a few px short of where it was drawn.
+   */
   finish(out: SampleBuffer) {
-    if (!this.started || this.radius <= 0) return;
-    const dx = this.penX - this.bx;
-    const dy = this.penY - this.by;
+    if (!this.started) return;
+    const dx = this.lastRawX - this.bx;
+    const dy = this.lastRawY - this.by;
     const d = Math.sqrt(dx * dx + dy * dy);
+    if (d < MIN_CATCHUP) return;
     const steps = Math.ceil(d / CATCHUP_STEP);
     for (let i = 1; i <= steps; i++) {
       const f = i / steps;
       this.p = this.penP;
       this.emit(out, this.bx + dx * f, this.by + dy * f);
     }
-    this.bx = this.penX;
-    this.by = this.penY;
+    this.bx = this.lastRawX;
+    this.by = this.lastRawY;
   }
 }
 

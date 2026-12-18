@@ -130,6 +130,10 @@ test("select: drag a box, move, scale and turn; Done is one undo step; Escape ca
   await page.keyboard.press("ControlOrMeta+a");
   await expect(page.getByText("1 selected")).toBeVisible();
   await page.mouse.click(p.x, p.y, { button: "right" });
+  // The selection's menu is long: it stays on screen (scrolling if it must).
+  const menuBox = (await page.getByTestId("canvas-menu").boundingBox())!;
+  expect(menuBox.y).toBeGreaterThanOrEqual(0);
+  expect(menuBox.y + menuBox.height).toBeLessThanOrEqual(800);
   await page.getByTestId("menu-delete").click();
   await expect.poll(() => handle<number>(page, "opCount")).toBe(0);
   await page.getByRole("button", { name: /^Undo/ }).click();
@@ -242,4 +246,103 @@ test("an image is its own layer: not drawn on, moved and turned, kept after relo
       timeout: 15_000,
     })
     .toBe(true);
+});
+
+test("a selection moved off the canvas stays whole: put down there, picked up and brought back", async ({
+  page,
+  makeUser,
+  signIn,
+  seedProject,
+}) => {
+  const ada = await makeUser("Ada");
+  const id = await seedProject(ada, { name: "Off canvas", canvasWidth: 800, canvasHeight: 600 });
+  await signIn(page, ada);
+  await open(page, id);
+  await page.getByTestId("brush-menu").filter({ visible: true }).click();
+  await page.getByRole("menuitem", { name: /^Pens & ink/ }).click();
+  await page.getByRole("menuitem", { name: /^Ink pen/ }).click();
+  await page.getByRole("slider", { name: /Size/ }).fill(String(Math.sqrt(16)));
+  await drag(page, [100, 300], [300, 300], 20);
+  await expect.poll(() => handle<number>(page, "opCount")).toBe(1);
+
+  // Move it 230 px left, so most of it hangs off the canvas, and put it down.
+  await page.keyboard.press("v");
+  await drag(page, [80, 250], [320, 350]);
+  await expect(page.getByText("1 selected")).toBeVisible();
+  await drag(page, [200, 300], [-30, 300]);
+  await done(page).click();
+  await expect.poll(async () => near(await colour(page, 30, 300), INK)).toBe(true);
+
+  // Picked up again, its preview covers the part off the canvas too (it was cut at x = 0,
+  // so bringing it back showed nothing there until Done).
+  await page.keyboard.press("ControlOrMeta+a");
+  await expect(page.getByText("1 selected")).toBeVisible();
+  await expect
+    .poll(async () => (await handle<({ x: number } | null)[]>(page, "selectionPreview"))[0]?.x ?? 0)
+    .toBeLessThan(-100);
+  await drag(page, [30, 300], [260, 300]);
+  await done(page).click();
+  await expect.poll(async () => near(await colour(page, 120, 300), INK)).toBe(true);
+  expect(near(await colour(page, 280, 300), INK)).toBe(true);
+  expect(await handle<number>(page, "opCount")).toBe(1);
+});
+
+test("copy, cut and paste a selection: keyboard and menu", async ({
+  page,
+  makeUser,
+  signIn,
+  seedProject,
+}) => {
+  const ada = await makeUser("Ada");
+  const id = await seedProject(ada, { name: "Clipboard", canvasWidth: 800, canvasHeight: 600 });
+  await signIn(page, ada);
+  await open(page, id);
+  await page.getByTestId("brush-menu").filter({ visible: true }).click();
+  await page.getByRole("menuitem", { name: /^Pens & ink/ }).click();
+  await page.getByRole("menuitem", { name: /^Ink pen/ }).click();
+  await page.getByRole("slider", { name: /Size/ }).fill(String(Math.sqrt(16)));
+  await drag(page, [100, 300], [300, 300], 20);
+  await expect.poll(() => handle<number>(page, "opCount")).toBe(1);
+
+  // Select, copy, let go; paste: a copy, selected, a little down and right of the original.
+  await page.keyboard.press("v");
+  await drag(page, [80, 250], [320, 350]);
+  await expect(page.getByText("1 selected")).toBeVisible();
+  await page.keyboard.press("ControlOrMeta+c");
+  await page.keyboard.press("Escape");
+  await expect(page.getByText("1 selected")).toBeHidden();
+  await page.keyboard.press("ControlOrMeta+v");
+  await expect.poll(() => handle<number>(page, "opCount")).toBe(2);
+  await expect(page.getByText("1 selected")).toBeVisible();
+  // Nudge the copy down 100 px (Shift+↓ is 10 px) and put it down: two lines. The paste
+  // landed 16 screen px down and right of the original.
+  for (let i = 0; i < 10; i++) await page.keyboard.press("Shift+ArrowDown");
+  await done(page).click();
+  const scale = (await at(page, 1, 0)).x - (await at(page, 0, 0)).x;
+  const step = Math.max(4, Math.round(16 / scale));
+  await expect.poll(async () => near(await colour(page, 200, 300), INK)).toBe(true);
+  await expect.poll(async () => near(await colour(page, 200, 400 + step), INK)).toBe(true);
+  expect(near(await colour(page, 200, 300 + step), INK)).toBe(false);
+
+  // Paste from the right-click menu (touch: the Paste button in the select bar).
+  const p = await at(page, 600, 100);
+  await page.mouse.click(p.x, p.y, { button: "right" });
+  await page.getByTestId("menu-paste").click();
+  await expect.poll(() => handle<number>(page, "opCount")).toBe(3);
+  await done(page).click();
+
+  // Cut: everything goes, one paste brings it all back (on the same spot, moved a little).
+  await page.keyboard.press("ControlOrMeta+a");
+  await expect(page.getByText("3 selected")).toBeVisible();
+  await page.keyboard.press("ControlOrMeta+x");
+  await expect.poll(() => handle<number>(page, "opCount")).toBe(0);
+  await page.keyboard.press("ControlOrMeta+v");
+  await expect.poll(() => handle<number>(page, "opCount")).toBe(3);
+  await expect(page.getByText("3 selected")).toBeVisible();
+  // Undo takes the paste away, again the cut.
+  await done(page).click();
+  await page.getByRole("button", { name: /^Undo/ }).click();
+  await expect.poll(() => handle<number>(page, "opCount")).toBe(0);
+  await page.getByRole("button", { name: /^Undo/ }).click();
+  await expect.poll(() => handle<number>(page, "opCount")).toBe(3);
 });

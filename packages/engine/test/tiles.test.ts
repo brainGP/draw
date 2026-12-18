@@ -3,6 +3,9 @@ import {
   eachTile,
   tierTileBudget,
   tileGrid,
+  intersectRect,
+  previewArea,
+  tilesCovering,
   tilesInRect,
   TileResidency,
   TILES_PER_PAGE,
@@ -81,5 +84,47 @@ describe("tile residency (LRU within budget)", () => {
     r.clear();
     expect(r.size).toBe(0);
     expect(() => new TileResidency(0)).toThrow();
+  });
+});
+
+describe("selection preview area (past the canvas edges)", () => {
+  // Regression: a selection moved partly off the canvas, put down, then picked up again was
+  // previewed clipped to the canvas, so the part brought back in was invisible until Done.
+  it("keeps what lies off the canvas, within one canvas size of it", () => {
+    const area = previewArea([{ x: -120, y: 40, w: 200, h: 30 }], 800, 600);
+    expect(area).toEqual({ x: -120, y: 40, w: 200, h: 30 });
+    expect([...eachTile(tilesCovering(area!))]).toEqual([
+      [-1, 0],
+      [0, 0],
+    ]);
+    // The old canvas-only tiles lose the left part entirely.
+    expect([...eachTile(tilesInRect(area!, 800, 600))]).toEqual([[0, 0]]);
+  });
+
+  it("shows something wholly off the canvas, and stops at the pasteboard's edge", () => {
+    expect(previewArea([{ x: 900.5, y: -50.2, w: 40, h: 20 }], 800, 600)).toEqual({
+      x: 900,
+      y: -51,
+      w: 41,
+      h: 21,
+    });
+    expect(previewArea([{ x: -5000, y: 0, w: 10, h: 10 }], 800, 600)).toBeNull();
+    expect(previewArea([{ x: -5000, y: 0, w: 9000, h: 10 }], 800, 600)).toEqual({
+      x: -800,
+      y: 0,
+      w: 2400,
+      h: 10,
+    });
+    expect(previewArea([], 800, 600)).toBeNull();
+  });
+
+  it("clips one source to the area", () => {
+    expect(intersectRect({ x: 0, y: 0, w: 10, h: 10 }, { x: 5, y: -5, w: 10, h: 10 })).toEqual({
+      x: 5,
+      y: 0,
+      w: 5,
+      h: 5,
+    });
+    expect(tilesCovering({ x: 0, y: 0, w: 0, h: 5 })).toBeNull();
   });
 });
