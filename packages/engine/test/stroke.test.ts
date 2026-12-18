@@ -95,6 +95,63 @@ describe("SampleBuffer: live values are exactly the replayed (decoded) values", 
 });
 
 describe("StrokeFilter", () => {
+  it("retains stationary channel changes with default-strength stabilization", () => {
+    const f = new StrokeFilter();
+    const out = new SampleBuffer(ALL, 16);
+    f.begin({ smoothing: 0.36, stabilization: 0.12, viewScale: 1 });
+    expect(f.push(out, 10, 10, 0.1, 0, 0, 0, 10)).toBe(true);
+    expect(f.push(out, 10, 10, 0.8, 12, -5, 90, 10)).toBe(true);
+    expect(f.push(out, 10, 10, 0.8, 12, -5, 90, 10)).toBe(false);
+    f.finish(out);
+    const decoded = decodeSamples(
+      encodeSamples(out.rawSamples(), { pressure: true, tilt: true, twist: true, time: true }),
+    );
+    expect(decoded.n).toBe(2);
+    expect(Array.from(decoded.x)).toEqual([10, 10]);
+    expect(decoded.pressure![1]).toBeGreaterThan(decoded.pressure![0]);
+    expect(decoded.tiltX![1]).toBe(12);
+    expect(decoded.tiltY![1]).toBe(-5);
+    expect(decoded.twist![1]).toBe(90);
+    expect(decoded.dt![1]).toBe(0);
+    expect(out.capacity).toBe(16);
+  });
+
+  it("retains same-clock pressure/tilt/twist changes, but drops a genuinely identical sample", () => {
+    const f = new StrokeFilter(),
+      out = new SampleBuffer(CH_PRESSURE | CH_TILT | CH_TWIST | CH_TIME, 16);
+    f.begin({ smoothing: 0, stabilization: 0, viewScale: 1 });
+    const points = [
+      [10, 10, 0.01, 0, 0, 0, 10],
+      [10, 10, 0.02, 0, 0, 0, 10],
+      [10, 10, 0.02, 12, 0, 0, 10],
+      [10, 10, 0.02, 12, 5, 0, 10],
+      [10, 10, 0.02, 12, 5, 90, 10],
+    ];
+    for (const point of points) expect(f.pushSlot(out, new Float64Array(point))).toBe(true);
+    expect(f.pushSlot(out, new Float64Array(points.at(-1)!))).toBe(false);
+    expect(out.n).toBe(5);
+    expect(f.dropped).toBe(1);
+    const decoded = decodeSamples(
+      encodeSamples(out.rawSamples(), { pressure: true, tilt: true, twist: true, time: true }),
+    );
+    expect(decoded.n).toBe(5);
+    expect(decoded.pressure![1]).toBeGreaterThan(decoded.pressure![0]);
+    expect(decoded.twist![4]).toBe(90);
+  });
+
+  it("rejects non-finite pen channels without poisoning the next valid sample", () => {
+    const f = new StrokeFilter(),
+      out = new SampleBuffer(CH_PRESSURE | CH_TILT | CH_TWIST, 8);
+    f.begin({ smoothing: 0, stabilization: 0, viewScale: 1 });
+    for (const field of [2, 3, 4, 5]) {
+      const sample = new Float64Array([10, 10, 0.1, 0, 0, 0, 10]);
+      sample[field] = NaN;
+      expect(f.pushSlot(out, sample)).toBe(false);
+    }
+    expect(out.n).toBe(0);
+    expect(f.push(out, 10, 10, 0.1, 0, 0, 0, 10)).toBe(true);
+    expect(out.n).toBe(1);
+  });
   const run = (smoothing: number, stabilization: number, pts: number[][], viewScale = 1) => {
     const f = new StrokeFilter();
     const out = new SampleBuffer(CH_PRESSURE | CH_TIME, 64);

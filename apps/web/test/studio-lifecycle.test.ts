@@ -29,6 +29,7 @@ const live = { persistence: 0, renderer: 0, router: 0, store: 0 };
 let loadGate: Deferred<"empty"> | null = null;
 let flushGate: Deferred<boolean> | null = null;
 const opened: number[] = [];
+const penEvents: ((event: "pressure-real" | "pressure-binary") => void)[] = [];
 const imagePreparation = vi.hoisted(() => ({ prepare: vi.fn(), blob: vi.fn() }));
 const editing = vi.hoisted(() => ({ transform: vi.fn(), fill: vi.fn() }));
 vi.mock("@/lib/drawing/image-import", async (original) => ({
@@ -123,8 +124,12 @@ vi.mock("@drawtogether/engine", () => {
     }
   }
   class InputRouter {
-    constructor() {
+    constructor(
+      _element: unknown,
+      opts: { onPenEvent: (event: "pressure-real" | "pressure-binary") => void },
+    ) {
       live.router++;
+      penEvents.push(opts.onPenEvent);
     }
     cancel() {}
     destroy() {
@@ -233,6 +238,7 @@ beforeEach(() => {
   loadGate = null;
   flushGate = null;
   opened.length = 0;
+  penEvents.length = 0;
   imagePreparation.prepare.mockReset();
   imagePreparation.blob.mockReset();
   editing.transform.mockReset();
@@ -247,6 +253,19 @@ beforeEach(() => {
 afterEach(() => vi.unstubAllGlobals());
 
 describe("Studio lifecycle (React Strict Mode double mount)", () => {
+  it("clears the fallback warning when the driver starts reporting real pressure", async () => {
+    const studio = new Studio({ project, userId: "u1", serverSave: false });
+    await studio.start(fakeCanvas());
+    try {
+      penEvents.at(-1)!("pressure-binary");
+      expect(studio.getState()).toMatchObject({ pressure: "binary", penNotice: true });
+      penEvents.at(-1)!("pressure-real");
+      expect(studio.getState()).toMatchObject({ pressure: "real", penNotice: false });
+    } finally {
+      await studio.dispose();
+    }
+  });
+
   const clipWith = (op: object) =>
     clipboard.set({
       id: "paste",

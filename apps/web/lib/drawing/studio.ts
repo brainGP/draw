@@ -3,6 +3,7 @@ import { FREE_LIMITS } from "@/lib/billing/plans";
 import { exportScale } from "@/lib/billing/export-policy";
 import { activeGlContexts, trackGlContext } from "./gl-budget";
 import { renderDpr, renderMaxDpr } from "./pixel-ratio";
+import { loadPenFeel, savePenFeel, penBrushParams, type PenFeel } from "./pen-feel";
 import type { ProjectDTO } from "@/lib/projects/schemas";
 import { epochLocalId } from "./epoch-recovery";
 import type { RoomConnection } from "@/lib/rooms/connection";
@@ -81,6 +82,7 @@ export type StudioState = {
    * drawing and a clean-up on lift (Engine BrushTool.stabilize). Kept in this browser.
    */
   smoothing: number;
+  penFeel: PenFeel;
   /**
    * The eraser's reach: false (default) erases the selected layer only, true every visible,
    * unlocked layer (image layers excepted) in one stroke and one undo step
@@ -277,6 +279,7 @@ export class Studio {
       // Settings kept in this browser are read in start(), after the page has hydrated: the
       // first render must match the server's, which has no localStorage.
       smoothing: DEFAULT_SMOOTHING,
+      penFeel: "default",
       eraseAll: false,
       color: 0x101014,
       secondaryColor: 0xffffff,
@@ -342,6 +345,7 @@ export class Studio {
       filling: false,
       // Kept in this browser (see the constructor).
       smoothing: loadSmoothing(),
+      penFeel: loadPenFeel(),
       eraseAll: loadEraseAll(),
       fill: loadFillSettings(),
       selectScope: loadSelectScope(),
@@ -605,7 +609,7 @@ export class Studio {
         onPredict: predict ? (p) => this.onInkPredict(p) : undefined,
         onPenEvent: (e) => {
           if (e === "pressure-binary") this.set({ penNotice: true, pressure: "binary" });
-          if (e === "pressure-real") this.set({ pressure: "real" });
+          if (e === "pressure-real") this.set({ pressure: "real", penNotice: false });
         },
         onStroke: (r) => {
           if (r.committed) {
@@ -1201,6 +1205,13 @@ export class Studio {
     saveSmoothing(smoothing);
   }
 
+  setPenFeel(feel: PenFeel) {
+    if (feel !== "light" && feel !== "default" && feel !== "firm") return;
+    this.set({ penFeel: feel });
+    savePenFeel(feel);
+    void this.applyBrush();
+  }
+
   /** Eraser: the selected layer only (false) or every visible, unlocked layer (true). */
   setEraseAll(on: boolean) {
     this.set({ eraseAll: on });
@@ -1241,17 +1252,25 @@ export class Studio {
   /** Prepares the current preset with the chosen size/opacity and hands it to the tool. */
   private async applyBrush() {
     const engine = this.engine;
-    if (!engine || !this.tool) return;
+    const tool = this.tool;
+    const gen = this.gen;
+    if (!engine || !tool) return;
     const presetId = this.currentPreset();
     const preset = engine.brushPreset(presetId);
     const seq = ++this.brushSeq;
-    const prepared = await engine.prepareBrush({
+    const params = {
       ...preset.params,
       size: this.sizes.get(presetId) ?? preset.params.size,
       opacity: this.opacities.get(presetId) ?? preset.params.opacity,
-    });
-    if (seq !== this.brushSeq || !this.tool) return;
-    this.tool.brush = prepared;
+    };
+    const penParams = penBrushParams(params, this.state.penFeel);
+    const [prepared, penPrepared] = await Promise.all([
+      engine.prepareBrush(params),
+      penParams === params ? Promise.resolve(null) : engine.prepareBrush(penParams),
+    ]);
+    if (seq !== this.brushSeq || this.tool !== tool || this.gen !== gen) return;
+    tool.brush = prepared;
+    tool.penBrush = penPrepared;
   }
 
   /* -------------------------------------------------------------- camera */

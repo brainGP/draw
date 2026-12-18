@@ -15,7 +15,8 @@ import { CLASSIFY_SAMPLES, PenClassifier, type PenEvent } from "./pressure";
  * - Pressure is only ever the device's: pen strokes carry a pressure channel unless the pen is
  *   known to report binary pressure; mouse and touch strokes never do. (Brushes with velocity
  *   dynamics simulate pressure from the recorded speed at dab time; see brush/dabs.ts.) On a session's first pen stroke the classifier hasn't
- *   decided yet, so up to 16 samples are held back until it can, then replayed.
+ *   decided yet, so samples are held until a non-binary pressure arrives (or 16 samples),
+ *   then replayed. Capability observation continues; an active stroke keeps its channels.
  * - Input-handler work is O(samples) with no allocation of our own (P3); the browser's
  *   `getCoalescedEvents()` / `getPredictedEvents()` arrays are the only per-event allocations,
  *   and they aren't ours.
@@ -92,6 +93,11 @@ export class InputRouter {
   readonly classifier: PenClassifier;
   private pointerId: number | null = null;
   private pointerType = "";
+  private pressureAvailable = false;
+  private pressureChannel = false;
+  private tiltAvailable = false;
+  private twistAvailable = false;
+  private analogContact = false;
   // Inverse camera (view CSS px → canvas px), cached per stroke.
   private m = [1, 0, 0, 1, 0, 0];
   private rectX = 0;
@@ -168,10 +174,20 @@ export class InputRouter {
     }
     e.preventDefault();
     const pen = e.pointerType === "pen";
-    if (pen) this.classifier.beginStroke();
+    this.pressureAvailable = pen && validPressure(e.pressure);
+    this.analogContact =
+      this.pressureAvailable && e.pressure !== 0 && e.pressure !== 0.5 && e.pressure !== 1;
+    this.tiltAvailable = pen && Number.isFinite(e.tiltX) && Number.isFinite(e.tiltY);
+    this.twistAvailable = pen && Number.isFinite(e.twist);
+    if (pen) {
+      this.classifier.beginStroke();
+      // Observe contact before choosing channels, including tilt-only pens and a
+      // driver recovering from a previous stroke's pressure-unavailable fallback.
+      this.classifier.observe(e.pressure, e.tiltX || 0, e.tiltY || 0, e.twist || 0);
+    }
     const cls = this.classifier.pen;
     // A first pen stroke waits for classification before choosing its channels.
-    this.holding = pen && cls.pressure === "unknown";
+    this.holding = this.pressureAvailable && cls.pressure === "unknown";
     this.nHeld = 0;
     this.started = false;
     if (!this.holding) this.start();
@@ -182,9 +198,13 @@ export class InputRouter {
     if (this.pointerType !== "pen") return { pressure: false, tilt: false, twist: false };
     const c = this.classifier.pen;
     return {
-      pressure: c.pressure === "real" || (c.pressure === "unknown" && !this.heldAllBinary()),
-      tilt: c.tilt === "real",
-      twist: c.twist === true,
+      pressure:
+        this.pressureAvailable &&
+        (c.pressure === "real" ||
+          this.analogContact ||
+          (c.pressure === "unknown" && !this.heldAllBinary())),
+      tilt: this.tiltAvailable && c.tilt === "real",
+      twist: this.twistAvailable && c.twist === true,
     };
   }
 
@@ -197,7 +217,9 @@ export class InputRouter {
   }
 
   private start() {
-    this.started = this.opts.tool.begin(this.channels(), this.viewScale);
+    const channels = this.channels();
+    this.pressureChannel = channels.pressure;
+    this.started = this.opts.tool.begin(channels, this.viewScale);
     if (!this.started) this.release();
   }
 
@@ -373,14 +395,21 @@ export class InputRouter {
     const pen = this.pointerType === "pen";
     // Pointer Events report pressure 0 while hovering and on pointerup; the tip's last real
     // value is kept for "up" (its position still counts; its zero pressure isn't a reading).
-    const p = e.pressure;
-    const tiltX = pen ? e.tiltX || 0 : 0;
-    const tiltY = pen ? e.tiltY || 0 : 0;
-    const twist = pen ? e.twist || 0 : 0;
+    const hasPressure = validPressure(e.pressure);
+    // A slot without a pressure channel still needs a numeric placeholder. It is
+    // ignored by the brush/codec; never substitute a reading in a real-pressure stroke.
+    const p = hasPressure ? e.pressure : 0;
+    const tiltX = pen ? (e.tiltX ?? 0) : 0;
+    const tiltY = pen ? (e.tiltY ?? 0) : 0;
+    const twist = pen ? (e.twist ?? 0) : 0;
     if (this.opts.onRawSample) this.record(e, type);
     if (type === "up") return; // up's position equals the last move; pressure is 0 by spec
+    // Missing optional channels use the channel-free fallback. A malformed
+    // reading is not zero: reject it before it can affect prediction or input.
+    if (!Number.isFinite(tiltX) || !Number.isFinite(tiltY) || !Number.isFinite(twist)) return;
+    if (pen && !hasPressure && (this.holding || this.pressureChannel)) return;
     if (this.opts.onPredict) this.predictor.push(vx, vy, e.timeStamp);
-    if (pen) this.classifier.observe(p, tiltX, tiltY, twist);
+    if (pen && type !== "down") this.classifier.observe(e.pressure, tiltX, tiltY, twist);
     if (this.holding) {
       const o = this.nHeld * 7;
       const h = this.held;
@@ -392,7 +421,11 @@ export class InputRouter {
       h[o + 5] = twist;
       h[o + 6] = e.timeStamp;
       this.nHeld++;
-      if (this.nHeld >= CLASSIFY_SAMPLES || this.classifier.pen.pressure !== "unknown") {
+      if (
+        this.nHeld >= CLASSIFY_SAMPLES ||
+        this.classifier.pen.pressure !== "unknown" ||
+        !this.heldAllBinary()
+      ) {
         this.holding = false;
         this.start();
         this.flushHeld();
@@ -439,4 +472,8 @@ export class InputRouter {
       t: e.timeStamp,
     });
   }
+}
+
+function validPressure(value: unknown): value is number {
+  return typeof value === "number" && Number.isFinite(value) && value >= 0 && value <= 1;
 }

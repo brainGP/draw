@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { InputRouter, type StrokeResult } from "../src/input/router";
-import type { BrushTool } from "../src/tools/brush-tool";
+import type { BrushTool, StrokeChannels } from "../src/tools/brush-tool";
 import type { Renderer } from "../src/render/renderer";
 
 /**
@@ -25,17 +25,22 @@ function setup() {
   };
   let active = false;
   let n = 0;
+  const channels: StrokeChannels[] = [];
+  const samples: number[][] = [];
   const tool = {
     input: new Float64Array(7),
-    begin: () => {
+    begin: (ch: StrokeChannels) => {
+      channels.push(ch);
       active = true;
       n = 0;
       return true;
     },
     moveInput: () => {
+      samples.push(Array.from(tool.input));
       n++;
     },
-    move: () => {
+    move: (...values: number[]) => {
+      samples.push(values);
       n++;
     },
     end: () => {
@@ -78,10 +83,106 @@ function setup() {
     for (let i = 1; i <= 5; i++) ev("pointermove", { clientX: x0 + i * 10 });
     ev("pointerup", { clientX: x0 + 60, buttons: 0 });
   };
-  return { ev, stroke, results, router, captures: () => captures };
+  return { ev, stroke, results, router, channels, samples, captures: () => captures };
 }
 
 describe("InputRouter: discards and late signals", () => {
+  it.each(["pen", "mouse", "touch"])(
+    "missing pressure/tilt fields degrade to channel-free %s input",
+    (pointerType) => {
+      const h = setup();
+      h.ev("pointerdown", {
+        pointerType,
+        pressure: undefined,
+        tiltX: undefined,
+        tiltY: undefined,
+        twist: undefined,
+      });
+      expect(h.channels).toEqual([{ pressure: false, tilt: false, twist: false }]);
+      expect(h.samples).toHaveLength(1);
+      expect(h.router.classifier.pen.pressure).toBe("unknown");
+      h.router.destroy();
+    },
+  );
+
+  it("drops a missing pressure reading inside a real-pressure stroke rather than inventing one", () => {
+    const h = setup();
+    h.ev("pointerdown", { pointerType: "pen", pressure: 0.01 });
+    h.ev("pointermove", { pointerType: "pen", pressure: undefined });
+    h.ev("pointermove", { pointerType: "pen", pressure: 0.02 });
+    expect(h.samples.map((s) => s[2])).toEqual([0.01, 0.02]);
+    h.router.destroy();
+  });
+
+  it("keeps tilt available even if pressure is missing on the first contact", () => {
+    const h = setup();
+    h.ev("pointerdown", { pointerType: "pen", pressure: undefined, tiltX: 20, tiltY: -10 });
+    expect(h.channels[0]).toEqual({ pressure: false, tilt: true, twist: false });
+    expect(h.samples[0].slice(3, 5)).toEqual([20, -10]);
+    h.router.destroy();
+  });
+
+  it("a new analog contact immediately overrides a previous binary fallback", () => {
+    const h = setup();
+    h.ev("pointerdown", { pointerType: "pen" });
+    for (let i = 0; i < 16; i++) h.ev("pointermove", { pointerType: "pen" });
+    h.ev("pointerup", { pointerType: "pen", buttons: 0 });
+    expect(h.router.classifier.pen.pressure).toBe("binary");
+    h.ev("pointerdown", { pointerType: "pen", pressure: 0.01, tiltX: 15 });
+    expect(h.channels[1]).toEqual({ pressure: true, tilt: true, twist: false });
+    h.router.destroy();
+  });
+
+  it("starts a genuine low-pressure stroke without waiting for 16 samples", () => {
+    const h = setup();
+    h.ev("pointerdown", { pointerType: "pen", pressure: 1 / 8192, tiltX: 12 });
+    expect(h.channels).toEqual([{ pressure: true, tilt: true, twist: false }]);
+    expect(h.samples[0][2]).toBe(1 / 8192);
+    h.ev("pointermove", { pointerType: "pen", pressure: 0.003 });
+    expect(h.samples[1][2]).toBe(0.003);
+    h.router.destroy();
+  });
+
+  it("constant fallback stays channel-free; late analog evidence applies on the next stroke", () => {
+    const h = setup();
+    h.ev("pointerdown", { pointerType: "pen" });
+    for (let i = 0; i < 17; i++) h.ev("pointermove", { pointerType: "pen" });
+    expect(h.channels[0]).toEqual({ pressure: false, tilt: false, twist: false });
+    for (const pressure of [0.1, 0.2, 0.3]) h.ev("pointermove", { pointerType: "pen", pressure });
+    expect(h.router.classifier.pen.pressure).toBe("real");
+    expect(h.channels).toHaveLength(1); // never restart or rewrite the active stroke
+    h.ev("pointerup", { pointerType: "pen", pressure: 0, buttons: 0 });
+    h.ev("pointerdown", { pointerType: "pen", pressure: 0.1 });
+    expect(h.channels[1].pressure).toBe(true);
+    h.router.destroy();
+  });
+
+  it("keeps coalesced pen samples and ignores another pointer's touch samples", () => {
+    const h = setup();
+    h.ev("pointerdown", { pointerType: "pen", pressure: 0.1 });
+    h.ev("pointermove", { pointerType: "touch", pointerId: 2, pressure: 0.9 });
+    expect(h.samples).toHaveLength(1);
+    h.ev("pointermove", {
+      pointerType: "pen",
+      getCoalescedEvents: () => [
+        { clientX: 101, clientY: 101, pressure: 0.11, tiltX: 5, tiltY: 0, twist: 0, timeStamp: 9 },
+        { clientX: 102, clientY: 102, pressure: 0.12, tiltX: 6, tiltY: 0, twist: 0, timeStamp: 10 },
+      ],
+    });
+    expect(h.samples.map((s) => s[2])).toEqual([0.1, 0.11, 0.12]);
+    h.router.destroy();
+  });
+
+  it.each(["mouse", "touch"])(
+    "never enables pen channels for %s even with pressure-looking values",
+    (pointerType) => {
+      const h = setup();
+      h.ev("pointerdown", { pointerType, pressure: 0.123, tiltX: 45, twist: 80 });
+      expect(h.channels[0]).toEqual({ pressure: false, tilt: false, twist: false });
+      h.router.destroy();
+    },
+  );
+
   it("ignores the previous stroke's late lostpointercapture (mouse reuses pointerId 1)", () => {
     const { ev, results } = setup();
     // Stroke A.

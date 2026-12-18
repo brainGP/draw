@@ -49,6 +49,8 @@ export type CommitResult = { opIds: string[]; samples: number; dabs: number } | 
 
 export class BrushTool {
   brush: PreparedBrush | null = null;
+  /** Optional calibrated response for real pressure channels. Mouse/touch use `brush`. */
+  penBrush: PreparedBrush | null = null;
   color = 0x000000;
   /** Second colour, used by blend brushes (dynamics.blend). */
   color2 = 0xffffff;
@@ -140,13 +142,15 @@ export class BrushTool {
     this.dabs.clear();
     // The stroke keeps what it started with: changing brush, colour or layer mid-stroke
     // (async brush preparation, [ ] keys) must not store a stroke different from the one drawn.
-    const blend = !!this.brush!.params.dynamics.blend;
+    const brush = ch.pressure && this.penBrush ? this.penBrush : this.brush!;
+    if (!brushSupported(brush.params).ok) return false;
+    const blend = !!brush.params.dynamics.blend;
     this.stroke = {
-      brush: this.brush!,
+      brush,
       color: this.color,
       color2: blend ? this.color2 : undefined,
       layerId: this.layerId!,
-      also: this.brush!.params.eraser && this.eraseAlso ? this.alsoLayers(this.eraseAlso()) : [],
+      also: brush.params.eraser && this.eraseAlso ? this.alsoLayers(this.eraseAlso()) : [],
     };
     const b = this.stroke.brush.params;
     const k = Math.min(1, Math.max(0, this.stabilize));

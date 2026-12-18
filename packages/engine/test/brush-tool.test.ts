@@ -2,6 +2,7 @@ import { Session } from "node:inspector/promises";
 import { describe, expect, it, vi } from "vitest";
 import { DAB_STRIDE, generateDabs, type DabList } from "../src/brush/dabs";
 import { prepareBrush } from "../src/doc/store";
+import { InputRouter } from "../src/input/router";
 import type { StrokeOp } from "../src/doc/types";
 import { planLayer, type StrokeSource } from "../src/render/sources";
 import { concatSamples } from "../src/stroke/samples";
@@ -56,6 +57,130 @@ function draw(tool: BrushTool, n: number, ch = PEN) {
 const bytes = (d: DabList) => new Uint8Array(d.data.buffer, 0, d.n * DAB_STRIDE * 4).slice();
 
 describe("BrushTool commit", () => {
+  it.each(["tiltX", "tiltY", "twist"] as const)(
+    "rejects malformed %s through the real router, commit and replay path",
+    async (field) => {
+      const { store, renderer, tool } = await setup({ ...TEST_BRUSH, smoothing: 0 });
+      const handlers = new Map<string, (e: unknown) => void>();
+      const element = {
+        addEventListener: (type: string, fn: (e: unknown) => void) => handlers.set(type, fn),
+        removeEventListener: (type: string) => handlers.delete(type),
+        getBoundingClientRect: () => ({ left: 0, top: 0 }),
+        setPointerCapture() {},
+        hasPointerCapture: () => false,
+      };
+      const router = new InputRouter(element as unknown as HTMLElement, {
+        tool,
+        renderer: {
+          camera: { scale: 1, rotation: 0, flipX: false, tx: 0, ty: 0 },
+        } as unknown as import("../src/render/renderer").Renderer,
+      });
+      const send = (type: string, x: number, t: number, extra = {}) =>
+        handlers.get(type)!({
+          pointerId: 7,
+          pointerType: "pen",
+          isPrimary: true,
+          button: 0,
+          buttons: type === "pointerup" ? 0 : 1,
+          clientX: x,
+          clientY: 10,
+          pressure: 0.3,
+          tiltX: 12,
+          tiltY: -5,
+          twist: 30,
+          timeStamp: t,
+          preventDefault() {},
+          ...extra,
+        });
+      try {
+        send("pointerdown", 10, 0);
+        for (const [i, invalid] of [NaN, Infinity, -Infinity].entries())
+          send("pointermove", 500 + i, 8 + i, { [field]: invalid });
+        send("pointermove", 20, 16);
+        send("pointermove", 30, 24);
+        send("pointerup", 30, 32);
+        const op = store.ops("L1")[0] as StrokeOp;
+        const decoded = decodeSamples(op.samples);
+        expect(Array.from(decoded.x)).toEqual([10, 20, 30]);
+        expect(Array.from(decoded.tiltX!)).toEqual([12, 12, 12]);
+        expect(Array.from(decoded.tiltY!)).toEqual([-5, -5, -5]);
+        expect(Array.from(decoded.twist!)).toEqual([30, 30, 30]);
+        expect(bytes(generateDabs(store.brush(op.brush)!, op.seed, decoded))).toEqual(
+          bytes(renderer.dabs!),
+        );
+        store.undo();
+        expect(store.ops("L1")).toHaveLength(0);
+        store.redo();
+        expect((store.ops("L1")[0] as StrokeOp).samples).toEqual(op.samples);
+      } finally {
+        router.destroy();
+        store.destroy();
+        store.doc.destroy();
+      }
+    },
+  );
+
+  it("commits stationary pen detail with stabilization and preserves replay and undo", async () => {
+    const { store, renderer, tool } = await setup();
+    try {
+      tool.stabilize = 0.4;
+      tool.begin({ ...PEN, twist: true }, 1);
+      tool.move(10, 10, 0.1, 0, 0, 0, 10);
+      tool.move(10, 10, 0.8, 12, -5, 90, 10);
+      tool.end();
+      const op = store.ops("L1")[0] as StrokeOp;
+      const decoded = decodeSamples(op.samples);
+      expect(decoded.n).toBe(2);
+      expect(decoded.pressure![1]).toBeGreaterThan(decoded.pressure![0]);
+      expect(decoded.tiltX![1]).toBe(12);
+      expect(decoded.twist![1]).toBe(90);
+      expect(bytes(generateDabs(store.brush(op.brush)!, op.seed, decoded))).toEqual(
+        bytes(renderer.dabs!),
+      );
+      store.undo();
+      expect(store.ops("L1")).toHaveLength(0);
+      store.redo();
+      expect((store.ops("L1")[0] as StrokeOp).samples).toEqual(op.samples);
+    } finally {
+      tool.cancel();
+      store.destroy();
+      store.doc.destroy();
+    }
+  });
+
+  it("uses the calibrated brush only for pressure channels; replay and an in-flight stroke keep that brush", async () => {
+    const { store, renderer, tool } = await setup();
+    try {
+      const base = tool.brush!;
+      const pen = await prepareBrush({
+        ...TEST_BRUSH,
+        dynamics: {
+          ...TEST_BRUSH.dynamics,
+          pressure: { ...TEST_BRUSH.dynamics.pressure, curve: [0.25, 0.625, 0.75, 0.875] },
+        },
+      });
+      tool.penBrush = pen;
+      expect(tool.begin(PEN, 1)).toBe(true);
+      for (const s of trace(40, { pressure: true, tilt: true, time: true }))
+        tool.move(s.x, s.y, s.pressure!, s.tiltX!, s.tiltY!, 0, s.t!);
+      tool.penBrush = base; // a setting change cannot rewrite a stroke already underway
+      expect(tool.end()).not.toBeNull();
+      const op = store.ops("L1")[0] as StrokeOp;
+      expect(op.brush).toBe(pen.hash);
+      expect(store.brush(op.brush)).toEqual(pen.params);
+      expect(bytes(generateDabs(pen.params, op.seed, decodeSamples(op.samples)))).toEqual(
+        bytes(renderer.dabs!),
+      );
+      tool.penBrush = pen;
+      draw(tool, 40, MOUSE);
+      expect((store.ops("L1")[1] as StrokeOp).brush).toBe(base.hash);
+    } finally {
+      tool.cancel();
+      store.destroy();
+      store.doc.destroy();
+    }
+  });
+
   it("commits one stroke op in one undo step, merged by the renderer first", async () => {
     const { store, renderer, tool } = await setup();
     const r = draw(tool, 150);

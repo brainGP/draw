@@ -71,6 +71,10 @@ export class StrokeFilter {
   private lastRawT = 0;
   private lastRawX = 0;
   private lastRawY = 0;
+  private lastRawP = 0;
+  private lastRawTiltX = 0;
+  private lastRawTiltY = 0;
+  private lastRawTwist = 0;
   // Stabilized brush position and last values (for catch-up).
   private bx = 0;
   private by = 0;
@@ -126,7 +130,15 @@ export class StrokeFilter {
     const y = v[1];
     const pressure = v[2];
     const t = v[6];
-    if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(t)) {
+    if (
+      !Number.isFinite(x) ||
+      !Number.isFinite(y) ||
+      !Number.isFinite(t) ||
+      !Number.isFinite(pressure) ||
+      !Number.isFinite(v[3]) ||
+      !Number.isFinite(v[4]) ||
+      !Number.isFinite(v[5])
+    ) {
       this.dropped++;
       return false;
     }
@@ -134,15 +146,35 @@ export class StrokeFilter {
       // Non-monotonic or exact duplicate samples (seen on some drivers) are dropped.
       if (
         t < this.lastRawT ||
-        (t === this.lastRawT && x === this.lastRawX && y === this.lastRawY)
+        (t === this.lastRawT &&
+          x === this.lastRawX &&
+          y === this.lastRawY &&
+          pressure === this.lastRawP &&
+          v[3] === this.lastRawTiltX &&
+          v[4] === this.lastRawTiltY &&
+          v[5] === this.lastRawTwist)
       ) {
         this.dropped++;
         return false;
       }
     }
+    // A channel-only change must survive the spatial stabilizer too. Keep its
+    // position at the stabilized brush; it must not pull the string forward.
+    const stationaryChannelsChanged =
+      this.started &&
+      x === this.lastRawX &&
+      y === this.lastRawY &&
+      (pressure !== this.lastRawP ||
+        v[3] !== this.lastRawTiltX ||
+        v[4] !== this.lastRawTiltY ||
+        v[5] !== this.lastRawTwist);
     this.lastRawT = t;
     this.lastRawX = x;
     this.lastRawY = y;
+    this.lastRawP = pressure;
+    this.lastRawTiltX = v[3];
+    this.lastRawTiltY = v[4];
+    this.lastRawTwist = v[5];
     const sx = this.smoothing > 0 ? this.fx.filter(x, t) : x;
     const sy = this.smoothing > 0 ? this.fy.filter(y, t) : y;
     // Light pressure filter: driver pressure is jittery at low force.
@@ -164,7 +196,11 @@ export class StrokeFilter {
       const dx = sx - this.bx;
       const dy = sy - this.by;
       const d = Math.sqrt(dx * dx + dy * dy);
-      if (d <= this.radius) return false; // the string is slack: the brush doesn't move
+      if (d <= this.radius) {
+        if (!stationaryChannelsChanged) return false;
+        this.emit(out, this.bx, this.by);
+        return true;
+      }
       const k = 1 - this.radius / d;
       this.bx += dx * k;
       this.by += dy * k;

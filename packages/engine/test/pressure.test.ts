@@ -63,9 +63,19 @@ describe("pen pressure classification (synthetic driver-shaped traces)", () => {
     expect(classify([constant(CLASSIFY_SAMPLES - 1, 0.5)]).pen.pressure).toBe("unknown");
   });
 
-  it("only the first 16 samples of a stroke count", () => {
+  it("late analog samples upgrade the fallback instead of being ignored after sample 16", () => {
     const s = [...constant(CLASSIFY_SAMPLES, 0.5), ...analog(30)];
-    expect(classify([s]).pen.pressure).toBe("binary");
+    const result = classify([s]);
+    expect(result.pen.pressure).toBe("real");
+    expect(result.events).toEqual(["pressure-binary", "pressure-real"]);
+  });
+
+  it("ignores malformed pressure rather than announcing real pressure", () => {
+    const invalid = [NaN, Infinity, -1, 2].map((pressure) => ({ pressure }));
+    const c = new PenClassifier();
+    c.beginStroke();
+    for (const sample of invalid) c.observe(sample.pressure, 0, 0, 0);
+    expect(c.pen.pressure).toBe("unknown");
   });
 
   it("binary can become real (driver started reporting); real is never downgraded", () => {

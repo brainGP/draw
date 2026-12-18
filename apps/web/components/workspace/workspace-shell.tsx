@@ -107,6 +107,7 @@ import {
   ColorPanel,
   LayersPanel,
   OpacitySlider,
+  PenFeelControl,
   PanelSlab,
   SizeSlider,
   SmoothingSlider,
@@ -621,6 +622,7 @@ export function WorkspaceShell({
                       </div>
                     )}
                     <SmoothingSlider studio={studio} state={state} />
+                    <PenFeelControl studio={studio} state={state} />
                   </div>
                 </PanelSlab>
               )}
@@ -817,6 +819,9 @@ function SmoothingButton({ studio, state }: { studio: Studio; state: StudioState
           className="dt-float z-40 w-[280px] rounded-card bg-paper p-4 shadow-[0_18px_48px_-18px_rgba(16,16,20,0.45)] outline-none data-[state=closed]:animate-[pop-out_90ms_ease-in_both] data-[state=open]:animate-[pop-in_150ms_cubic-bezier(.2,.9,.3,1.15)]"
         >
           <SmoothingSlider studio={studio} state={state} />
+          <div className="mt-4">
+            <PenFeelControl studio={studio} state={state} />
+          </div>
           <p className="mt-3 text-[12px] leading-snug text-dim">
             Steadies your hand while you draw, then tidies the line when you lift. Off draws exactly
             what you move.

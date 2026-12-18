@@ -128,10 +128,10 @@ interface Capabilities {
 
 **Pressure classification** (per pen device and session):
 
-1. On each pen stroke, record a histogram of the distinct pressure values seen in the first 16 samples.
-2. If every value is in {0, 0.5, 1}, classify the pen as `binary`. If ≥ 3 distinct values occur in (0, 1), classify it as `real`.
+1. On each pen stroke, observe distinct pressure values with bounded storage throughout the stroke. The first non-binary reading releases the startup hold immediately; no invented pressure is needed to show a light contact.
+2. If the first 16 values are in {0, 0.5, 1}, tentatively classify the pen as `binary`. Continue observing: ≥ 3 distinct values in (0, 1) upgrade it to `real`, even after sample 16. An active stroke keeps its original channels; a late upgrade applies on the next stroke.
 3. With `binary`, the stroke uses the brush's _constant pressure_ and the UI shows once: "Your browser isn't reporting pen pressure". The notice links to help for Windows Ink and Linux.
-4. Mouse and touch never get a pressure *channel*, and neither does a pen classified as `binary`. The recorded samples hold only what the device reported. Without a channel, a stroke uses pressure 1.0, unless its brush has **velocity dynamics** (`dynamics.velocity.size`, 0–1).
+4. Mouse and touch never get a pressure *channel*. A pen classified as `binary` uses the fallback unless a new contact already supplies a non-binary reading; that contact can immediately enable pressure without waiting for the session classifier to upgrade. The recorded samples hold only what the device reported. Without a channel, a stroke uses pressure 1.0, unless its brush has **velocity dynamics** (`dynamics.velocity.size`, 0–1).
    - With velocity dynamics, pressure is simulated: faster means lighter and thinner, and lines taper in over max(6, 2.5 × size) px at the start.
    - Speed comes from the recorded positions and Δt, so live drawing and replay match exactly.
    - Since 2026-12-13, at the product owner's request, this is **on** for Pencil (0.35), Ink pen (0.7) and Marker (0.3), so finger and mouse lines feel like real ink.
@@ -162,7 +162,7 @@ sequenceDiagram
   D-->>H: opAdded → merge stroke buffer into layer tiles (no re-render)
 ```
 
-1. **Raw samples:** `{x, y, pressure, tiltX, tiltY, twist, t}` in canvas pixels (via the inverse camera matrix), taken from coalesced events where available. Timestamps are `event.timeStamp`. Non-monotonic or duplicate samples (seen on some drivers) are dropped.
+1. **Raw samples:** `{x, y, pressure, tiltX, tiltY, twist, t}` in canvas pixels (via the inverse camera matrix), taken from coalesced events where available. Timestamps are `event.timeStamp`. Non-monotonic or fully identical samples are dropped. Same-time/position pressure, tilt or twist changes are retained; non-finite channels are rejected. See [pen input and response](PEN_INPUT.md).
 2. **Smoothing** (0–100%): a one-euro filter on position. Pressure gets a light separate filter, because driver pressure is jittery at low force.
 3. **Stabilization** (0–100%), two modes:
    - _Lazy/pulled string:_ the radius is in screen px.

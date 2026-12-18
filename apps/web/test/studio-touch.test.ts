@@ -177,7 +177,20 @@ function setup() {
   const touchEnd = (remaining: number) => {
     for (const h of handlers.get("touchend") ?? []) h({ targetTouches: { length: remaining } });
   };
-  return { canvas, down, move, up, upElsewhere, touchEnd, captured };
+  const pen = (id: number) => {
+    const e = touch(id, 100, 100, {
+      pointerType: "pen",
+      isPrimary: true,
+      pressure: 0.01,
+      type: "pointerdown",
+    });
+    const accepted = accepts.at(-1)!(e as unknown as PointerEvent);
+    for (const h of handlers.get("pointerdown") ?? []) h(e);
+    const release = { ...e, type: "pointerup", buttons: 0, pressure: 0 };
+    for (const h of handlers.get("pointerup") ?? []) h(release);
+    return accepted;
+  };
+  return { canvas, down, move, up, upElsewhere, touchEnd, captured, pen };
 }
 
 beforeEach(() => {
@@ -215,6 +228,24 @@ function pinch(t: Awaited<ReturnType<typeof started>>) {
 }
 
 describe("touch: one finger draws again after a pinch", () => {
+  it("after pen input, fingers navigate rather than paint and two-finger pinch remains available", async () => {
+    const t = await started();
+    try {
+      expect(t.pen(9)).toBe(true);
+      expect(t.down(1, 400, 400, true)).toBe(false);
+      expect(t.down(2, 500, 400)).toBe(false);
+      t.move(2, 700, 400);
+      expect(t.camera().scale).toBeCloseTo(3);
+      t.up(1, 400, 400);
+      t.up(2, 700, 400);
+      expect(t.down(3, 400, 400, true)).toBe(false);
+      t.up(3, 400, 400);
+      expect(t.pen(10)).toBe(true);
+    } finally {
+      await t.studio.dispose();
+    }
+  });
+
   it("a finger lifted over a toolbar during the pinch is forgotten", async () => {
     const t = await started();
     pinch(t);

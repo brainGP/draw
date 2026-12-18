@@ -221,6 +221,41 @@ export function SmoothingSlider({
 
 /* ------------------------------------------------------- brush presets */
 
+/** Device-independent pen response, kept with the brush on each new pen stroke. */
+export function PenFeelControl({ studio, state }: { studio: Studio; state: StudioState }) {
+  return (
+    <div className="space-y-2">
+      <span className="px-1 text-[12px] font-semibold">Pen pressure</span>
+      <div role="group" aria-label="Pen pressure response" className="flex gap-1.5">
+        {(["light", "default", "firm"] as const).map((feel) => (
+          <button
+            key={feel}
+            type="button"
+            aria-pressed={state.penFeel === feel}
+            disabled={state.readOnly}
+            onClick={() => studio.setPenFeel(feel)}
+            className={cn(
+              "h-8 flex-1 rounded-full px-2 text-[12px] font-bold disabled:opacity-50",
+              state.penFeel === feel ? "bg-midnight text-sunshine" : "bg-daylight hover:bg-elev",
+            )}
+          >
+            {feel === "light" ? "Light" : feel === "firm" ? "Firm" : "Default"}
+          </button>
+        ))}
+      </div>
+      <p className="px-1 text-[12px] leading-snug text-dim">
+        Light needs less pressure. Firm gives finer control at low pressure. For pressure-sensitive
+        pen brushes.
+      </p>
+      {state.pressure === "binary" && (
+        <p role="status" className="px-1 text-[12px] leading-snug text-dim">
+          Pressure not detected. Check your tablet driver and browser settings.
+        </p>
+      )}
+    </div>
+  );
+}
+
 /**
  * How each brush's sample stroke looks in the menus: width (px in a 22 × 14 box), opacity,
  * a flat nib (calligraphy, flat brush, highlighter), a grainy dotted edge, or a dashed

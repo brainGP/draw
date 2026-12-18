@@ -4,8 +4,8 @@ import type { PenObservation } from "../caps/types";
  * Pen capability observation (Engine §4.2). Pen facts are only knowable from real pen input,
  * so they start "unknown" and are learned per session:
  *
- * - **Pressure:** the distinct pressure values in the first 16 samples of each pen stroke. If
- *   every value is in {0, 0.5, 1} the pen is `binary` (the browser isn't reporting pressure);
+ * - **Pressure:** observe distinct pressure values throughout each pen stroke. If the first
+ *   16 values are in {0, 0.5, 1}, tentatively use the `binary` fallback;
  *   ≥ 3 distinct values strictly inside (0, 1) make it `real`. Otherwise it stays as it was.
  *   `real` is never downgraded; `binary` can become `real` (e.g. the driver started reporting).
  * - **Tilt:** any non-zero tiltX/tiltY → `real`; 16 samples of zeros with no tilt ever → `none`.
@@ -44,12 +44,16 @@ export class PenClassifier {
 
   /** One pen sample while the pen is down. Allocation-free. */
   observe(pressure: number, tiltX: number, tiltY: number, twist: number) {
-    if (tiltX !== 0 || tiltY !== 0) this.pen.tilt = "real";
+    if ((Number.isFinite(tiltX) && tiltX !== 0) || (Number.isFinite(tiltY) && tiltY !== 0))
+      this.pen.tilt = "real";
     else if (this.pen.tilt !== "real" && ++this.tiltZeros >= CLASSIFY_SAMPLES)
       this.pen.tilt = "none";
-    if (twist !== 0) this.pen.twist = true;
-    if (this.count >= CLASSIFY_SAMPLES) return;
-    this.count++;
+    if (Number.isFinite(twist) && twist !== 0) this.pen.twist = true;
+    if (!Number.isFinite(pressure) || pressure < 0 || pressure > 1 || this.pen.pressure === "real")
+      return;
+    // Keep looking after fallback: some drivers start a contact with constant values.
+    // Storage and work remain bounded; three distinct interior values suffice.
+    this.count = Math.min(CLASSIFY_SAMPLES, this.count + 1);
     if (!(pressure === 0 || pressure === 0.5 || pressure === 1)) this.allBinary = false;
     if (pressure > 0 && pressure < 1) {
       let seen = false;
@@ -59,8 +63,7 @@ export class PenClassifier {
       }
     }
     if (this.nValues >= 3 && !this.allBinary) this.set("real");
-    else if (this.count === CLASSIFY_SAMPLES && this.allBinary && this.pen.pressure !== "real")
-      this.set("binary");
+    else if (this.count === CLASSIFY_SAMPLES && this.allBinary) this.set("binary");
   }
 
   /** A pen move with no buttons pressed (hover). */
