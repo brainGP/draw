@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   clipboard,
   clipboardHolds,
@@ -115,6 +115,73 @@ describe("which layers a paste goes on", () => {
 });
 
 describe("the tab's clipboard", () => {
+  it("serializes issued system writes, skips superseded requests, and leaves the newest marker last", async () => {
+    let release!: () => void;
+    const pending = new Promise<void>((r) => {
+      release = r;
+    });
+    const writes: string[] = [];
+    const first = clipboard.writeSystem(
+      clipboard.beginCopy(),
+      () => true,
+      async () => {
+        await pending;
+        writes.push("first");
+      },
+    );
+    // Let the browser call begin; it cannot be canceled once issued.
+    await Promise.resolve();
+    const stale = vi.fn(async () => {
+      writes.push("stale");
+    });
+    const second = clipboard.writeSystem(clipboard.beginCopy(), () => true, stale);
+    const third = clipboard.writeSystem(
+      clipboard.beginCopy(),
+      () => true,
+      async () => {
+        writes.push("latest");
+      },
+    );
+    release();
+    expect(await first).toBe(false);
+    expect(await second).toBe(false);
+    expect(await third).toBe(true);
+    expect(stale).not.toHaveBeenCalled();
+    expect(writes).toEqual(["first", "latest"]);
+  });
+
+  it("rechecks lifecycle after waiting, and denied writes do not poison subsequent copies", async () => {
+    let release!: () => void;
+    const pending = new Promise<void>((r) => {
+      release = r;
+    });
+    const first = clipboard.writeSystem(
+      clipboard.beginCopy(),
+      () => true,
+      () => pending,
+    );
+    await Promise.resolve();
+    let live = true;
+    const write = vi.fn(async () => {});
+    const next = clipboard.writeSystem(clipboard.beginCopy(), () => live, write);
+    live = false;
+    release();
+    await first;
+    expect(await next).toBe(false);
+    expect(write).not.toHaveBeenCalled();
+    expect(
+      await clipboard.writeSystem(
+        clipboard.beginCopy(),
+        () => true,
+        async () => {
+          throw new Error("denied");
+        },
+      ),
+    ).toBe(false);
+    expect(await clipboard.writeSystem(clipboard.beginCopy(), () => true, write)).toBe(true);
+    expect(write).toHaveBeenCalledOnce();
+  });
+
   it("tells listeners when something is copied", () => {
     let seen = 0;
     const off = clipboard.subscribe(() => seen++);

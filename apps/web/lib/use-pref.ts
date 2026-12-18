@@ -23,16 +23,24 @@ export function usePref<T extends string>(
       };
     },
     () => {
-      const v = (localStorage.getItem(key) ??
-        (legacyKey ? localStorage.getItem(legacyKey) : null)) as T | null;
-      return v && allowed.includes(v) ? v : fallback;
+      try {
+        const v = (localStorage.getItem(key) ??
+          (legacyKey ? localStorage.getItem(legacyKey) : null)) as T | null;
+        return v && allowed.includes(v) ? v : fallback;
+      } catch {
+        return fallback; // Includes a throwing localStorage property getter.
+      }
     },
     () => fallback,
   );
   const set = useCallback(
     (v: T) => {
-      localStorage.setItem(key, v);
-      window.dispatchEvent(new Event(`pref:${key}`));
+      try {
+        localStorage.setItem(key, v);
+        window.dispatchEvent(new Event(`pref:${key}`));
+      } catch {
+        // Storage may be denied or full. Leave the previous preference/default intact.
+      }
     },
     [key],
   );

@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { clipboard, clipToken } from "@/lib/drawing/clipboard";
 
 /**
  * The workspace studio must survive React's development double mount (Strict Mode):
@@ -9,11 +10,19 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
  * The engine is replaced by small fakes: this tests the studio's lifecycle, not WebGL.
  */
 
-type Deferred<T> = { promise: Promise<T>; resolve: (v: T) => void };
+type Deferred<T> = {
+  promise: Promise<T>;
+  resolve: (v: T) => void;
+  reject: (reason: Error) => void;
+};
 const deferred = <T>(): Deferred<T> => {
   let resolve!: (v: T) => void;
-  const promise = new Promise<T>((r) => (resolve = r));
-  return { promise, resolve };
+  let reject!: (reason: Error) => void;
+  const promise = new Promise<T>((r, j) => {
+    resolve = r;
+    reject = j;
+  });
+  return { promise, resolve, reject };
 };
 
 const live = { persistence: 0, renderer: 0, router: 0, store: 0 };
@@ -28,11 +37,13 @@ vi.mock("@/lib/drawing/image-import", async (original) => ({
 }));
 
 vi.mock("@drawtogether/engine", () => {
+  let copyId = 0;
   class FakeStore {
     doc = {};
     meta = { width: 800, height: 600 };
     readOnly = false;
     transact = vi.fn();
+    blobRef = vi.fn();
     private layerList = [] as { id: string; visible: boolean; locked: boolean }[];
     constructor() {
       live.store++;
@@ -134,6 +145,12 @@ vi.mock("@drawtogether/engine", () => {
     prepareBlob: imagePreparation.blob,
     inspectDocument: () => ({ status: "valid" }),
     classifyOp: () => ({ cls: "known" }),
+    validateBlobRef: () => ({ ok: true }),
+    blobHash: async () => "asset",
+    sniffBlob: () => ({ mime: "image/png", w: 1, h: 1 }),
+    viewToCanvas: (_camera: unknown, p: unknown) => p,
+    newId: () => `copy-${++copyId}`,
+    opsBounds: () => [0, 0, 10, 10],
     transformOps: editing.transform,
     floodMask: () => ({ mask: new Uint8Array(1), bounds: { x: 0, y: 0, w: 1, h: 1 } }),
     fillAlpha: () => ({ alpha: new Uint8Array(1), area: { x: 0, y: 0, w: 1, h: 1 } }),
@@ -211,6 +228,7 @@ it("publishes the final idle frame even inside the HUD throttle window", () => {
 });
 
 beforeEach(() => {
+  clipboard.set(null);
   Object.assign(live, { persistence: 0, renderer: 0, router: 0, store: 0 });
   loadGate = null;
   flushGate = null;
@@ -229,6 +247,316 @@ beforeEach(() => {
 afterEach(() => vi.unstubAllGlobals());
 
 describe("Studio lifecycle (React Strict Mode double mount)", () => {
+  const clipWith = (op: object) =>
+    clipboard.set({
+      id: "paste",
+      canvasId: "other",
+      brushes: {},
+      pastes: 0,
+      bounds: { x: 0, y: 0, w: 10, h: 10 },
+      parts: [
+        { layerId: "source", image: false, ops: [op as import("@drawtogether/engine").KnownOp] },
+      ],
+    });
+
+  it.each([
+    { id: "op", k: "shape", v: 1, clip: "absent" },
+    { id: "op", k: "raster", v: 1, erase: { mask: "asset", at: [0, 0] } },
+  ])("does not transact a paste with missing or unsupported assets: $k", async (op) => {
+    const studio = new Studio({ project, userId: "u1", serverSave: false });
+    await studio.start(fakeCanvas());
+    try {
+      Object.assign(studio.getState(), { tool: "select", activeLayerId: "L1" });
+      clipWith(op);
+      expect(await studio.pasteClip()).toBe(false);
+      expect(studio.internals.store!.transact).not.toHaveBeenCalled();
+      expect(editing.transform).not.toHaveBeenCalled();
+      expect(studio.getState().toolNotice).toContain("missing, invalid, or unsupported");
+    } finally {
+      await studio.dispose();
+    }
+  });
+
+  it("refuses the paste transaction if a validated dependency changes during preparation", async () => {
+    const studio = new Studio({ project, userId: "u1", serverSave: false });
+    await studio.start(fakeCanvas());
+    try {
+      Object.assign(studio.getState(), { tool: "select", activeLayerId: "L1" });
+      const store = studio.internals.store!;
+      const blobRef = vi.spyOn(store, "blobRef");
+      blobRef.mockReturnValue({
+        inline: new Uint8Array([1]),
+        mime: "image/png",
+        w: 1,
+        h: 1,
+      } as never);
+      clipWith({ id: "op", k: "text", v: 1, raster: "asset" });
+      const started = deferred<void>(),
+        finished = deferred<object[]>();
+      editing.transform.mockImplementationOnce(() => {
+        started.resolve();
+        return finished.promise;
+      });
+      const pasting = studio.pasteClip();
+      await started.promise;
+      blobRef.mockReturnValue(undefined);
+      finished.resolve([{ oldId: "op", op: { id: "copy", k: "text", raster: "asset" } }]);
+      expect(await pasting).toBe(false);
+      expect(store.transact).not.toHaveBeenCalled();
+      expect(studio.getState().toolNotice).toContain("data changed");
+    } finally {
+      await studio.dispose();
+    }
+  });
+
+  const selectForCopy = (studio: InstanceType<typeof Studio>) =>
+    Object.assign(studio, {
+      session: {
+        parts: [{ layerId: "L1", ids: new Set(["op"]), image: false }],
+        base: { x: 0, y: 0, w: 10, h: 10 },
+        m: [1, 0, 0, 1, 3, 4],
+        history: [],
+      },
+    });
+
+  it("rejects raster erase copies before transformation, keeping Cut's originals intact", async () => {
+    const studio = new Studio({ project, userId: "u1", serverSave: false });
+    await studio.start(fakeCanvas());
+    try {
+      selectForCopy(studio);
+      vi.spyOn(studio.internals.store!, "ops").mockReturnValue([
+        {
+          id: "op",
+          v: 1,
+          k: "raster",
+          erase: { mask: "asset", at: [0, 0] },
+          place: { patch: "asset", at: [0, 0] },
+        } as never,
+      ]);
+      expect(await studio.cutSelection()).toBe(false);
+      expect(editing.transform).not.toHaveBeenCalled();
+      expect(studio.internals.store!.transact).not.toHaveBeenCalled();
+      expect(clipboard.get()).toBeNull();
+      expect(studio.getState().toolNotice).toContain("Nothing was copied or cut");
+    } finally {
+      await studio.dispose();
+    }
+  });
+
+  it.each(["same studio", "another studio"])(
+    "the newest copy wins reverse completion in %s",
+    async (where) => {
+      const firstStudio = new Studio({ project, userId: "u1", serverSave: false });
+      const secondStudio =
+        where === "same studio"
+          ? firstStudio
+          : new Studio({ project, userId: "u1", serverSave: false });
+      const writeText = vi.fn(async () => {});
+      vi.stubGlobal("navigator", { clipboard: { writeText } });
+      await firstStudio.start(fakeCanvas());
+      if (secondStudio !== firstStudio) await secondStudio.start(fakeCanvas());
+      selectForCopy(firstStudio);
+      selectForCopy(secondStudio);
+      const older = deferred<object[]>(),
+        newer = deferred<object[]>();
+      editing.transform
+        .mockImplementationOnce(() => older.promise)
+        .mockImplementationOnce(() => newer.promise);
+      const a = firstStudio.copySelection(),
+        b = secondStudio.copySelection();
+      expect(editing.transform).toHaveBeenCalledTimes(2);
+      expect(writeText).not.toHaveBeenCalled(); // no premature system marker
+      newer.resolve([{ oldId: "op", op: { v: 1, k: "shape", id: "newer" } }]);
+      expect(await b).toBe(true);
+      const published = clipboard.get();
+      await vi.waitFor(() => expect(writeText).toHaveBeenCalledWith(clipToken(published!)));
+      older.resolve([{ oldId: "op", op: { v: 1, k: "shape", id: "older" } }]);
+      expect(await a).toBe(false);
+      expect(clipboard.get()).toBe(published);
+      expect(published!.parts[0].ops[0].id).toBe("newer");
+      expect(writeText).toHaveBeenCalledTimes(1);
+      await firstStudio.dispose();
+      if (secondStudio !== firstStudio) await secondStudio.dispose();
+    },
+  );
+
+  it.each(["dispose", "restart"])(
+    "does not publish or mark the system clipboard after %s",
+    async (transition) => {
+      const studio = new Studio({ project, userId: "u1", serverSave: false });
+      const writeText = vi.fn(async () => {});
+      vi.stubGlobal("navigator", { clipboard: { writeText } });
+      const canvas = fakeCanvas();
+      await studio.start(canvas);
+      selectForCopy(studio);
+      const prepared = deferred<object[]>();
+      editing.transform.mockImplementationOnce(() => prepared.promise);
+      const copying = studio.copySelection();
+      expect(editing.transform).toHaveBeenCalledOnce();
+      await studio.dispose();
+      if (transition === "restart") await studio.start(canvas);
+      prepared.resolve([{ oldId: "op", op: { v: 1, k: "shape", id: "stale" } }]);
+      expect(await copying).toBe(false);
+      expect(clipboard.get()).toBeNull();
+      expect(writeText).not.toHaveBeenCalled();
+      if (transition === "restart") await studio.dispose();
+    },
+  );
+
+  it("Studio A falls back to the newest shared clip after Studio B's OS write fails", async () => {
+    const a = new Studio({ project, userId: "u1", serverSave: false });
+    const b = new Studio({ project, userId: "u1", serverSave: false });
+    const writeText = vi
+      .fn()
+      .mockResolvedValueOnce(undefined)
+      .mockRejectedValueOnce(new Error("denied"));
+    vi.stubGlobal("navigator", { clipboard: { writeText } });
+    await a.start(fakeCanvas());
+    await b.start(fakeCanvas());
+    try {
+      editing.transform.mockResolvedValue([{ oldId: "op", op: { v: 1, k: "shape", id: "copy" } }]);
+      selectForCopy(a);
+      selectForCopy(b);
+      expect(await a.copySelection()).toBe(true);
+      const old = clipboard.get()!;
+      await vi.waitFor(() => expect(clipboard.onSystem(old)).toBe(true));
+      expect(await b.copySelection()).toBe(true);
+      const newest = clipboard.get()!;
+      expect(newest.id).not.toBe(old.id);
+      await vi.waitFor(() => expect(writeText).toHaveBeenCalledTimes(2));
+      expect(clipboard.onSystem(newest)).toBe(false);
+      let pasted: typeof newest | null = null;
+      vi.spyOn(a, "pasteClip").mockImplementation(async () => {
+        pasted = clipboard.get();
+        return true;
+      });
+      expect(a.pasteFromSystem(clipToken(old), false)).toBe(true);
+      expect(pasted).toBe(newest);
+      // A failure on B must not leave A's previous success attached to the new clip.
+      expect(clipboard.onSystem(old)).toBe(false);
+    } finally {
+      await a.dispose();
+      await b.dispose();
+    }
+  });
+
+  it("ignores an older preparation rejection after a newer copy has succeeded", async () => {
+    const studio = new Studio({ project, userId: "u1", serverSave: false });
+    const writeText = vi.fn(async () => {});
+    vi.stubGlobal("navigator", { clipboard: { writeText } });
+    await studio.start(fakeCanvas());
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      selectForCopy(studio);
+      const older = deferred<object[]>(),
+        newer = deferred<object[]>();
+      editing.transform.mockReturnValueOnce(older.promise).mockReturnValueOnce(newer.promise);
+      const first = studio.copySelection(),
+        second = studio.copySelection();
+      newer.resolve([{ oldId: "op", op: { v: 1, k: "shape", id: "newer" } }]);
+      expect(await second).toBe(true);
+      const published = clipboard.get()!;
+      await vi.waitFor(() => expect(clipboard.onSystem(published)).toBe(true));
+      const notice = studio.getState().toolNotice;
+      older.reject(new Error("older transform failed"));
+      expect(await first).toBe(false);
+      expect(clipboard.get()).toBe(published);
+      expect(clipboard.onSystem(published)).toBe(true);
+      expect(studio.getState().toolNotice).toBe(notice);
+      expect(error).not.toHaveBeenCalled();
+      expect(writeText).toHaveBeenCalledOnce();
+    } finally {
+      error.mockRestore();
+      await studio.dispose();
+    }
+  });
+
+  it.each(["resolve", "reject"] as const)(
+    "an issued OS write that %ss after restart cannot confirm the new clip",
+    async (completion) => {
+      const studio = new Studio({ project, userId: "u1", serverSave: false });
+      const oldStarted = deferred<void>(),
+        nextStarted = deferred<void>();
+      const oldWrite = deferred<void>(),
+        nextWrite = deferred<void>();
+      const writeText = vi
+        .fn()
+        .mockImplementationOnce(() => {
+          oldStarted.resolve();
+          return oldWrite.promise;
+        })
+        .mockImplementationOnce(() => {
+          nextStarted.resolve();
+          return nextWrite.promise;
+        });
+      vi.stubGlobal("navigator", { clipboard: { writeText } });
+      const canvas = fakeCanvas();
+      await studio.start(canvas);
+      try {
+        editing.transform.mockResolvedValue([
+          { oldId: "op", op: { v: 1, k: "shape", id: "copy" } },
+        ]);
+        selectForCopy(studio);
+        await studio.copySelection();
+        await oldStarted.promise;
+        const old = clipboard.get()!;
+        await studio.dispose();
+        await studio.start(canvas);
+        selectForCopy(studio);
+        await studio.copySelection();
+        const next = clipboard.get()!;
+        expect(clipboard.onSystem(next)).toBe(false);
+        if (completion === "resolve") oldWrite.resolve();
+        else oldWrite.reject(new Error("denied after disposal"));
+        await nextStarted.promise; // old completion has settled and the queue has advanced
+        expect(clipboard.onSystem(old)).toBe(false);
+        expect(clipboard.onSystem(next)).toBe(false);
+        expect(clipboard.get()).toBe(next);
+        nextWrite.resolve();
+        await vi.waitFor(() => expect(clipboard.onSystem(next)).toBe(true));
+      } finally {
+        oldWrite.resolve();
+        nextWrite.resolve();
+        await studio.dispose();
+      }
+    },
+  );
+
+  it("does not confirm a clipboard write completing after disposal without a replacement", async () => {
+    const studio = new Studio({ project, userId: "u1", serverSave: false });
+    const started = deferred<void>(),
+      finished = deferred<void>();
+    vi.stubGlobal("navigator", {
+      clipboard: {
+        writeText: () => {
+          started.resolve();
+          return finished.promise;
+        },
+      },
+    });
+    await studio.start(fakeCanvas());
+    const queued = vi.spyOn(clipboard, "writeSystem");
+    try {
+      editing.transform.mockResolvedValue([{ oldId: "op", op: { v: 1, k: "shape", id: "copy" } }]);
+      selectForCopy(studio);
+      await studio.copySelection();
+      await started.promise;
+      const clip = clipboard.get()!;
+      const completion = queued.mock.results[0].value as Promise<boolean>;
+      await studio.dispose();
+      finished.resolve();
+      // Wait for this exact request, without invalidating it via a newer copy.
+      // This isolates disposal's lifecycle guard from the latest-request guard.
+      expect(await completion).toBe(false);
+      expect(clipboard.get()).toBe(clip);
+      expect(clipboard.onSystem(clip)).toBe(false);
+    } finally {
+      finished.resolve();
+      queued.mockRestore();
+      await studio.dispose();
+    }
+  });
+
   describe.each(["selection", "duplicate", "fill"] as const)("deferred %s edit", (operation) => {
     it.each(["recovery", "restart"] as const)(
       "does not mutate either document after %s",

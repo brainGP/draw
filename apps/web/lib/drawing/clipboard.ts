@@ -58,13 +58,48 @@ export function clipboardHolds(
 }
 
 let current: Clip | null = null;
+// Confirmation belongs to a particular published clip, never to the studio that copied it.
+let systemClipId: string | null = null;
+let copyRequest = 0;
+let systemWrite: Promise<unknown> = Promise.resolve();
 const listeners = new Set<() => void>();
 
 /** This tab's clipboard (shared by every canvas opened in it). */
 export const clipboard = {
   get: () => current,
-  set(clip: Clip | null) {
+  onSystem: (clip: Clip) => current === clip && systemClipId === clip.id,
+  /** Shared across studios: an older canvas must not finish over a newer copy. */
+  beginCopy: () => ++copyRequest,
+  isLatest: (request: number) => request === copyRequest,
+  publish(request: number, clip: Clip): boolean {
+    if (request !== copyRequest) return false;
     current = clip;
+    systemClipId = null;
+    for (const l of listeners) l();
+    return request === copyRequest && current === clip;
+  },
+  /** Serialize OS writes too. Recheck after waiting for an already-issued write, so
+   * an invalidated queued request never calls the browser Clipboard API. */
+  writeSystem(request: number, live: () => boolean, write: () => Promise<void>): Promise<boolean> {
+    const clip = current;
+    const task = systemWrite.then(async () => {
+      if (request !== copyRequest || !live()) return false;
+      try {
+        await write();
+        if (request !== copyRequest || current !== clip || !live()) return false;
+        systemClipId = clip?.id ?? null;
+        return true;
+      } catch {
+        return false;
+      }
+    });
+    systemWrite = task;
+    return task;
+  },
+  set(clip: Clip | null) {
+    copyRequest++;
+    current = clip;
+    systemClipId = null;
     for (const l of listeners) l();
   },
   subscribe(l: () => void) {
@@ -72,6 +107,46 @@ export const clipboard = {
     return () => void listeners.delete(l);
   },
 };
+
+export type ClipboardAssets =
+  | { status: "available"; refs: Map<string, Engine.BlobRef> }
+  | { status: "missing" | "unsupported" };
+
+/** Only admit records whose binary dependencies already exist, intact, in the target.
+ * External/non-inline data needs a separate transfer protocol; never invent or drop a ref.
+ * Engine functions are injected to keep the tab clipboard independent of GPU initialization.
+ */
+export async function clipboardAssets(
+  op: Engine.OpRecord,
+  engine: Pick<typeof Engine, "classifyOp" | "validateBlobRef" | "blobHash" | "sniffBlob">,
+  blobRef: (hash: string) => Engine.BlobRef | undefined,
+): Promise<ClipboardAssets> {
+  if (engine.classifyOp(op).cls !== "known") return { status: "unsupported" };
+  const record = op as Engine.KnownOp;
+  // transformOps currently handles placed raster patches, not raster erase semantics.
+  if (record.k === "raster" && record.erase) return { status: "unsupported" };
+  const hashes = new Set<string>();
+  if (record.clip) hashes.add(record.clip);
+  if (record.k === "text") hashes.add(record.raster);
+  if (record.k === "fill") hashes.add(record.patch);
+  if (record.k === "raster" && record.place) hashes.add(record.place.patch);
+  const refs = new Map<string, Engine.BlobRef>();
+  for (const hash of hashes) {
+    const ref = blobRef(hash);
+    if (!ref) return { status: "missing" };
+    if (!engine.validateBlobRef(ref).ok || !ref.inline) return { status: "unsupported" };
+    try {
+      if ((await engine.blobHash(ref.inline)) !== hash) return { status: "unsupported" };
+      const header = engine.sniffBlob(ref.inline);
+      if (header.mime !== ref.mime || header.w !== ref.w || header.h !== ref.h)
+        return { status: "unsupported" };
+    } catch {
+      return { status: "unsupported" };
+    }
+    refs.set(hash, ref);
+  }
+  return { status: "available", refs };
+}
 
 /**
  * How far a paste moves the copied things (canvas px). The nth paste (from 1) while the

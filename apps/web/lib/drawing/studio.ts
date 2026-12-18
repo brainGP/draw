@@ -16,6 +16,7 @@ import {
   clipboard,
   clipToken,
   clipboardHolds,
+  clipboardAssets,
   pasteOffset,
   pasteTargets,
   type Clip,
@@ -2465,8 +2466,6 @@ export class Studio {
 
   /* -------------------------------------------------------- copy & paste */
 
-  /** The system clipboard holds this tab's selection marker (false when it couldn't be set). */
-  private clipOnSystem = false;
   /** Ctrl/⌘+V: pasted from the keyboard if the browser sends no paste event. */
   private pasteFallback: ReturnType<typeof setTimeout> | null = null;
 
@@ -2479,27 +2478,36 @@ export class Studio {
     const engine = this.engine;
     const store = this.store;
     if (!s || !engine || !store) return false;
+    const request = clipboard.beginCopy();
+    const gen = this.gen;
+    const live = () => this.gen === gen && this.store === store && this.session === s;
+    const current = () => live() && clipboard.isLatest(request);
     const id = engine.newId();
-    // Mark the system clipboard straight away, while the key press or tap still counts as
-    // the person's own action (browsers refuse clipboard writes later).
-    this.clipOnSystem = false;
-    try {
-      const write = navigator.clipboard?.writeText(clipToken({ id }));
-      if (write) {
-        this.clipOnSystem = true;
-        write.catch(() => (this.clipOnSystem = false));
-      }
-    } catch {
-      /* no clipboard access: Paste in the app still works */
+    const matrix = [...s.m] as Engine.Affine;
+    const ctx = this.transformCtx();
+    // Snapshot the selection before the first await; a later run must not supply its ops.
+    const selected = s.parts.map((part) => ({
+      ...part,
+      ops: this.knownOps(part.layerId).filter((o) => part.ids.has(o.id)),
+    }));
+    // transformOps cannot preserve raster erase semantics. Reject the whole copy
+    // before transforming, so Cut cannot delete originals after a partial copy.
+    if (selected.some((part) => part.ops.some((op) => op.k === "raster" && op.erase))) {
+      this.set({
+        toolNotice:
+          "This selection contains raster erase records that Copy cannot preserve. Nothing was copied or cut.",
+      });
+      return false;
     }
     const parts: Clip["parts"] = [];
     const brushes: Clip["brushes"] = {};
     const all: Engine.KnownOp[] = [];
     try {
-      for (const part of s.parts) {
-        let ops = this.knownOps(part.layerId).filter((o) => part.ids.has(o.id));
-        if (!Sel.isIdentity(s.m)) {
-          const reps = await engine.transformOps(ops, s.m, this.transformCtx());
+      for (const part of selected) {
+        let ops = part.ops;
+        if (!Sel.isIdentity(matrix)) {
+          const reps = await engine.transformOps(ops, matrix, ctx);
+          if (!current()) return false;
           for (const r of reps) if (r.brush) brushes[r.brush.hash] = r.brush.params;
           ops = reps.map((r) => r.op);
         }
@@ -2514,20 +2522,32 @@ export class Studio {
         parts.push({ layerId: part.layerId, image: part.image, ops: copied });
       }
     } catch (err) {
+      if (!current()) return false;
       console.error("copy failed", err);
       this.set({ toolNotice: "Couldn't copy that. Try a smaller selection." });
       return false;
     }
     const b = engine.opsBounds(all);
-    if (!parts.length || !b) return false;
-    clipboard.set({
+    if (!current() || !parts.length || !b) return false;
+    const clip: Clip = {
       id,
       canvasId: this.opts.project.id,
       parts,
       brushes,
       bounds: { x: b[0], y: b[1], w: b[2], h: b[3] },
       pastes: 0,
-    });
+    };
+    if (!clipboard.publish(request, clip) || !current()) return false;
+    // Preparation may outlive user activation: denied OS access is harmless; the app's
+    // clipboard still works. Never write a marker before knowing this copy is current.
+    void clipboard.writeSystem(
+      request,
+      () => this.gen === gen && this.store === store,
+      async () => {
+        if (!navigator.clipboard?.writeText) throw new Error("System clipboard unavailable");
+        await navigator.clipboard.writeText(clipToken(clip));
+      },
+    );
     return true;
   }
 
@@ -2551,7 +2571,7 @@ export class Studio {
     if (!clip || this.state.readOnly) return false;
     let holds = clipboardHolds(text, hasFiles, clip);
     // The marker never reached the system clipboard: what's there may be older than the copy.
-    if (holds === "other" && !hasFiles && !this.clipOnSystem) holds = "unknown";
+    if (holds === "other" && !hasFiles && !clipboard.onSystem(clip)) holds = "unknown";
     if (holds === "other") return false;
     void this.pasteClip();
     return true;
@@ -2610,12 +2630,27 @@ export class Studio {
     };
     const copies: { layerId: string; reps: Engine.Replacement[] }[] = [];
     let skipped = 0;
+    let assetSkipped = 0;
+    const checkedAssets = new Map<string, Engine.BlobRef>();
     try {
       for (let i = 0; i < clip.parts.length; i++) {
         const part = clip.parts[i];
-        const reps = await engine.transformOps(part.ops, [1, 0, 0, 1, dx, dy], ctx, {
-          author: this.opts.userId,
-        });
+        const eligible: Engine.KnownOp[] = [];
+        for (const op of part.ops) {
+          const assets = await clipboardAssets(op, engine, ctx.blobRef);
+          if (!canCommit()) return false;
+          if (assets.status !== "available") {
+            assetSkipped++;
+            continue;
+          }
+          for (const [hash, ref] of assets.refs) checkedAssets.set(hash, ref);
+          eligible.push(op);
+        }
+        const reps = eligible.length
+          ? await engine.transformOps(eligible, [1, 0, 0, 1, dx, dy], ctx, {
+              author: this.opts.userId,
+            })
+          : [];
         skipped += part.ops.length - reps.length;
         // Strokes from another canvas bring their brush along.
         for (const rep of reps)
@@ -2631,11 +2666,22 @@ export class Studio {
       return false;
     }
     if (!canCommit()) return false;
+    // Asset maps may have changed while hashing/transforming. No await between this
+    // final identity check and the transaction that uses those exact references.
+    if ([...checkedAssets].some(([hash, ref]) => store.blobRef(hash) !== ref)) {
+      this.set({
+        toolNotice:
+          "The picture data changed while preparing Paste. Nothing was pasted; try again.",
+      });
+      return false;
+    }
     if (!copies.some((c) => c.reps.length)) {
       this.set({
-        toolNotice: skipped
-          ? "Fills and pictures can only be pasted on the canvas they came from."
-          : "Nothing to paste.",
+        toolNotice: assetSkipped
+          ? "Nothing pasted: required image or mask data is missing, invalid, or unsupported on this canvas. The originals are unchanged."
+          : skipped
+            ? "Fills and pictures can only be pasted on the canvas they came from."
+            : "Nothing to paste.",
       });
       return false;
     }
@@ -2655,9 +2701,11 @@ export class Studio {
       picked.set(c.layerId, [...(picked.get(c.layerId) ?? []), ...c.reps.map((x) => x.op.id)]);
     }
     this.beginSelection(picked);
-    if (skipped)
+    if (assetSkipped || skipped)
       this.set({
-        toolNotice: "Fills and pictures from another canvas were left out: they stay on their own.",
+        toolNotice: assetSkipped
+          ? "Some items were skipped because their image or mask data is missing, invalid, or unsupported on this canvas. The originals are unchanged."
+          : "Unsupported items were left out. The originals are unchanged.",
       });
     return true;
   }
