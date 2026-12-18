@@ -14,6 +14,7 @@
  * shows who drew what. The app's name sits quietly in the corner, and its address on the
  * end card, so a shared video says where it was made.
  */
+import { releaseCanvas, roundRectPath } from "./browser-quirks";
 import { CanvasSync } from "./canvas-sync";
 import { currentCanvasEpoch } from "./canvas-identity";
 import { decodeImageInBrowser } from "./image-import";
@@ -134,6 +135,7 @@ export async function makeTimelapse(opts: {
     cleanups.push(() => {
       renderer.destroy();
       untrack();
+      releaseCanvas(glCanvas);
     });
     renderer.resize({
       cssW: L.art.w,
@@ -153,6 +155,8 @@ export async function makeTimelapse(opts: {
     out.height = frame.height;
     const ctx = out.getContext("2d", { alpha: false })!;
     const base = backdrop(frame, L);
+    // iPhone and iPad keep big canvases' memory until it's given back (browser-quirks.ts).
+    cleanups.push(() => [art, out, base].forEach(releaseCanvas));
 
     const people = new Map(opts.artists.map((a) => [a.id, a]));
     const who = (id: string) => people.get(id) ?? { id, name: "Someone", color: "#c9c9d6" };
@@ -368,8 +372,15 @@ async function recordWithMediaRecorder(job: EncodeJob): Promise<TimelapseResult>
   // Some browsers only capture canvases that are in the page: keep it there, out of sight.
   Object.assign(canvas.style, { position: "fixed", left: "-100000px", top: "0" });
   document.body.appendChild(canvas);
-  const stream = canvas.captureStream(0);
-  const track = stream.getVideoTracks()[0] as CanvasCaptureMediaStreamTrack;
+  // Frames are pushed one at a time where the browser allows it (requestFrame); elsewhere the
+  // canvas is captured at the video's frame rate, which the loop below keeps pace with.
+  let stream = canvas.captureStream(0);
+  let track = stream.getVideoTracks()[0] as CanvasCaptureMediaStreamTrack | undefined;
+  if (typeof track?.requestFrame !== "function") {
+    stream.getTracks().forEach((t) => t.stop());
+    stream = canvas.captureStream(FPS);
+    track = undefined;
+  }
   const rec = new MediaRecorder(stream, { mimeType: mime, videoBitsPerSecond: 10_000_000 });
   const parts: Blob[] = [];
   rec.ondataavailable = (e) => e.data.size && parts.push(e.data);
@@ -380,7 +391,7 @@ async function recordWithMediaRecorder(job: EncodeJob): Promise<TimelapseResult>
     for (let f = 0; f < frames; f++) {
       if (signal?.aborted) throw abortError();
       await job.draw(f);
-      track.requestFrame();
+      track?.requestFrame();
       job.onProgress?.((f + 1) / frames);
       const wait = t0 + ((f + 1) * 1000) / FPS - performance.now();
       await new Promise((r) => setTimeout(r, Math.max(0, wait)));
@@ -428,7 +439,8 @@ function roundRect(
   r: number,
 ) {
   c.beginPath();
-  c.roundRect(x, y, w, h, Math.min(r, w / 2, h / 2));
+  // Safari before 16 and Firefox before 112 have no roundRect.
+  roundRectPath(c, x, y, w, h, Math.min(r, w / 2, h / 2));
 }
 
 /** The page's own fonts (Outfit for names, Inter for the rest), as canvas font families. */

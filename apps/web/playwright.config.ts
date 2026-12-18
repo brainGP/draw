@@ -22,17 +22,34 @@ export default defineConfig({
   },
   projects: [
     { name: "chromium", use: { ...devices["Desktop Chrome"] } },
-    // Engine checks on the other browser engines (Playwright-managed builds). The full
-    // cross-browser workspace E2E arrives with the workspace UI in M5.
+    // Engine checks and the cross-device workspace checks on the other browser engines
+    // (Playwright-managed builds; `npx playwright install webkit firefox` once).
     {
       name: "firefox",
-      testMatch: /(engine-(probe|doc|render|draw|m4)|strokes-stress)\.spec\.ts/,
+      testMatch: /(engine-(probe|doc|render|draw|m4)|strokes-stress|cross-device)\.spec\.ts/,
       use: { ...devices["Desktop Firefox"] },
     },
     {
       name: "webkit",
-      testMatch: /(engine-(probe|doc|render|draw|m4)|strokes-stress)\.spec\.ts/,
+      testMatch: /(engine-(probe|doc|render|draw|m4)|strokes-stress|cross-device)\.spec\.ts/,
       use: { ...devices["Desktop Safari"] },
+    },
+    // Phone and tablet emulation (screen size, touch, user agent). Not a real device: Apple
+    // Pencil, S Pen and real frame timing still need a try on the hardware.
+    {
+      name: "iphone",
+      testMatch: /cross-device\.spec\.ts/,
+      use: { ...devices["iPhone 15"] },
+    },
+    {
+      name: "ipad",
+      testMatch: /cross-device\.spec\.ts/,
+      use: { ...devices["iPad Pro 11"] },
+    },
+    {
+      name: "galaxy-tab",
+      testMatch: /cross-device\.spec\.ts/,
+      use: { ...devices["Galaxy Tab S9"] },
     },
   ],
 });

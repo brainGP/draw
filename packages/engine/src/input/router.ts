@@ -1,6 +1,7 @@
 import { cameraMatrix, invert } from "../camera/camera";
 import type { Renderer } from "../render/renderer";
 import type { BrushTool, StrokeChannels } from "../tools/brush-tool";
+import { InkPredictor } from "./predict";
 import { CLASSIFY_SAMPLES, PenClassifier, type PenEvent } from "./pressure";
 
 /**
@@ -16,7 +17,12 @@ import { CLASSIFY_SAMPLES, PenClassifier, type PenEvent } from "./pressure";
  *   dynamics simulate pressure from the recorded speed at dab time; see brush/dabs.ts.) On a session's first pen stroke the classifier hasn't
  *   decided yet, so up to 16 samples are held back until it can, then replayed.
  * - Input-handler work is O(samples) with no allocation of our own (P3); the browser's
- *   `getCoalescedEvents()` array is the only per-event allocation, and it isn't ours.
+ *   `getCoalescedEvents()` / `getPredictedEvents()` arrays are the only per-event allocations,
+ *   and they aren't ours.
+ * - Predicted ink (`onPredict`): after each pointermove of a stroke, where the pen will
+ *   probably be a frame from now (the browser's prediction, else an extrapolation; see
+ *   predict.ts), for a temporary tail drawn by the caller. Never fed to the tool: predictions
+ *   are not samples, so they are never stored, sent or replayed.
  */
 /**
  * Why a stroke wasn't committed: "empty" (no dabs), "pointercancel" (browser/OS took the
@@ -56,7 +62,16 @@ export type RouterOptions = {
    * Events it rejects are left alone for the caller to handle.
    */
   accept?: (e: PointerEvent) => boolean;
+  /**
+   * Predicted ink for the stroke in progress (view CSS px), after each pointermove; null when
+   * it should be taken away (the stroke ended or was cancelled, or the pen stopped). The
+   * object is reused between calls: read it, don't keep it.
+   */
+  onPredict?: (p: InkPrediction | null) => void;
 };
+
+/** The last raw pen position and where the pen will probably be next frame (view CSS px). */
+export type InkPrediction = { rawX: number; rawY: number; x: number; y: number };
 
 export type RawSample = {
   type: "down" | "move" | "up" | "cancel" | "hover";
@@ -87,6 +102,11 @@ export class InputRouter {
   private started = false;
   private viewScale = 1;
   private destroyed = false;
+  private readonly predictor = new InkPredictor();
+  private readonly predOut = new Float64Array(2);
+  private readonly prediction: InkPrediction = { rawX: 0, rawY: 0, x: 0, y: 0 };
+  /** A prediction was handed out and not yet taken away. */
+  private predicting = false;
 
   constructor(
     private readonly el: HTMLElement,
@@ -140,6 +160,7 @@ export class InputRouter {
     this.captured = false;
     this.recovered = undefined;
     this.recaptureTried = false;
+    this.predictor.reset();
     try {
       this.el.setPointerCapture(e.pointerId);
     } catch {
@@ -206,7 +227,36 @@ export class InputRouter {
     const list = typeof e.getCoalescedEvents === "function" ? e.getCoalescedEvents() : null;
     if (list && list.length > 0) for (let i = 0; i < list.length; i++) this.sample(list[i], "move");
     else this.sample(e, "move");
+    if (this.opts.onPredict) this.predict(e);
   };
+
+  /** Hands the caller where the pen will probably be next frame (see `onPredict`). */
+  private predict(e: PointerEvent) {
+    const cb = this.opts.onPredict!;
+    if (!this.started || this.holding || this.pointerId === null) return;
+    const out = this.predOut;
+    let ok = false;
+    const list = typeof e.getPredictedEvents === "function" ? e.getPredictedEvents() : null;
+    if (list && list.length > 0) {
+      const p = list[list.length - 1];
+      ok = this.predictor.fromPoint(p.clientX - this.rectX, p.clientY - this.rectY, out);
+    }
+    if (!ok) ok = this.predictor.extrapolate(out);
+    if (!ok) {
+      if (this.predicting) {
+        this.predicting = false;
+        cb(null);
+      }
+      return;
+    }
+    const p = this.prediction;
+    p.rawX = this.predictor.lastX;
+    p.rawY = this.predictor.lastY;
+    p.x = out[0];
+    p.y = out[1];
+    this.predicting = true;
+    cb(p);
+  }
 
   private onUp = (e: PointerEvent) => {
     if (e.pointerId !== this.pointerId) return;
@@ -301,6 +351,10 @@ export class InputRouter {
     const id = this.pointerId;
     this.pointerId = null;
     this.holding = false;
+    if (this.predicting) {
+      this.predicting = false;
+      this.opts.onPredict?.(null);
+    }
     if (id !== null && this.el.hasPointerCapture?.(id)) {
       try {
         this.el.releasePointerCapture(id);
@@ -325,6 +379,7 @@ export class InputRouter {
     const twist = pen ? e.twist || 0 : 0;
     if (this.opts.onRawSample) this.record(e, type);
     if (type === "up") return; // up's position equals the last move; pressure is 0 by spec
+    if (this.opts.onPredict) this.predictor.push(vx, vy, e.timeStamp);
     if (pen) this.classifier.observe(p, tiltX, tiltY, twist);
     if (this.holding) {
       const o = this.nHeld * 7;

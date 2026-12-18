@@ -25,9 +25,13 @@ export function BrushCursor({
     const canvas = canvasRef.current;
     const ring = ringRef.current;
     if (!canvas || !ring) return;
+    // Client coordinates: the canvas box is read once per painted frame, not on every
+    // pointer event (reading it right after this component moved the ring forces a layout).
     let x = 0;
     let y = 0;
     let over = false;
+    let shownD = -1;
+    let shownKind = "";
     let flashUntil = 0;
     let raf = 0;
     let lastSize = studio.getState().size;
@@ -41,22 +45,21 @@ export function BrushCursor({
       const d = s.size * s.zoom;
       const show = usable && (over || flashing) && d >= MIN_RING_PX;
       // Hide the system cursor only while the ring stands in for it.
-      canvas.dataset.brushCursor = show && over ? "ring" : usable && over ? "cross" : "";
+      const cursor = show && over ? "ring" : usable && over ? "cross" : "";
+      if (canvas.dataset.brushCursor !== cursor) canvas.dataset.brushCursor = cursor;
       if (!show) {
-        ring.style.opacity = "0";
+        if (shownD !== -1) ring.style.opacity = "0";
+        shownD = -1;
         return;
       }
-      let cx = x;
-      let cy = y;
-      if (!over) {
-        const r = canvas.getBoundingClientRect();
-        cx = r.width / 2;
-        cy = r.height / 2;
-      }
-      ring.style.opacity = "1";
-      ring.style.width = ring.style.height = `${d}px`;
+      const r = canvas.getBoundingClientRect();
+      const cx = over ? x - r.left : r.width / 2;
+      const cy = over ? y - r.top : r.height / 2;
+      if (shownD === -1) ring.style.opacity = "1";
+      if (d !== shownD) ring.style.width = ring.style.height = `${d}px`;
+      shownD = d;
       ring.style.transform = `translate3d(${cx - d / 2}px, ${cy - d / 2}px, 0)`;
-      ring.dataset.kind = s.tool;
+      if (shownKind !== s.tool) ring.dataset.kind = shownKind = s.tool;
       if (flashing && !over) raf = requestAnimationFrame(paint);
     };
     const schedule = () => {
@@ -68,9 +71,8 @@ export function BrushCursor({
         schedule();
         return;
       }
-      const r = canvas.getBoundingClientRect();
-      x = e.clientX - r.left;
-      y = e.clientY - r.top;
+      x = e.clientX;
+      y = e.clientY;
       over = true;
       schedule();
     };

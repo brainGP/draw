@@ -96,8 +96,10 @@ export {
   type RawSample as CleanupSample,
 } from "./stroke/cleanup";
 export { PenClassifier, CLASSIFY_SAMPLES, type PenEvent } from "./input/pressure";
+export { InkPredictor, PREDICT_LEAD_MS, PREDICT_MAX_PX, PREDICT_STALE_MS } from "./input/predict";
 export {
   InputRouter,
+  type InkPrediction,
   type RawSample,
   type RouterOptions,
   type StrokeDiscardReason,

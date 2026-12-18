@@ -6,6 +6,7 @@ import { usePlanFeatures } from "@/lib/billing/use-features";
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import type * as Engine from "@drawtogether/engine";
+import { lockPageGestures } from "@/lib/drawing/browser-quirks";
 import { DropdownMenu, Popover } from "radix-ui";
 import {
   AlertTriangle,
@@ -164,6 +165,7 @@ export function WorkspaceShell({
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const overlayRef = useRef<HTMLCanvasElement>(null);
   const liveRef = useRef<HTMLCanvasElement>(null);
+  const inkAheadRef = useRef<HTMLCanvasElement>(null);
   const [studio] = useState(
     () =>
       new Studio({
@@ -183,6 +185,8 @@ export function WorkspaceShell({
       }),
   );
   const lock = room?.lock ?? null;
+  // No page zoom (Safari pinch over the toolbars) or pull-to-refresh while drawing.
+  useEffect(() => lockPageGestures(), []);
   useEffect(() => {
     if (features.data) studio.setLayerLimit(features.data.layerLimit);
   }, [studio, features.data]);
@@ -234,6 +238,7 @@ export function WorkspaceShell({
     let cancelled = false;
     studio.setOverlay(overlayRef.current);
     studio.setLiveOverlay(liveRef.current);
+    studio.setInkAhead(inkAheadRef.current);
     void studio.start(canvas).then(async () => {
       // A newer mount (React Strict Mode remounts in development) owns the studio now.
       if (cancelled) return;
@@ -303,7 +308,7 @@ export function WorkspaceShell({
   return (
     <HintProvider>
       <div
-        className="fixed inset-0 overflow-hidden bg-[#e9e9f1] text-fg select-none"
+        className="fixed inset-0 touch-manipulation overflow-hidden bg-[#e9e9f1] text-fg select-none [-webkit-tap-highlight-color:transparent] [-webkit-touch-callout:none]"
         data-testid="workspace"
         data-status={state.status}
         data-tool={state.tool}
@@ -386,6 +391,13 @@ export function WorkspaceShell({
           ref={liveRef}
           aria-hidden
           data-testid="live-overlay"
+          className="pointer-events-none absolute inset-0 z-[3] h-full w-full"
+        />
+        {/* Predicted ink: a short line ahead of your own stroke, never stored; no input. */}
+        <canvas
+          ref={inkAheadRef}
+          aria-hidden
+          data-testid="ink-ahead"
           className="pointer-events-none absolute inset-0 z-[3] h-full w-full"
         />
         {/* Tool previews (lasso outline) drawn above the artwork; never receives input. */}

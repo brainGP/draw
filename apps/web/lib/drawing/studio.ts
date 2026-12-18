@@ -21,6 +21,8 @@ import {
   type Clip,
 } from "./clipboard";
 import { Pinch, TouchSet, wrapAngle } from "./touch-gesture";
+import { drawTail, predictInkEnabled, tailAllowed, tailStyle } from "./predicted-ink";
+import { readbackNoise, releaseCanvas } from "./browser-quirks";
 
 /**
  * Studio: the drawing workspace's controller (client only). It owns the engine objects
@@ -222,6 +224,23 @@ export class Studio {
   /** The canvas is full (see `StudioState.full`); like a lock, but nothing clears it. */
   private fullReason: string | null = null;
   private liveOverlay: HTMLCanvasElement | null = null;
+  /**
+   * Predicted ink (predicted-ink.ts): its own 2D canvas over the artwork, the latest
+   * prediction from the input router (view px) and what the last frame showed (tests).
+   * Never stored or sent.
+   */
+  private inkAhead: HTMLCanvasElement | null = null;
+  private readonly inkPred = { on: false, rawX: 0, rawY: 0, x: 0, y: 0 };
+  private inkRaf = 0;
+  private inkStale: ReturnType<typeof setTimeout> | null = null;
+  private inkDrawn = false;
+  private lastTail: {
+    from: { x: number; y: number };
+    raw: { x: number; y: number };
+    ahead: { x: number; y: number };
+    width: number;
+  } | null = null;
+  private tailFrames = 0;
   /** Bumped by every start() and dispose(); stale async work from an earlier run stops. */
   private gen = 0;
   private sizes = new Map<Engine.BrushPresetId, number>();
@@ -571,10 +590,18 @@ export class Studio {
           () => liveOut.dispose(),
         );
       }
+      let storage: Storage | null = null;
+      try {
+        storage = window.localStorage;
+      } catch {
+        /* blocked storage (Brave shields, Safari private mode): defaults */
+      }
+      const predict = predictInkEnabled(storage);
       const router = new engine.InputRouter(canvas, {
         renderer,
         tool,
         accept: (e) => this.acceptDraw(e),
+        onPredict: predict ? (p) => this.onInkPredict(p) : undefined,
         onPenEvent: (e) => {
           if (e === "pressure-binary") this.set({ penNotice: true, pressure: "binary" });
           if (e === "pressure-real") this.set({ pressure: "real" });
@@ -603,7 +630,10 @@ export class Studio {
         onError: (err) => console.error("drawing error", err),
       });
       this.router = router;
-      this.cleanups.push(() => router.destroy());
+      this.cleanups.push(
+        () => router.destroy(),
+        () => this.clearInkAhead(),
+      );
 
       const refresh = () => this.refreshDoc();
       this.cleanups.push(
@@ -733,6 +763,101 @@ export class Studio {
   /** The 2D canvas where other people's strokes in progress are drawn (rooms). */
   setLiveOverlay(canvas: HTMLCanvasElement | null) {
     this.liveOverlay = canvas;
+  }
+
+  /** The 2D canvas for predicted ink: the short line ahead of your own stroke. */
+  setInkAhead(canvas: HTMLCanvasElement | null) {
+    this.inkAhead = canvas;
+  }
+
+  private onInkPredict(p: Engine.InkPrediction | null) {
+    if (this.inkStale) clearTimeout(this.inkStale);
+    this.inkStale = null;
+    const pred = this.inkPred;
+    if (!p) {
+      pred.on = false;
+      this.clearInkAhead();
+      return;
+    }
+    pred.on = true;
+    pred.rawX = p.rawX;
+    pred.rawY = p.rawY;
+    pred.x = p.x;
+    pred.y = p.y;
+    this.scheduleInkAhead();
+    // The pen stopped: a point ahead of it would read as ink that never comes. Shortly after
+    // the last move, draw the line only as far as the pen.
+    if (p.x !== p.rawX || p.y !== p.rawY) {
+      this.inkStale = setTimeout(() => {
+        this.inkStale = null;
+        if (!pred.on) return;
+        pred.x = pred.rawX;
+        pred.y = pred.rawY;
+        this.scheduleInkAhead();
+      }, 60);
+    }
+  }
+
+  private scheduleInkAhead() {
+    if (this.inkRaf) return;
+    this.inkRaf = requestAnimationFrame(() => {
+      this.inkRaf = 0;
+      this.paintInkAhead();
+    });
+  }
+
+  private paintInkAhead() {
+    const c = this.inkAhead;
+    const tool = this.tool;
+    const r = this.renderer;
+    const engine = this.engine;
+    if (!c || !tool || !r || !engine) return;
+    const dpr = renderDpr();
+    const w = Math.round(c.clientWidth * dpr);
+    const h = Math.round(c.clientHeight * dpr);
+    if (c.width !== w || c.height !== h) {
+      c.width = w;
+      c.height = h;
+      this.inkDrawn = false; // resizing cleared it
+    }
+    const ctx = c.getContext("2d");
+    if (!ctx) return;
+    if (this.inkDrawn) {
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      ctx.clearRect(0, 0, c.width, c.height);
+      this.inkDrawn = false;
+    }
+    this.lastTail = null;
+    const pred = this.inkPred;
+    const brush = tool.brush;
+    const dabs = tool.dabList;
+    if (!pred.on || !tool.drawing || !brush || dabs.n === 0) return;
+    if (!tailAllowed(brush.params, tool.stabilize)) return;
+    const o = (dabs.n - 1) * engine.DAB_STRIDE;
+    const from = engine.canvasToView(r.camera, { x: dabs.data[o], y: dabs.data[o + 1] });
+    const width = 2 * dabs.data[o + 2] * r.camera.scale;
+    const raw = { x: pred.rawX, y: pred.rawY };
+    const ahead = { x: pred.x, y: pred.y };
+    if (drawTail(ctx, dpr, from, width, raw, ahead, tailStyle(tool.color, brush.params))) {
+      this.inkDrawn = true;
+      this.tailFrames++;
+      this.lastTail = { from, raw, ahead, width };
+    }
+  }
+
+  private clearInkAhead() {
+    if (this.inkRaf) cancelAnimationFrame(this.inkRaf);
+    this.inkRaf = 0;
+    if (this.inkStale) clearTimeout(this.inkStale);
+    this.inkStale = null;
+    this.lastTail = null;
+    if (!this.inkDrawn) return;
+    this.inkDrawn = false;
+    const c = this.inkAhead;
+    const ctx = c?.getContext("2d");
+    if (!c || !ctx) return;
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.clearRect(0, 0, c.width, c.height);
   }
 
   /** Sends room changes now (before a relay swap). */
@@ -1410,8 +1535,22 @@ export class Studio {
     if (this.gesture?.kind === "pan") this.gesture = null;
   }
 
+  /**
+   * The canvas's page box, read at most once per frame: two-finger gestures and tool drags
+   * ask for it on every pointer event, and each read can force a layout. Layout changes
+   * (resize, rotation, the on-screen keyboard) take effect from the next frame anyway.
+   */
+  private rectCache: { left: number; top: number } | null = null;
+
   private local(e: { clientX: number; clientY: number }) {
-    const r = this.canvas!.getBoundingClientRect();
+    let r = this.rectCache;
+    if (!r) {
+      const b = this.canvas!.getBoundingClientRect();
+      r = this.rectCache = { left: b.left, top: b.top };
+      requestAnimationFrame(() => {
+        this.rectCache = null;
+      });
+    }
     return { x: e.clientX - r.left, y: e.clientY - r.top };
   }
 
@@ -3044,7 +3183,8 @@ export class Studio {
         ih,
         at.x * k,
         at.y * k,
-        this.state.fill.tolerance,
+        // Brave adds a little noise to read-back pixels: "exact" allows that much.
+        Math.max(this.state.fill.tolerance, readbackNoise()),
         this.state.fill.gap * k,
       );
       if (!flood) return false;
@@ -3152,6 +3292,19 @@ export class Studio {
   enableTestHandle(budget?: number) {
     this.debugTileBudget = budget;
     (window as unknown as { __dtStudio?: unknown }).__dtStudio = {
+      /** Predicted ink shown in the last frame (view px), or null; and frames that showed one. */
+      inkAhead: () => (this.lastTail ? structuredClone(this.lastTail) : null),
+      inkAheadFrames: () => this.tailFrames,
+      /** Painted pixels left on the predicted-ink canvas (0 once the stroke ends). */
+      inkAheadPixels: () => {
+        const c = this.inkAhead;
+        const ctx = c?.getContext("2d");
+        if (!c || !ctx || !c.width || !c.height) return 0;
+        const d = ctx.getImageData(0, 0, c.width, c.height).data;
+        let n = 0;
+        for (let i = 3; i < d.length; i += 4) if (d[i]) n++;
+        return n;
+      },
       counts: () => ({
         ...this.strokeCounts,
         reasons: { ...this.strokeCounts.reasons },
@@ -3389,11 +3542,18 @@ export class Studio {
     }
     const type = `image/${opts.format}`;
     const quality = opts.format === "jpeg" ? 0.95 : opts.format === "webp" ? 1 : undefined;
-    const blob = await new Promise<Blob | null>((res) => file.toBlob(res, type, quality));
-    if (!blob) throw new Error("This browser couldn't save the image. Try PNG.");
-    if (blob.type !== type)
-      throw new Error(`This browser can't save ${opts.format.toUpperCase()}. Try PNG.`);
-    return { blob, width: info.width, height: info.height, limited: info.limited };
+    const made = out;
+    try {
+      const blob = await new Promise<Blob | null>((res) => file.toBlob(res, type, quality));
+      if (!blob) throw new Error("This browser couldn't save the image. Try PNG.");
+      if (blob.type !== type)
+        throw new Error(`This browser can't save ${opts.format.toUpperCase()}. Try PNG.`);
+      return { blob, width: info.width, height: info.height, limited: info.limited };
+    } finally {
+      // iPhone and iPad keep big canvases' memory until it's given back (browser-quirks.ts).
+      releaseCanvas(file);
+      releaseCanvas(made);
+    }
   }
 
   /** Renders the artwork at ≤ 512 px and uploads it (WebP, PNG fallback). */
@@ -3413,6 +3573,7 @@ export class Studio {
       webp?.type === "image/webp"
         ? webp
         : await new Promise<Blob | null>((r) => c.toBlob(r, "image/png"));
+    releaseCanvas(c);
     if (blob) await this.opts.onThumbnail(blob);
   }
 }

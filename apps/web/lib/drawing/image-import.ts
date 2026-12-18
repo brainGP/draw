@@ -11,6 +11,8 @@
  * smooth when it is turned.
  */
 
+import { readbackNoise } from "./browser-quirks";
+
 export const IMAGE_MAX_FILE_BYTES = 20 * 1024 * 1024;
 export const IMAGE_MAX_SIDE = 2048;
 export const PIECE_MAX_BYTES = 16 * 1024;
@@ -115,11 +117,32 @@ function canEncodeWebp(): Promise<boolean> {
   return webpSupport;
 }
 
-/** True when every pixel in the area is fully transparent. */
-function blank(px: Uint8ClampedArray, w: number, x: number, y: number, pw: number, ph: number) {
+/**
+ * True when every pixel in the area is fully transparent. `noise`: alpha read back this low
+ * still counts as transparent (Brave adds a little noise to read-back pixels).
+ */
+export function blank(
+  px: Uint8ClampedArray,
+  w: number,
+  x: number,
+  y: number,
+  pw: number,
+  ph: number,
+  noise = 0,
+) {
   for (let j = y; j < y + ph; j++)
-    for (let i = x; i < x + pw; i++) if (px[(j * w + i) * 4 + 3] !== 0) return false;
+    for (let i = x; i < x + pw; i++) if (px[(j * w + i) * 4 + 3] > noise) return false;
   return true;
+}
+
+/** Pixels read back from a 2D canvas, or a clear error when the browser refused to give them. */
+function readPixels(ctx: Canvas2D["ctx"], w: number, h: number) {
+  const data = ctx.getImageData(0, 0, w, h).data;
+  if (data.length !== w * h * 4)
+    throw new ImageImportError(
+      "This browser blocked reading the picture's pixels. If you use Brave, allow it for this site in Shields and try again.",
+    );
+  return data;
 }
 
 async function encodePieces(
@@ -130,12 +153,13 @@ async function encodePieces(
   quality: number,
   budget: number,
 ): Promise<{ pieces: ImagePiece[] | null; bytes: number }> {
-  const px = full.ctx.getImageData(0, 0, w, h).data;
+  const px = readPixels(full.ctx, w, h);
+  const noise = readbackNoise();
   const pieces: ImagePiece[] = [];
   let total = 0;
   const piece = makeCanvas(PIECE_SIDE, PIECE_SIDE);
   const visit = async (x: number, y: number, pw: number, ph: number): Promise<boolean> => {
-    if (blank(px, w, x, y, pw, ph)) return true;
+    if (blank(px, w, x, y, pw, ph, noise)) return true;
     if (piece.canvas.width !== pw || piece.canvas.height !== ph) {
       piece.canvas.width = pw;
       piece.canvas.height = ph;
@@ -235,7 +259,7 @@ export async function decodeImageInBrowser(
   try {
     const { ctx } = makeCanvas(bitmap.width, bitmap.height);
     ctx.drawImage(bitmap, 0, 0);
-    const data = ctx.getImageData(0, 0, bitmap.width, bitmap.height).data;
+    const data = readPixels(ctx, bitmap.width, bitmap.height);
     return { w: bitmap.width, h: bitmap.height, rgba: new Uint8Array(data.buffer) };
   } finally {
     bitmap.close();
