@@ -509,6 +509,8 @@ test("relay: canvases swap at the host's signal, then the gallery shows them all
     // Free keeps playback; saving/share controls require the viewer's Pro plan.
     await expect(lapse.getByTestId("timelapse-save")).toHaveCount(0);
     await expect(lapse.getByTestId("timelapse-upgrade")).toBeVisible();
+    // The vertical shape is for saving and sharing, so Free doesn't get the choice.
+    await expect(lapse.getByTestId("timelapse-format")).toHaveCount(0);
     await db
       .collection("users")
       .updateOne(
@@ -530,6 +532,17 @@ test("relay: canvases swap at the host's signal, then the gallery shows them all
     if (process.env.SHOTS) await download.saveAs(`${process.env.SHOTS}/timelapse.mp4`);
     const { statSync } = await import("node:fs");
     expect(statSync(path).size).toBeGreaterThan(20_000);
+    // Pro can also make it vertical (9:16) for Reels, TikTok and Shorts, unless the canvas's
+    // own shape is tall already.
+    if (Number(h) <= Number(w)) {
+      await lapse.getByRole("radio", { name: "Vertical 9:16" }).click();
+      await expect(lapse).toContainText(/\d+ s · 1080×1920 · MP4/, { timeout: 60_000 });
+      const [tall] = await Promise.all([
+        ada.page.waitForEvent("download"),
+        lapse.getByTestId("timelapse-save").click(),
+      ]);
+      expect(tall.suggestedFilename()).toBe("your-canvas-timelapse-vertical.mp4");
+    }
     await ada.page.keyboard.press("Escape");
 
     // A browser without WebCodecs records the same frames instead (WebM, in real time).

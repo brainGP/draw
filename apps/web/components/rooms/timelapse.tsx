@@ -7,6 +7,7 @@ import { Clapperboard, Download, RotateCcw, Share2 } from "lucide-react";
 import { Dialog, DialogContent } from "@/components/ui/dialog";
 import { buttonClasses } from "@/components/ui/button";
 import type { TimelapseArtist, TimelapseResult } from "@/lib/drawing/timelapse";
+import type { TimelapseFormat } from "@/lib/drawing/timelapse-layout";
 import type { RoomDTO } from "@/lib/rooms/schemas";
 import { currentCanvasEpoch } from "@/lib/drawing/canvas-identity";
 import { cn } from "@/lib/utils";
@@ -16,11 +17,12 @@ export function timelapseArtists(room: RoomDTO): TimelapseArtist[] {
   return room.participants.map((p) => ({ id: p.userId, name: p.name, color: p.color }));
 }
 
-/** Videos made on this page, by canvas: opening one again shows it at once. */
+/** Videos made on this page, by canvas and shape: opening one again shows it at once. */
 type CachedVideo = { epoch: number; result: TimelapseResult; url: string };
 const made = new Map<string, CachedVideo>();
+const videoKey = (canvasId: string, format: TimelapseFormat) => `${canvasId}|${format}`;
 
-function fileName(title: string, ext: string) {
+function fileName(title: string, ext: string, format: TimelapseFormat = "fit") {
   const slug =
     title
       .toLowerCase()
@@ -28,7 +30,7 @@ function fileName(title: string, ext: string) {
       .replace(/[^a-z0-9]+/g, "-")
       .replace(/^-|-$/g, "")
       .slice(0, 60) || "drawing";
-  return `${slug}-timelapse.${ext}`;
+  return `${slug}-timelapse${format === "vertical" ? "-vertical" : ""}.${ext}`;
 }
 
 type Props = {
@@ -80,12 +82,26 @@ export function TimelapseButton({ look = "pill", className, ...props }: Props) {
  * Makes (or finds, if this page made it already) the timelapse of a canvas: the video once
  * it's ready, how far along it is, and what went wrong.
  */
-function useTimelapse({ canvasId, artists, turns }: Pick<Props, "canvasId" | "artists" | "turns">) {
+function useTimelapse({
+  canvasId,
+  artists,
+  turns,
+  format = "fit",
+}: Pick<Props, "canvasId" | "artists" | "turns"> & { format?: TimelapseFormat }) {
+  const key = videoKey(canvasId, format);
+  const [shown, setShown] = useState(key);
   const [video, setVideo] = useState<CachedVideo | null>(null);
   const [progress, setProgress] = useState(0);
   const [error, setError] = useState<string | null>(null);
   const [attempt, setAttempt] = useState(0);
   const artistsKey = JSON.stringify(artists);
+  // Another shape: drop the one on screen until that one is found or made.
+  if (shown !== key) {
+    setShown(key);
+    setVideo(null);
+    setProgress(0);
+    setError(null);
+  }
 
   useEffect(() => {
     const ac = new AbortController();
@@ -93,7 +109,7 @@ function useTimelapse({ canvasId, artists, turns }: Pick<Props, "canvasId" | "ar
     void (async () => {
       try {
         const epoch = await currentCanvasEpoch(canvasId, ac.signal);
-        const cached = made.get(canvasId);
+        const cached = made.get(key);
         if (cached?.epoch === epoch) {
           if (!ac.signal.aborted) setVideo(cached);
           return;
@@ -104,6 +120,7 @@ function useTimelapse({ canvasId, artists, turns }: Pick<Props, "canvasId" | "ar
           epoch,
           artists: JSON.parse(artistsKey) as TimelapseArtist[],
           turns,
+          format,
           signal: ac.signal,
           onProgress: (p) => {
             // Re-render at most every whole percent.
@@ -112,11 +129,11 @@ function useTimelapse({ canvasId, artists, turns }: Pick<Props, "canvasId" | "ar
           },
         });
         if (ac.signal.aborted) return;
-        const previous = made.get(canvasId);
+        const previous = made.get(key);
         if (previous && previous.epoch > epoch) return;
         const entry = { epoch, result, url: URL.createObjectURL(result.blob) };
         if (previous) URL.revokeObjectURL(previous.url);
-        made.set(canvasId, entry);
+        made.set(key, entry);
         setVideo(entry);
       } catch (err) {
         if (ac.signal.aborted) return;
@@ -124,7 +141,7 @@ function useTimelapse({ canvasId, artists, turns }: Pick<Props, "canvasId" | "ar
       }
     })();
     return () => ac.abort();
-  }, [canvasId, artistsKey, turns, attempt]);
+  }, [key, canvasId, artistsKey, turns, format, attempt]);
 
   const retry = () => {
     setError(null);
@@ -208,14 +225,25 @@ function Making({ progress, label }: { progress: number; label: string }) {
 function TimelapseBody({ canvasId, title, artists, turns }: Props) {
   const features = usePlanFeatures();
   const pro = features.data?.pro === true;
-  const { video, progress, error, retry } = useTimelapse({ canvasId, artists, turns });
+  // The vertical shape is for saving and sharing, so it comes with Pro; Free watches the
+  // canvas's own shape.
+  const [picked, setFormat] = useState<TimelapseFormat>("fit");
+  const format: TimelapseFormat = pro ? picked : "fit";
+  const { video, progress, error, retry } = useTimelapse({ canvasId, artists, turns, format });
+  // The canvas's own shape is tall already: the vertical video would be the same one.
+  const [tallAlready, setTallAlready] = useState(false);
+  if (format === "fit" && video && !tallAlready && video.result.height > video.result.width) {
+    setTallAlready(true);
+  }
 
-  const ratio = `${video?.result.width ?? 16} / ${video?.result.height ?? 9}`;
+  const ratio = `${video?.result.width ?? (format === "vertical" ? 9 : 16)} / ${
+    video?.result.height ?? (format === "vertical" ? 16 : 9)
+  }`;
   const share = async () => {
     if (!video || !pro) return;
     const current = await features.refetch();
     if (current.isError || !current.data?.pro) return;
-    const file = new File([video.result.blob], fileName(title, video.result.ext), {
+    const file = new File([video.result.blob], fileName(title, video.result.ext, format), {
       type: video.result.blob.type,
     });
     try {
@@ -229,7 +257,9 @@ function TimelapseBody({ canvasId, title, artists, turns }: Props) {
     typeof navigator !== "undefined" &&
     typeof navigator.canShare === "function" &&
     navigator.canShare({
-      files: [new File([], fileName(title, video.result.ext), { type: video.result.blob.type })],
+      files: [
+        new File([], fileName(title, video.result.ext, format), { type: video.result.blob.type }),
+      ],
     });
 
   return (
@@ -272,6 +302,35 @@ function TimelapseBody({ canvasId, title, artists, turns }: Props) {
           </div>
         )}
       </div>
+      {pro && !tallAlready && (
+        <div
+          role="radiogroup"
+          aria-label="Video shape"
+          className="mx-auto mt-3 flex w-fit gap-1 rounded-full bg-midnight/5 p-1"
+          data-testid="timelapse-format"
+        >
+          {(
+            [
+              ["fit", "Like the canvas"],
+              ["vertical", "Vertical 9:16"],
+            ] as const
+          ).map(([f, label]) => (
+            <button
+              key={f}
+              type="button"
+              role="radio"
+              aria-checked={format === f}
+              onClick={() => setFormat(f)}
+              className={cn(
+                "h-9 rounded-full px-4 text-[13px] font-bold",
+                format === f ? "bg-paper shadow-[0_1px_2px_rgba(16,16,20,0.1)]" : "text-dim",
+              )}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+      )}
       <div className="mt-4 flex flex-wrap items-center gap-2">
         <p className="mr-auto text-[13px] text-dim tabular-nums">
           {video
@@ -296,11 +355,11 @@ function TimelapseBody({ canvasId, title, artists, turns }: Props) {
               if (current.isError || !current.data?.pro) return;
               const link = document.createElement("a");
               link.href = video.url;
-              link.download = fileName(title, video.result.ext);
+              link.download = fileName(title, video.result.ext, format);
               link.click();
             }}
             href={video?.url}
-            download={video ? fileName(title, video.result.ext) : undefined}
+            download={video ? fileName(title, video.result.ext, format) : undefined}
             aria-disabled={!video}
             data-testid="timelapse-save"
             className={buttonClasses({

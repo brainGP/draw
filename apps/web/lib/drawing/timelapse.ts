@@ -10,13 +10,34 @@
  *
  * Each frame: the canvas on the light results backdrop, who's drawing (their colour and
  * name; "Turn 2 of 3" in a relay), a progress line, and at the end everyone who drew it.
+ * When more than one person drew it, a name tag in their colour follows each pen, so it
+ * shows who drew what. The app's name sits quietly in the corner, and its address on the
+ * end card, so a shared video says where it was made.
  */
-import type * as Engine from "@drawtogether/engine";
 import { CanvasSync } from "./canvas-sync";
 import { currentCanvasEpoch } from "./canvas-identity";
 import { decodeImageInBrowser } from "./image-import";
 import { trackGlContext } from "./gl-budget";
 import { Mp4Writer } from "@/lib/video/mp4";
+import { SITE_NAME, SITE_ORIGIN } from "@/lib/site/url";
+import {
+  captionAt,
+  frameLayout,
+  frameSize,
+  inkOn,
+  namesList,
+  TAG_LINGER_FRAMES,
+  tagBox,
+  type TimelapseFormat,
+} from "./timelapse-layout";
+
+export {
+  captionAt,
+  frameLayout,
+  frameSize,
+  namesList,
+  type TimelapseFormat,
+} from "./timelapse-layout";
 
 export type TimelapseArtist = { id: string; name: string; color: string };
 
@@ -33,50 +54,6 @@ export const FPS = 30;
 const BACKDROP = "#e9e9f1";
 const INK = "#101014";
 const DIM = "#5d5d70";
-
-/** Frame size: full HD in the canvas's orientation (square canvases get a square video). */
-export function frameSize(canvasW: number, canvasH: number): { width: number; height: number } {
-  const a = canvasW / canvasH;
-  if (a >= 1.15) return { width: 1920, height: 1080 };
-  if (a <= 1 / 1.15) return { width: 1080, height: 1920 };
-  return { width: 1080, height: 1080 };
-}
-
-/** Where things go in a frame (px). Caption below the canvas; even sizes for the encoder. */
-export function frameLayout(
-  frame: { width: number; height: number },
-  canvasW: number,
-  canvasH: number,
-) {
-  const u = Math.min(frame.width, frame.height) / 1080;
-  const margin = Math.round(56 * u);
-  const caption = Math.round(150 * u);
-  const boxW = frame.width - 2 * margin;
-  const boxH = frame.height - margin - caption;
-  const s = Math.min(boxW / canvasW, boxH / canvasH);
-  const w = Math.max(2, Math.floor((canvasW * s) / 2) * 2);
-  const h = Math.max(2, Math.floor((canvasH * s) / 2) * 2);
-  const x = Math.round((frame.width - w) / 2);
-  const y = Math.round(margin + (boxH - h) / 2);
-  return { u, art: { x, y, w, h, scale: w / canvasW }, captionTop: y + h };
-}
-
-/** Who's on screen at `frame`: the turn being drawn, or (in the hold) everyone. */
-export function captionAt(
-  plan: Pick<Engine.TimelapsePlan, "turns" | "holdFrom">,
-  frame: number,
-): { kind: "turn"; by: string; index: number } | { kind: "end" } {
-  if (frame >= plan.holdFrom || plan.turns.length === 0) return { kind: "end" };
-  let k = 0;
-  for (let i = 0; i < plan.turns.length; i++) if (plan.turns[i].fromFrame <= frame) k = i;
-  return { kind: "turn", by: plan.turns[k].by, index: k };
-}
-
-/** "Ada", "Ada and Bo", "Ada, Bo and Cy". */
-export function namesList(names: string[]): string {
-  if (names.length <= 1) return names[0] ?? "";
-  return `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`;
-}
 
 const tick = () => new Promise<void>((r) => setTimeout(r, 0));
 
@@ -111,12 +88,14 @@ async function pickEncoder(width: number, height: number): Promise<VideoEncoderC
 /**
  * Makes the timelapse of a canvas. `artists` names the people (others show as "Someone");
  * `turns` turns the caption into "Turn k of n" (a relay: one turn per artist in a row).
+ * `format` picks the video's shape (default: the canvas's own).
  */
 export async function makeTimelapse(opts: {
   canvasId: string;
   epoch?: number;
   artists: TimelapseArtist[];
   turns?: number;
+  format?: TimelapseFormat;
   onProgress?: (p: number) => void;
   signal?: AbortSignal;
 }): Promise<TimelapseResult> {
@@ -136,7 +115,7 @@ export async function makeTimelapse(opts: {
     const replay = new engine.TimelapseDoc(source, plan);
     cleanups.push(() => replay.destroy());
 
-    const frame = frameSize(meta.width, meta.height);
+    const frame = frameSize(meta.width, meta.height, opts.format);
     const L = frameLayout(frame, meta.width, meta.height);
 
     // The renderer draws the canvas at video size into its own (hidden) canvas.
@@ -180,6 +159,9 @@ export async function makeTimelapse(opts: {
     const drewIds = [...new Set(plan.turns.map((t) => t.by))];
     const endNames = namesList(drewIds.map((id) => who(id).name));
     const fonts = fontsOf();
+    // Name tags only say something when more than one person drew.
+    const tags = drewIds.length > 1;
+    let pen: { x: number; y: number; by: string; frame: number } | null = null;
 
     /** Draws the canvas as it is now into `art` (premultiplied → opaque, over white). */
     const renderArt = async () => {
@@ -207,7 +189,38 @@ export async function makeTimelapse(opts: {
       ctx.clip();
       ctx.drawImage(art, L.art.x, L.art.y);
       ctx.restore();
+      if (tags && pen && f < plan.holdFrom && f - pen.frame <= TAG_LINGER_FRAMES) {
+        drawTag(ctx, pen);
+      }
       drawCaption(ctx, f);
+    };
+
+    /** The pen's point and a pill with the artist's name in their colour beside it. */
+    const drawTag = (c: CanvasRenderingContext2D, p: { x: number; y: number; by: string }) => {
+      const u = L.u;
+      const a = who(p.by);
+      c.font = `700 ${24 * u}px ${fonts.sans}`;
+      const name = a.name.length > 24 ? `${a.name.slice(0, 23)}…` : a.name;
+      const box = tagBox(L, p, c.measureText(name).width);
+      c.save();
+      c.shadowColor = "rgba(16,16,20,0.22)";
+      c.shadowBlur = 10 * u;
+      c.shadowOffsetY = 3 * u;
+      c.fillStyle = "#ffffff";
+      c.beginPath();
+      c.arc(box.px, box.py, 9 * u, 0, Math.PI * 2);
+      c.fill();
+      c.fillStyle = a.color;
+      roundRect(c, box.x, box.y, box.w, box.h, box.h / 2);
+      c.fill();
+      c.restore();
+      c.fillStyle = a.color;
+      c.beginPath();
+      c.arc(box.px, box.py, 6 * u, 0, Math.PI * 2);
+      c.fill();
+      c.fillStyle = inkOn(a.color);
+      c.textBaseline = "middle";
+      c.fillText(name, box.x + 18 * u, box.y + box.h / 2 + 1 * u);
     };
 
     const drawCaption = (c: CanvasRenderingContext2D, f: number) => {
@@ -249,11 +262,12 @@ export async function makeTimelapse(opts: {
         c.font = `700 ${38 * u}px ${fonts.display}`;
         c.fillText(endNames ? `Drawn by ${endNames}` : "A blank canvas", x, line, L.art.w * 0.7);
       }
-      // The app's name, quietly, on the right.
+      // The app's name, quietly, on the right; its address on the end card.
       c.textAlign = "right";
       c.fillStyle = DIM;
       c.font = `700 ${28 * u}px ${fonts.display}`;
-      c.fillText("CanvasTogether", L.art.x + L.art.w, line + 2 * u);
+      const label = cap.kind === "end" ? new URL(SITE_ORIGIN).host : SITE_NAME;
+      c.fillText(label, L.art.x + L.art.w, line + 2 * u);
       c.textAlign = "left";
     };
 
@@ -270,6 +284,8 @@ export async function makeTimelapse(opts: {
       async draw(f) {
         // A stroke in progress is drawn live along its path (the renderer is the "live").
         if (replay.advanceTo(f, renderer) || f === 0) await renderArt();
+        const p = replay.pen();
+        if (p) pen = { ...p, frame: f };
         compose(f);
       },
     });

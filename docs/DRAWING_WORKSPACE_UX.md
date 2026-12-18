@@ -625,10 +625,14 @@ The button opens a dialog. It makes the video (with a progress bar), plays it on
 - Fills, pictures and shapes appear at the moment they were made. An eraser set to "All layers" is drawn once and lands on every layer.
 - Every frame is the real renderer's output at video size: full HD in the canvas's shape (1920×1080, 1080×1080 or 1080×1920), 30 fps. It's never a screen recording.
 - **Length:**
-  - Pen-down time is kept. Pauses between strokes count at most 1.5 s, and that includes a relay's swap.
+  - Pen-down time is kept. Pauses between strokes count at most 1.5 s, whether they lasted seconds, a relay's swap, or days before someone carried on. A pause inside a stroke (the pen held still on the screen) counts at most 0.5 s.
   - The drawing part lasts `4 + 8·√minutes` seconds, kept between 2 and 30 s, and is never slower than real time. So a few seconds of scribbles play at their own speed, a 1-minute sketch takes about 12 s, a 3-minute relay about 18 s, and 10 minutes or more takes 30 s.
   - Half a second of blank paper comes first, then 2.5 s on the finished picture.
 - **Caption:** who is drawing, with their colour; a relay adds "Turn 2 of 3". A progress line sits under the canvas, and the end card says "Drawn by ada and bo".
+- **Name tags:** when more than one person drew the canvas, a pill with the artist's name in their colour follows each pen as the stroke grows (it stays a moment after the pen lifts, then goes). It shows who drew what, which a solo drawing app can't.
+- **Shape (Pro):** "Like the canvas" (above) or "Vertical 9:16" (1080×1920) for Reels, TikTok and Shorts. The vertical video keeps the canvas and caption out of the top eighth and the bottom sixth, where those apps put their own buttons and text. The choice is for saving and sharing, so it shows only with Pro (see `docs/PLAN_FEATURES.md`), and only when the canvas isn't tall already. The file is named `…-timelapse-vertical.mp4`.
+- **App name:** "CanvasTogether" sits on the right of the caption while it draws, and the end card shows canvastogether.com, so a shared video says where it was made. It's the same on every plan: Free only watches in the app, and saving is Pro's.
+- **No day markers:** a break of minutes or days plays as the same short pause, and nothing marks it. Most room drawings are made in one sitting, and a "Day 2" card would interrupt the drawing for the few that aren't.
 - **Play it back:** in a relay's results, this plays the same video over the picture. A video is made once per page and shared with the Timelapse dialog.
 - **Encoding:** H.264 via WebCodecs, packed by our own MP4 writer (`lib/video/mp4.ts`, index first so phones and galleries open it at once). Making a video takes seconds. Browsers without a usable H.264 encoder record the same frames with MediaRecorder instead: WebM or MP4, made in real time.
 - What's on the canvas at the end is what's replayed: strokes that were undone or deleted aren't in the video.

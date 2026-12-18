@@ -17,6 +17,9 @@ import { trace } from "./fixtures/traces";
 const T0 = 1_797_000_000_000;
 const ADA = "665f000000000000000000a1";
 const BO = "665f000000000000000000b2";
+const MINUTE = 60_000;
+const HOUR = 60 * MINUTE;
+const DAY = 24 * HOUR;
 
 /** A stroke that took `ms` to draw (n samples, evenly timed) and ended at `t`. */
 function timed(brush: PreparedBrush, t: number, ms: number, by = ADA, n = 101, seed = 1) {
@@ -143,6 +146,110 @@ describe("planTimelapse", () => {
     replay.destroy();
   });
 
+  it("plays a break of hours or days as the same short pause as a minute's", async () => {
+    const brush = await brushP();
+    const plan = (gap: number) => {
+      const store = newStore();
+      // Ada draws three 2 s strokes, 1 s apart. After `gap`, Bo carries on with three more.
+      store.transact("local", (tx) => {
+        for (let i = 0; i < 3; i++) {
+          const end = T0 + 3000 * (i + 1);
+          tx.addOp(DEFAULT_LAYER_ID, timed(brush, end, 2000, ADA, 101, i + 1), { brush });
+        }
+        for (let i = 0; i < 3; i++) {
+          const end = T0 + 9000 + gap + 3000 * (i + 1);
+          tx.addOp(DEFAULT_LAYER_ID, timed(brush, end, 2000, BO, 101, i + 4), { brush });
+        }
+      });
+      return planTimelapse(store, { fps: 30 });
+    };
+    const minute = plan(MINUTE);
+    const nextDay = plan(DAY);
+    const nextWeek = plan(7 * DAY);
+    // 12 s of drawing, four 1 s pauses, and the break counted as 1.5 s.
+    expect(nextDay.activeMs).toBeCloseTo(12_000 + 4000 + 1500);
+    const frames = (p: ReturnType<typeof plan>) => p.actions.map((a) => [a.startFrame, a.endFrame]);
+    for (const p of [nextDay, nextWeek]) {
+      expect(p.frames).toBe(minute.frames);
+      expect(frames(p)).toEqual(frames(minute));
+    }
+    // On screen the break is well under a second.
+    expect(nextWeek.actions[3].startFrame - nextWeek.actions[2].endFrame).toBeLessThan(30);
+    expect(nextWeek.turns.map((t) => t.by)).toEqual([ADA, BO]);
+  });
+
+  it("fits a long history drawn over many days into at most 30 s, with no long pauses", async () => {
+    const brush = await brushP();
+    const store = newStore();
+    // 120 strokes of 5 s over about three weeks: a day off every 20 strokes, hours between
+    // the others.
+    let t = T0;
+    store.transact("local", (tx) => {
+      for (let i = 0; i < 120; i++) {
+        t += (i % 20 === 0 ? DAY : ((i % 7) + 1) * HOUR) + 5000;
+        tx.addOp(DEFAULT_LAYER_ID, timed(brush, t, 5000, i % 2 ? BO : ADA, 21, i + 1), {
+          brush,
+        });
+      }
+    });
+    const plan = planTimelapse(store, { fps: 30 });
+    expect(plan.actions).toHaveLength(120);
+    expect(plan.activeMs).toBeCloseTo(120 * 5000 + 119 * 1500);
+    // The drawing part is at the 30 s maximum; the whole video adds only the intro and hold.
+    expect(plan.holdFrom - plan.drawFrom).toBe(30 * 30);
+    expect(plan.frames).toBe(Math.round((0.5 + 30 + 2.5) * 30));
+    // Every pause on screen is at most the capped 1.5 s (in frames, rounded up).
+    const capFrames = Math.ceil(1500 / plan.msPerFrame) + 1;
+    for (let k = 1; k < plan.actions.length; k++) {
+      const gap = plan.actions[k].startFrame - plan.actions[k - 1].endFrame;
+      expect(gap).toBeGreaterThanOrEqual(0);
+      expect(gap).toBeLessThanOrEqual(capFrames);
+    }
+  });
+
+  it("cuts short a pause inside a stroke, and still places it by when the pen went down", async () => {
+    const brush = await brushP();
+    const store = newStore();
+    // Z: a 500 ms stroke that ends 500 ms before A's pen goes down.
+    const z = timed(brush, T0 - 500, 500, ADA, 101, 9);
+    // A: 101 samples 10 ms apart, but the pen rested on the screen for 20 s halfway through,
+    // so it took 21 s from pen down (T0) to pen up.
+    const pts = trace(101, { pressure: true, time: true, seed: 3 }).map((p, i) => ({
+      ...p,
+      t: 1000 + i * 10 + (i >= 50 ? 20_000 : 0),
+    }));
+    const a = strokeOp(
+      brush,
+      {
+        t: T0 + 21_000,
+        by: ADA,
+        samples: encodeSamples(pts, { pressure: true, time: true }),
+      },
+      3,
+    );
+    store.transact("local", (tx) => {
+      tx.addOp(DEFAULT_LAYER_ID, z, { brush });
+      tx.addOp(DEFAULT_LAYER_ID, a, { brush });
+    });
+    const plan = planTimelapse(store, { fps: 30 });
+    const A = plan.actions[1];
+    expect(A.ops.map((o) => o.id)).toEqual([a.id]);
+    // 99 steps of 10 ms, and the 20 s rest counted as 500 ms.
+    expect(A.sampleMs![100]).toBeCloseTo(99 * 10 + 500);
+    // The 500 ms between Z and A's pen going down is kept as it was.
+    expect(A.at).toBeCloseTo(1000);
+    expect(plan.activeMs).toBeCloseTo(500 + 500 + 1490);
+    // Replayed live, it is drawn whole and committed.
+    const replay = new TimelapseDoc(store, plan);
+    const live = new FakeLive();
+    for (let f = 0; f < plan.frames; f++) replay.advanceTo(f, live);
+    expect(live.calls.filter((c) => c.startsWith("commit"))).toEqual([
+      `commit ${z.id}`,
+      `commit ${a.id}`,
+    ]);
+    replay.destroy();
+  });
+
   it("spreads ops made in the same instant over the video", async () => {
     const brush = await brushP();
     const store = newStore();
@@ -190,6 +297,52 @@ describe("TimelapseDoc", () => {
     expect(live.calls).toEqual([`begin ${DEFAULT_LAYER_ID}`, `commit ${a.id}`]);
     expect(replay.store.ops(DEFAULT_LAYER_ID).map((o) => o.id)).toEqual([a.id]);
     expect(replay.done).toBe(true);
+    replay.destroy();
+  });
+
+  it("tells where the pen is while a stroke is drawn, and who holds it", async () => {
+    const brush = await brushP();
+    const store = newStore();
+    const a = timed(brush, T0 + 2000, 2000, ADA);
+    const b = timed(brush, T0 + 5000, 1000, BO, 101, 2);
+    store.transact("local", (tx) => {
+      tx.addOp(DEFAULT_LAYER_ID, a, { brush });
+      tx.addOp(DEFAULT_LAYER_ID, b, { brush });
+    });
+    const plan = planTimelapse(store, { fps: 30 });
+    const [A, B] = plan.actions;
+    const sa = decodeSamples(a.samples);
+    const replay = new TimelapseDoc(store, plan);
+    const live = new FakeLive();
+    expect(replay.pen()).toBeNull();
+    const seen: { x: number; y: number; by: string }[] = [];
+    for (let f = 0; f < A.endFrame; f++) {
+      replay.advanceTo(f, live);
+      const p = replay.pen();
+      if (p) seen.push(p);
+    }
+    // Ada's pen moves along her stroke, through its samples in order.
+    expect(seen.length).toBeGreaterThan(20);
+    expect(seen.every((p) => p.by === ADA)).toBe(true);
+    const index = (p: { x: number; y: number }) =>
+      Array.from(sa.x).findIndex((x, i) => x === p.x && sa.y[i] === p.y);
+    const at = seen.map(index);
+    expect(at.every((i) => i >= 0)).toBe(true);
+    expect(at.every((k, i) => i === 0 || k >= at[i - 1])).toBe(true);
+    // Her stroke ends: no pen until Bo's starts, then it's Bo's.
+    replay.advanceTo(A.endFrame, live);
+    if (B.startFrame > A.endFrame) expect(replay.pen()).toBeNull();
+    replay.advanceTo(B.startFrame + 2, live);
+    expect(replay.pen()?.by).toBe(BO);
+    replay.advanceTo(plan.frames, live);
+    expect(replay.pen()).toBeNull();
+    // Without the renderer nothing is drawn live, so there is no pen.
+    const still = new TimelapseDoc(store, plan);
+    for (let f = 0; f < plan.frames; f++) {
+      still.advanceTo(f);
+      expect(still.pen()).toBeNull();
+    }
+    still.destroy();
     replay.destroy();
   });
 

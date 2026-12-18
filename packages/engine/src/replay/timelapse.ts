@@ -5,9 +5,11 @@
  * Every op carries its author (`by`) and when it was made (`t`: for a stroke, when the pen
  * lifted), and strokes keep the time between their samples. So the drawing can be replayed
  * in order, each stroke growing along its path at the pace it was drawn. Real time isn't
- * kept between strokes: pauses are cut short (thinking, a relay's swap, a snack break), and
- * the whole thing is fitted into a length that grows with how long people actually drew,
- * from a few seconds for a quick sketch up to half a minute for a long piece.
+ * kept between strokes: pauses are cut short (thinking, a relay's swap, a snack break, a
+ * night or a week before someone carries on), and so are pauses inside a stroke (the pen
+ * held still on the screen). The whole thing is fitted into a length that grows with how
+ * long people actually drew, from a few seconds for a quick sketch up to half a minute for
+ * a long piece, however many days it took.
  *
  * `planTimelapse` is pure (testable without a GPU). `TimelapseDoc` is a second store, a copy
  * of the canvas with every layer emptied, that gets the ops back frame by frame. A stroke in
@@ -30,6 +32,8 @@ export type TimelapseOptions = {
   maxSeconds?: number;
   /** A pause between strokes longer than this (ms) counts as this long. */
   idleCapMs?: number;
+  /** A pause inside a stroke (the pen held still) longer than this (ms) counts as this long. */
+  strokePauseCapMs?: number;
   /** Blank paper before the first stroke, and the finished picture at the end, seconds. */
   introSeconds?: number;
   holdSeconds?: number;
@@ -49,7 +53,10 @@ export type TimelapseAction = {
   by: string;
   startFrame: number;
   endFrame: number;
-  /** Stroke: ms from its first sample to each sample (null when it can't be decoded). */
+  /**
+   * Stroke: ms from its first sample to each sample, on the shortened timeline (pauses
+   * inside the stroke capped), null when it can't be decoded.
+   */
   sampleMs: Float64Array | null;
   /** Where it starts on the shortened timeline, ms (see TimelapsePlan.msPerFrame). */
   at: number;
@@ -78,6 +85,7 @@ export const TIMELAPSE_DEFAULTS = {
   minSeconds: 2,
   maxSeconds: 30,
   idleCapMs: 1500,
+  strokePauseCapMs: 500,
   introSeconds: 0.5,
   holdSeconds: 2.5,
 } as const;
@@ -112,17 +120,23 @@ function chainSamples(ops: OpRecord[]): DecodedSamples | null {
   }
 }
 
-/** ms from the first sample to each sample (no time channel: none). */
-function sampleTimes(s: DecodedSamples | null): Float64Array | null {
+/**
+ * ms from the first sample to each sample, each gap between samples counted as at most
+ * `capMs` (no time channel: none).
+ */
+function sampleTimes(s: DecodedSamples | null, capMs = Infinity): Float64Array | null {
   if (!s || !s.dt) return null;
   const out = new Float64Array(s.n);
   let sum = 0;
   for (let i = 1; i < s.n; i++) {
-    sum += s.dt[i];
+    sum += Math.min(s.dt[i], capMs);
     out[i] = sum;
   }
   return out;
 }
+
+/** The last entry (a stroke's whole duration), 0 when there is none. */
+const lastMs = (t: Float64Array | null) => (t && t.length ? t[t.length - 1] : 0);
 
 /** Plans the frames: what appears when. Ops of deleted layers aren't shown. */
 export function planTimelapse(store: YDocStore, opts: TimelapseOptions = {}): TimelapsePlan {
@@ -132,7 +146,15 @@ export function planTimelapse(store: YDocStore, opts: TimelapseOptions = {}): Ti
   // 1. Actions, layer by layer, in stacking order: long strokes' chains joined. Each layer
   //    keeps its order; an op stamped earlier than the one before it on its layer (a clock
   //    that was behind, an op moved with the select tool) waits for it.
-  type Item = TimelapseAction & { start: number; end: number; layer: number; i: number };
+  // `start`/`end` are real (clock) times, used for the order and the gaps between actions;
+  // `play` is how long the action takes on the shortened timeline.
+  type Item = TimelapseAction & {
+    start: number;
+    end: number;
+    play: number;
+    layer: number;
+    i: number;
+  };
   const items: Item[] = [];
   store.layerIds().forEach((layerId, layer) => {
     let last = -Infinity;
@@ -162,6 +184,7 @@ export function planTimelapse(store: YDocStore, opts: TimelapseOptions = {}): Ti
         at: 0,
         start: end,
         end,
+        play: 0,
         layer,
         i,
       });
@@ -173,9 +196,12 @@ export function planTimelapse(store: YDocStore, opts: TimelapseOptions = {}): Ti
   for (const x of items) {
     if (!Number.isFinite(x.end)) x.end = t0;
     if (x.kind === "stroke") {
-      x.sampleMs = sampleTimes(chainSamples(x.ops));
-      const dur = x.sampleMs && x.sampleMs.length ? x.sampleMs[x.sampleMs.length - 1] : 0;
-      x.start = x.end - dur;
+      // Placed in time by how long it really took (so it starts when the pen went down),
+      // played with its pauses capped.
+      const samples = chainSamples(x.ops);
+      x.sampleMs = sampleTimes(samples, Math.max(0, o.strokePauseCapMs));
+      x.start = x.end - lastMs(sampleTimes(samples));
+      x.play = lastMs(x.sampleMs);
     } else x.start = x.end;
   }
   items.sort((a, b) => a.start - b.start || a.layer - b.layer || a.i - b.i);
@@ -197,14 +223,15 @@ export function planTimelapse(store: YDocStore, opts: TimelapseOptions = {}): Ti
     actions.push(x);
   }
 
-  // 3. The shortened timeline: pen-down time is kept, gaps are capped, and strokes made at
-  //    the same time by different people play one after the other.
+  // 3. The shortened timeline: pen-down time is kept (its pauses capped), gaps are capped
+  //    whether they lasted seconds or days, and strokes made at the same time by different
+  //    people play one after the other.
   let clock = 0;
   let prevEnd = -Infinity;
   const spans = actions.map((a) => {
     if (prevEnd > -Infinity) clock += Math.min(o.idleCapMs, Math.max(0, a.start - prevEnd));
     const at = clock;
-    clock += a.end - a.start;
+    clock += a.play;
     prevEnd = Math.max(prevEnd, a.end);
     return { at, end: clock };
   });
@@ -296,6 +323,17 @@ export class TimelapseDoc {
   /** True once everything is back. */
   get done() {
     return this.next >= this.plan.actions.length;
+  }
+
+  /**
+   * The pen of the stroke being drawn live: where it is (canvas px, the last sample drawn so
+   * far) and who holds it. Null between strokes, before a stroke's first sample is drawn and
+   * when nothing is drawn live (no `live` given to `advanceTo`).
+   */
+  pen(): { x: number; y: number; by: string } | null {
+    const d = this.drawing;
+    if (!d || d.fed === 0) return null;
+    return { x: d.samples.x[d.fed - 1], y: d.samples.y[d.fed - 1], by: d.action.by };
   }
 
   /**
