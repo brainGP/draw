@@ -37,7 +37,8 @@ vi.mock("@/lib/drawing/image-import", async (original) => ({
   prepareImage: imagePreparation.prepare,
 }));
 
-vi.mock("@drawtogether/engine", () => {
+vi.mock("@drawtogether/engine", async () => {
+  const { selectionItemCount } = await import("../../../packages/engine/src/doc/transform");
   let copyId = 0;
   class FakeStore {
     doc = {};
@@ -150,6 +151,7 @@ vi.mock("@drawtogether/engine", () => {
     prepareBlob: imagePreparation.blob,
     inspectDocument: () => ({ status: "valid" }),
     classifyOp: () => ({ cls: "known" }),
+    selectionItemCount,
     validateBlobRef: () => ({ ok: true }),
     blobHash: async () => "asset",
     sniffBlob: () => ({ mime: "image/png", w: 1, h: 1 }),

@@ -131,6 +131,8 @@ type CacheBuild = { layer: number; drawn: Set<string> };
 
 type LayerState = {
   id: string;
+  reference: boolean;
+  exterior: boolean;
   visible: boolean;
   opacity: number;
   blend: DocBlendMode;
@@ -140,6 +142,7 @@ type LayerState = {
 };
 
 type Programs = {
+  reference: { p: WebGLProgram; u: Record<string, WebGLUniformLocation | null> };
   tile: { p: WebGLProgram; u: Record<string, WebGLUniformLocation | null> };
   blit: { p: WebGLProgram; u: Record<string, WebGLUniformLocation | null> };
   bg: { p: WebGLProgram; u: Record<string, WebGLUniformLocation | null> };
@@ -186,6 +189,7 @@ type GpuRes = {
   above: { tex: WebGLTexture; fbo: WebGLFramebuffer } | null;
   /** The active layer, isolated while a stroke is live (eraser preview, exact opacity). */
   active: { tex: WebGLTexture; fbo: WebGLFramebuffer } | null;
+  references: { tex: WebGLTexture; fbo: WebGLFramebuffer } | null;
   cacheSize: [number, number];
 };
 
@@ -252,9 +256,16 @@ export class Renderer {
   private aboveStale = false;
 
   /** Marks both viewport caches for a rebuild from scratch. */
-  private dirtyCaches() {
+  private referenceDirty = true;
+  private referenceBuild: CacheBuild | null = null;
+
+  private dirtyCaches(references = true) {
     this.belowDirty = this.aboveDirty = true;
     this.belowBuild = this.aboveBuild = null;
+    if (references) {
+      this.referenceDirty = true;
+      this.referenceBuild = null;
+    }
   }
   private lost = false;
   private _status: RendererStatus = "ready";
@@ -683,7 +694,7 @@ export class Renderer {
     const next: LayerState[] = [];
     for (const v of views) {
       const prev = old.get(v.id);
-      if (prev && !metaChanged) {
+      if (prev && !metaChanged && prev.reference === (v.kind === "image")) {
         prev.visible = v.visible;
         prev.opacity = v.opacity;
         prev.blend = v.blend;
@@ -745,7 +756,12 @@ export class Renderer {
     if (!plan.sources.length) return null;
     // Past the canvas edges too: a selection moved partly (or wholly) off the artboard is
     // still shown on the pasteboard while it's being moved, and comes back whole.
-    const area = previewArea(plan.sources, this.meta.width, this.meta.height);
+    const area = previewArea(
+      plan.sources,
+      this.meta.width,
+      this.meta.height,
+      store.layer(layerId)?.kind !== "image",
+    );
     if (!area) return null;
     const { x: x0, y: y0, w, h } = area;
     const x1 = x0 + w;
@@ -826,7 +842,10 @@ export class Renderer {
         list.push(src);
       }
     }
-    return { id, visible, opacity, blend, plan, tileSources };
+    const reference = this.opts.store.layer(id)?.kind === "image";
+    const exterior =
+      reference && plan.sources.some((s) => s.x < 0 || s.y < 0 || s.x + s.w > W || s.y + s.h > H);
+    return { id, reference, exterior, visible, opacity, blend, plan, tileSources };
   }
 
   private invalidateLayer(id: string) {
@@ -834,6 +853,7 @@ export class Renderer {
     if (i < 0) return this.syncFromStore();
     const l = this.layers[i];
     const next = this.buildLayer(id, l.visible, l.opacity, l.blend);
+    if (l.reference || next.reference) this.dirtyCaches();
     const ex = this.expect;
     this.expect = null;
     const live =
@@ -849,7 +869,7 @@ export class Renderer {
     // under it. Tiles merge their sources one after another, so this is the same result.
     if (!live && dirty && this.mergeAppendedStrokes(id, l.plan, next.plan, dirty)) {
       this.layers[i] = next;
-      if (id !== this.activeId) this.dirtyCaches();
+      if (id !== this.activeId) this.dirtyCaches(false);
       this.requestFrame();
       return;
     }
@@ -876,7 +896,7 @@ export class Renderer {
       }
     }
     this.layers[i] = next;
-    if (id !== this.activeId) this.dirtyCaches();
+    if (id !== this.activeId) this.dirtyCaches(false);
     this.requestFrame();
   }
 
@@ -989,7 +1009,7 @@ export class Renderer {
 
   private onPatchLoaded() {
     // Tiles waiting on a patch were never marked ready, so the next frame builds them.
-    this.dirtyCaches();
+    this.dirtyCaches(false);
     this.requestFrame();
   }
 
@@ -1005,6 +1025,15 @@ export class Renderer {
       return { p, u };
     };
     const prog: Programs = {
+      reference: program(S.referenceVert, S.referenceFrag, [
+        "uView",
+        "uPlace",
+        "uRect",
+        "uSize",
+        "uPatch",
+        "uCanvas",
+        "uOpacity",
+      ]),
       tile: program(S.tileVert, S.tileFrag, [
         "uView",
         "uCanvas",
@@ -1090,6 +1119,11 @@ export class Renderer {
       return t;
     };
     const staging = tex2d(TILE_SIZE, TILE_SIZE);
+    // Tile uploads use texelFetch; the reference view uses bilinear sampling of the same staging texture.
+    gl.bindTexture(gl.TEXTURE_2D, staging);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.bindTexture(gl.TEXTURE_2D, null);
     const scratch = tex2d(TILE_SIZE / 2, TILE_SIZE / 2);
     const scratchFbo = gl.createFramebuffer()!;
     gl.bindFramebuffer(gl.FRAMEBUFFER, scratchFbo);
@@ -1125,6 +1159,7 @@ export class Renderer {
       below: null,
       above: null,
       active: null,
+      references: null,
       cacheSize: [0, 0],
     };
     this.state.reset();
@@ -1175,11 +1210,21 @@ export class Renderer {
       r.scratch,
       r.below?.tex,
       r.above?.tex,
+      r.active?.tex,
+      r.references?.tex,
     ])
       if (t) gl.deleteTexture(t);
     gl.deleteVertexArray(r.dabVao);
     gl.deleteBuffer(r.dabBuf);
-    for (const f of [r.tileFbo, r.scratchFbo, r.strokeFbo, r.below?.fbo, r.above?.fbo])
+    for (const f of [
+      r.tileFbo,
+      r.scratchFbo,
+      r.strokeFbo,
+      r.below?.fbo,
+      r.above?.fbo,
+      r.active?.fbo,
+      r.references?.fbo,
+    ])
       if (f) gl.deleteFramebuffer(f);
     for (const p of Object.values(r.prog)) gl.deleteProgram(p.p);
     gl.deleteVertexArray(r.emptyVao);
@@ -1212,14 +1257,7 @@ export class Renderer {
   private ensureCaches() {
     const r = this.res!;
     const { deviceW: w, deviceH: h } = this.size;
-    if (r.below && r.cacheSize[0] === w && r.cacheSize[1] === h) return;
     const gl = this.gl;
-    for (const c of [r.below, r.above]) {
-      if (!c) continue;
-      this.state.forgetTexture(c.tex);
-      gl.deleteTexture(c.tex);
-      gl.deleteFramebuffer(c.fbo);
-    }
     const make = () => {
       const tex = gl.createTexture()!;
       this.state.bindTexture(0, gl.TEXTURE_2D, tex);
@@ -1231,9 +1269,33 @@ export class Renderer {
       gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
       return { tex, fbo };
     };
+    const release = (c: { tex: WebGLTexture; fbo: WebGLFramebuffer } | null) => {
+      if (!c) return;
+      this.state.forgetTexture(c.tex);
+      gl.deleteTexture(c.tex);
+      gl.deleteFramebuffer(c.fbo);
+    };
+    const needsReferences = this.layers.some(
+      (l) => l.reference && l.exterior && l.visible && l.opacity > 0,
+    );
+    if (r.below && r.cacheSize[0] === w && r.cacheSize[1] === h) {
+      if (needsReferences && !r.references) {
+        r.references = make();
+        this.dirtyCaches();
+      }
+      if (!needsReferences && r.references) {
+        release(r.references);
+        r.references = null;
+        this.dirtyCaches();
+      }
+      return;
+    }
+    // Include active (previously leaked on every resize) and the optional reference cache.
+    for (const c of [r.below, r.above, r.active, r.references]) release(c);
     r.below = make();
     r.above = make();
     r.active = make();
+    r.references = needsReferences ? make() : null;
     r.cacheSize = [w, h];
     this.dirtyCaches();
   }
@@ -1343,12 +1405,19 @@ export class Renderer {
     this.ensureCaches();
     const r = this.res;
     const range = this.visibleRange();
+    if (!this.exporting && r.references && this.referenceDirty) {
+      const done = this.buildReferences(deadline);
+      this.referenceDirty = !done;
+      this.needsMore ||= !done;
+      this.belowDirty = true;
+      this.belowBuild = null;
+    }
     const a = this.layers.findIndex((l) => l.id === this.activeId);
     const below = a < 0 ? this.layers : this.layers.slice(0, a);
     const above = a < 0 ? [] : this.layers.slice(a + 1);
     const active = a < 0 ? null : this.layers[a];
 
-    let complete = true;
+    let complete = this.exporting || !r.references || !this.referenceDirty;
     if (this.belowDirty) {
       const ok = this.composite(r.below!.fbo, below, true, range, deadline, "belowBuild");
       this.belowDirty = !ok.complete;
@@ -1439,6 +1508,90 @@ export class Renderer {
     this.stats_.drawCalls++;
   }
 
+  /** One optional viewport-sized cache; no out-of-artboard world tile grid is allocated. */
+  private buildReferences(deadline: number): boolean {
+    const gl = this.gl,
+      r = this.res!,
+      cache = r.references!;
+    const meta = this.meta!;
+    const visible = visibleCanvasRect(this.cam, { w: this.size.cssW, h: this.size.cssH });
+    const eligible = (s: RenderSource) =>
+      (s.kind === "patch" || s.kind === "placed") &&
+      (s.x < 0 || s.y < 0 || s.x + s.w > meta.width || s.y + s.h > meta.height) &&
+      intersectRect(s, visible).w > 0 &&
+      intersectRect(s, visible).h > 0;
+    let b = this.referenceBuild;
+    this.state.bindFramebuffer(cache.fbo);
+    this.state.viewport(0, 0, this.size.deviceW, this.size.deviceH);
+    if (!b) {
+      b = this.referenceBuild = { layer: 0, drawn: new Set() };
+      this.state.clearColor(...this.pasteboard);
+      gl.clear(gl.COLOR_BUFFER_BIT);
+    }
+    const p = r.prog.reference;
+    this.state.useProgram(p.p);
+    this.state.bindVertexArray(r.emptyVao);
+    this.state.bindTexture(1, gl.TEXTURE_2D, r.staging);
+    this.state.bindSampler(1, null);
+    gl.uniform1i(p.u.uPatch, 1);
+    gl.uniformMatrix3fv(p.u.uView, false, this.viewMatrix());
+    gl.uniform2f(p.u.uCanvas, meta.width, meta.height);
+    while (b.layer < this.layers.length) {
+      const layer = this.layers[b.layer];
+      if (layer.reference && layer.visible && layer.opacity > 0 && layer.exterior) {
+        // Start decoding visible pieces together, then paint in document order. Do not
+        // restart already completed pieces when a later decode finishes or is evicted.
+        for (const s of layer.plan.sources) {
+          if ((s.kind === "patch" || s.kind === "placed") && eligible(s) && !b.drawn.has(s.opId))
+            this.patches.get(s.hash);
+        }
+        this.state.setBlend(layerBlend(layer.blend));
+        gl.uniform1f(p.u.uOpacity, layer.opacity);
+        for (const s of layer.plan.sources) {
+          if ((s.kind !== "patch" && s.kind !== "placed") || !eligible(s) || b.drawn.has(s.opId))
+            continue;
+          const state = this.patches.get(s.hash);
+          if (state.state === "loading") return false;
+          if (state.state !== "ready") {
+            b.drawn.add(s.opId);
+            continue;
+          }
+          const img = state.image;
+          const m = s.kind === "placed" ? s.m : [1, 0, 0, 1, 0, 0];
+          const ax = s.kind === "placed" ? s.ax : s.x;
+          const ay = s.kind === "placed" ? s.ay : s.y;
+          gl.uniformMatrix3fv(
+            p.u.uPlace,
+            false,
+            new Float32Array([m[0], m[1], 0, m[2], m[3], 0, m[4], m[5], 1]),
+          );
+          for (let y = 0; y < img.h; y += TILE_SIZE)
+            for (let x = 0; x < img.w; x += TILE_SIZE) {
+              const key = `${s.opId}:${x}:${y}`;
+              if (b.drawn.has(key)) continue;
+              if (performance.now() > deadline) return false;
+              const w = Math.min(TILE_SIZE, img.w - x),
+                h = Math.min(TILE_SIZE, img.h - y);
+              gl.pixelStorei(gl.UNPACK_ROW_LENGTH, img.w);
+              gl.pixelStorei(gl.UNPACK_SKIP_PIXELS, x);
+              gl.pixelStorei(gl.UNPACK_SKIP_ROWS, y);
+              gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, w, h, gl.RGBA, gl.UNSIGNED_BYTE, img.rgba);
+              gl.uniform4f(p.u.uRect, ax + x, ay + y, w, h);
+              gl.uniform2f(p.u.uSize, w, h);
+              gl.drawArrays(gl.TRIANGLES, 0, 6);
+              this.stats_.drawCalls++;
+              b.drawn.add(key);
+            }
+          b.drawn.add(s.opId);
+        }
+      }
+      b.layer++;
+      b.drawn = new Set();
+    }
+    this.referenceBuild = null;
+    return true;
+  }
+
   /**
    * Builds a viewport cache, resuming the rebuild in `build` if one is in progress.
    * `complete` is false while tiles are still missing; layers are finished in order, so a
@@ -1463,6 +1616,12 @@ export class Renderer {
       if (background && !this.exporting) this.state.clearColor(...this.pasteboard);
       else this.state.clearColor(0, 0, 0, 0);
       gl.clear(gl.COLOR_BUFFER_BIT);
+      // Reference images are view-only beyond the artboard. The normal background and
+      // artwork below still cover the artboard; export never consumes this cache.
+      if (background && !this.exporting && r.references) {
+        this.state.setBlend("off");
+        this.blit(r.references.tex);
+      }
       if (background && this.meta && !(this.exporting && this.meta.background.transparent)) {
         const bg = this.meta.background;
         const p = r.prog.bg;

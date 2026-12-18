@@ -49,6 +49,7 @@ import {
   Keyboard,
   Lasso,
   PaintBucket,
+  PanelLeft,
   Layers,
   Square,
   Slash,
@@ -956,6 +957,16 @@ function SelectOptions({
         </span>
       )}
       <span className="flex min-w-0 items-center gap-0.5">
+        {sel.image && (
+          <IconAction
+            label="Place image beside canvas"
+            onClick={() => void studio.placeReferenceImage()}
+            className={btn}
+            disabled={sel.busy}
+          >
+            <PanelLeft size={18} />
+          </IconAction>
+        )}
         {!compact && (
           <>
             <IconAction

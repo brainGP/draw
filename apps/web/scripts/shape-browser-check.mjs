@@ -401,20 +401,30 @@ for (const [name, type] of Object.entries({ chromium, firefox, webkit })) {
     count = await opCount();
     await page.mouse.click(800, 600);
     await page.waitForFunction(
+      () =>
+        !check.studio.getState().filling &&
+        check.studio.getState().toolNotice?.includes("background"),
+    );
+    assert.equal(await opCount(), count, "Background fill must not append any patches");
+    const backgroundPoint = await world(800, 600);
+    assert.equal(await pixelAt(backgroundPoint), 0xffffff);
+    const originalInside = await pixelAt(lassoPoint);
+    await page.mouse.click(400, 480);
+    await page.waitForFunction(
       (n) => !check.studio.getState().filling && __dtStudio.opCount() > n,
       count,
     );
     assert.ok((await opCount()) > count, "Bucket fill must persist its real patch");
-    const fillPoint = await world(800, 600);
+    const fillPoint = lassoPoint;
     assert.equal(await pixelAt(fillPoint), 0x22aa66);
     await page.evaluate(() => check.studio.undo());
-    assert.equal(await pixelAt(fillPoint), 0xffffff);
+    assert.equal(await pixelAt(fillPoint), originalInside);
     await page.evaluate(() => check.studio.redo());
     assert.equal(await pixelAt(fillPoint), 0x22aa66);
     await clickTool("eyedropper");
     await page.evaluate(() => check.studio.setColor(0x123456));
     count = await opCount();
-    await page.mouse.click(800, 600);
+    await page.mouse.click(400, 480);
     assert.equal(await page.evaluate(() => check.studio.getState().color), 0x22aa66);
     assert.equal(await page.evaluate(() => check.studio.getState().tool), "brush");
     assert.equal(await opCount(), count, "Eyedropper must not draw");

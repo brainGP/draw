@@ -161,6 +161,7 @@ type SelPart = {
   layerId: string;
   ids: Set<string>;
   image: boolean;
+  logicalCount?: number;
   /** The selected ops drawn on their own (the overlay shows this while they're hidden). */
   preview: { canvas: HTMLCanvasElement; x: number; y: number } | null;
 };
@@ -1166,6 +1167,7 @@ export class Studio {
     if (this.state.readOnly && tool !== "hand") return;
     // Choosing the tool already in use changes nothing (B while drawing with the brush).
     if (tool === this.state.tool) return;
+    this.pickRequest++;
     const leavingShapes = this.state.tool === "shape";
     this.unpickLayer();
     // A stroke in progress is kept as drawn, then the new tool takes over.
@@ -1333,9 +1335,27 @@ export class Studio {
     // drawing): views under 240 px keep 5% of their short side. The editor never is.
     const short = Math.min(box.w, box.h);
     const pad = short < 240 ? Math.max(2, Math.round(short * 0.05)) : 24;
-    const area = this.fitArea ?? { w: m.width, h: m.height };
+    let minX = 0,
+      minY = 0,
+      maxX = m.width,
+      maxY = m.height;
+    if (!this.fitArea && this.store) {
+      for (const layer of this.store.layers()) {
+        if (layer.kind !== "image" || !layer.visible || layer.opacity <= 0) continue;
+        const bounds = this.engine.opsBounds(this.knownOps(layer.id));
+        if (!bounds) continue;
+        minX = Math.min(minX, bounds[0]);
+        minY = Math.min(minY, bounds[1]);
+        maxX = Math.max(maxX, bounds[0] + bounds[2]);
+        maxY = Math.max(maxY, bounds[1] + bounds[3]);
+      }
+    }
+    const area = this.fitArea ?? { w: maxX - minX, h: maxY - minY };
     const cam = this.engine.fitCamera({ w: box.w, h: box.h }, area, pad);
-    this.setCamera(this.engine.panBy(cam, box.x, box.y), true);
+    this.setCamera(
+      this.engine.panBy(cam, box.x - minX * cam.scale, box.y - minY * cam.scale),
+      true,
+    );
     this.fittedView = true;
   }
 
@@ -1609,6 +1629,7 @@ export class Studio {
       }
     };
     const down = (e: PointerEvent) => {
+      if (this.shapeDrag?.pointerId === e.pointerId) this.endShape(true);
       this.unpickLayer();
       // Starting to draw or move around ends the first-paint cover at once.
       if (this.state.painting) this.endFirstPaint();
@@ -1737,9 +1758,30 @@ export class Studio {
     // stops propagation on the way can't hide it.
     const lifted = (e: PointerEvent) => {
       if (e.target === canvas) return; // the canvas's own handler has it
-      if (this.shapeDrag?.pointerId === e.pointerId) this.cancelShape();
-      if (e.pointerId === this.panPointer) this.endPan();
-      if (e.pointerType === "touch") this.forgetTouch(e.pointerId);
+      up(e);
+    };
+    const outsideMove = (e: PointerEvent) => {
+      if (e.target === canvas) return;
+      const id = e.pointerId;
+      if (
+        this.shapeDrag?.pointerId === id ||
+        this.lasso?.pointerId === id ||
+        this.fillDrag?.pointerId === id ||
+        this.selDrag?.pointerId === id ||
+        this.marquee?.pointerId === id ||
+        this.panPointer === id ||
+        (this.gesture?.kind === "pinch" && this.gesture.pinch.ids.includes(id))
+      )
+        move(e);
+    };
+    const blurred = () => {
+      this.endShape(true);
+      if (this.lasso) this.endLasso(true);
+      if (this.fillDrag) this.endFill(true);
+      this.selDrag = null;
+      this.marquee = null;
+      this.endPan();
+      this.forgetAllTouches();
     };
     // Touch events stay with the element a touch started on, whatever pointer capture does:
     // when none of the canvas's touches is left, no finger can still be listed.
@@ -1750,26 +1792,25 @@ export class Studio {
     canvas.addEventListener("pointermove", move);
     canvas.addEventListener("pointerup", up);
     canvas.addEventListener("pointercancel", up);
-    const lostCapture = (e: PointerEvent) => {
-      if (this.shapeDrag?.pointerId === e.pointerId) this.cancelShape();
-    };
-    canvas.addEventListener("lostpointercapture", lostCapture);
     canvas.addEventListener("wheel", wheel, { passive: false });
     canvas.addEventListener("touchend", touchEnd, { passive: true });
     canvas.addEventListener("touchcancel", touchEnd, { passive: true });
     window.addEventListener("pointerup", lifted, true);
     window.addEventListener("pointercancel", lifted, true);
+    window.addEventListener("pointermove", outsideMove, true);
+    window.addEventListener("blur", blurred);
     this.cleanups.push(() => {
       canvas.removeEventListener("pointerdown", down);
       canvas.removeEventListener("pointermove", move);
       canvas.removeEventListener("pointerup", up);
       canvas.removeEventListener("pointercancel", up);
-      canvas.removeEventListener("lostpointercapture", lostCapture);
       canvas.removeEventListener("wheel", wheel);
       canvas.removeEventListener("touchend", touchEnd);
       canvas.removeEventListener("touchcancel", touchEnd);
       window.removeEventListener("pointerup", lifted, true);
       window.removeEventListener("pointercancel", lifted, true);
+      window.removeEventListener("pointermove", outsideMove, true);
+      window.removeEventListener("blur", blurred);
     });
   }
 
@@ -2024,6 +2065,7 @@ export class Studio {
    * put down (Done, Enter, another tool, a click elsewhere): then the ops are replaced by
    * transformed ones, on every layer, in one undo step.
    */
+  private pickRequest = 0;
   private session: {
     parts: SelPart[];
     /** Their bounds on the canvas before any change. */
@@ -2069,7 +2111,7 @@ export class Studio {
     if (!store) return [];
     const ok = (id: string) => {
       const r = this.blockReason(id);
-      return !r || r === IMAGE_LAYER_BLOCK;
+      return (!r || r === IMAGE_LAYER_BLOCK) && (store.layer(id)?.opacity ?? 0) > 0;
     };
     if (this.state.selectScope === "layer") {
       const id = this.state.activeLayerId;
@@ -2224,10 +2266,11 @@ export class Studio {
     const rect = dragged
       ? Sel.rectFrom(mq.start, end)
       : { x: end.x - 6 / scale, y: end.y - 6 / scale, w: 12 / scale, h: 12 / scale };
-    void this.applyMarquee(rect, mq.mode);
+    void this.applyMarquee(rect, mq.mode, !dragged);
   }
 
-  private async applyMarquee(rect: Sel.Rect, mode: "replace" | "add" | "remove") {
+  private async applyMarquee(rect: Sel.Rect, mode: "replace" | "add" | "remove", click = false) {
+    const request = ++this.pickRequest;
     const engine = this.engine;
     const store = this.store;
     const canCommit = this.captureEdit();
@@ -2238,16 +2281,32 @@ export class Studio {
     if (this.session && mode !== "replace") {
       current = (await this.commitSelection({ keep: true })) ?? new Map();
     } else if (this.session) await this.commitSelection();
-    if (!canCommit()) return;
+    if (!canCommit() || request !== this.pickRequest) return;
     const picked: SelIds = new Map();
     const layers = this.inLayerOrder([...this.selectableLayers(), ...current.keys()]);
     const pickable = new Set(this.selectableLayers());
+    const clicked = new Map<string, Set<string>>();
+    if (click) {
+      for (const layerId of [...layers].reverse()) {
+        if (!pickable.has(layerId)) continue;
+        const ops = this.knownOps(layerId);
+        const hit = engine.pickOps(ops, rect, this.transformCtx());
+        if (!hit.size) continue;
+        clicked.set(
+          layerId,
+          store.layer(layerId)?.kind === "image" ? new Set(ops.map((o) => o.id)) : hit,
+        );
+        break;
+      }
+    }
     for (const layerId of layers) {
       const cur = new Set(current.get(layerId) ?? []);
       let hit = new Set<string>();
       if (pickable.has(layerId)) {
         const ops = this.knownOps(layerId);
-        hit = engine.opsInRect(ops, rect, this.transformCtx());
+        hit = click
+          ? (clicked.get(layerId) ?? new Set())
+          : engine.opsInRect(ops, rect, this.transformCtx());
         // A picture is one thing: touching any of it picks all of it.
         if (store.layer(layerId)?.kind === "image" && hit.size) hit = new Set(ops.map((o) => o.id));
       }
@@ -2264,6 +2323,7 @@ export class Studio {
 
   /** Picks up some ops (layer id → op ids). */
   private beginSelection(picked: SelIds) {
+    this.pickRequest++;
     this.unpickLayer();
     const engine = this.engine;
     const r = this.renderer;
@@ -2280,6 +2340,10 @@ export class Studio {
         layerId,
         ids: new Set(ops.map((o) => o.id)),
         image: store.layer(layerId)?.kind === "image",
+        logicalCount:
+          store.layer(layerId)?.kind === "image"
+            ? 1
+            : engine.selectionItemCount(ops, this.transformCtx()),
         preview: null,
       });
     }
@@ -2344,7 +2408,7 @@ export class Studio {
       selection: s
         ? {
             layers: s.parts.map((p) => p.layerId),
-            count: s.parts.reduce((n, p) => n + p.ids.size, 0),
+            count: s.parts.reduce((n, p) => n + (p.logicalCount ?? (p.image ? 1 : p.ids.size)), 0),
             image: s.parts.length === 1 && s.parts[0].image,
             changed: !Sel.isIdentity(s.m),
             busy,
@@ -2373,6 +2437,7 @@ export class Studio {
 
   /** Drops the selection without changing anything. */
   cancelSelection() {
+    this.pickRequest++;
     const s = this.session;
     if (!s) return;
     this.session = null;
@@ -2461,7 +2526,9 @@ export class Studio {
           corners.every((p) => p.y >= meta.height));
       if (out)
         this.set({
-          toolNotice: "That's off the canvas now. It's kept: Select all brings it back.",
+          toolNotice: s.parts.every((p) => p.image)
+            ? "Image placed outside the canvas as a reference. Fit shows it; exports include only the canvas."
+            : "That's off the canvas now. It's kept: Select all brings it back.",
         });
     }
     const finish = () => {
@@ -2951,6 +3018,38 @@ export class Studio {
 
   /* ---------------------------------------------------------- add image */
 
+  /** Move a selected photo beside the artboard without re-encoding any of its pixels. */
+  async placeReferenceImage() {
+    const s = this.session,
+      engine = this.engine,
+      store = this.store;
+    const canCommit = this.captureEdit();
+    if (!s || s.parts.length !== 1 || !s.parts[0].image || !engine || !store || !canCommit) return;
+    const frame = Sel.frameInView(s.base, s.m, Sel.IDENTITY);
+    const x = Math.min(...frame.map((p) => p.x));
+    const y = Math.min(...frame.map((p) => p.y));
+    const height = Math.max(...frame.map((p) => p.y)) - y;
+    const before = new Set(s.parts[0].ids);
+    this.nudgeSelection(
+      this.opts.project.canvasWidth + 32 - x,
+      Math.max(0, (this.opts.project.canvasHeight - height) / 2) - y,
+    );
+    const moved = await this.commitSelection();
+    if (!canCommit() || !moved || ![...moved.values()].flat().some((id) => !before.has(id))) return;
+    const paint = [...store.layers()]
+      .reverse()
+      .find((l) => l.kind !== "image" && l.visible && !l.locked);
+    if (paint) {
+      this.setTool("brush");
+      this.setActiveLayer(paint.id);
+    }
+    this.fit();
+    this.set({
+      toolNotice:
+        "Reference beside the canvas. You can lower its Layer opacity for tracing, or draw on a separate paint layer.",
+    });
+  }
+
   private imagePicker: (() => void) | null = null;
 
   /** The page's file picker for pictures (opened by "Add an image" anywhere). */
@@ -3409,6 +3508,12 @@ export class Studio {
    * a gradient from the colour to the second colour, on the selected layer: one undo step.
    */
   async bucketFill(at: { x: number; y: number }, to?: { x: number; y: number }) {
+    if (
+      !Number.isFinite(at.x) ||
+      !Number.isFinite(at.y) ||
+      (to && (!Number.isFinite(to.x) || !Number.isFinite(to.y)))
+    )
+      return false;
     const r = this.renderer;
     const engine = this.engine;
     const layerId = this.state.activeLayerId;
@@ -3450,6 +3555,7 @@ export class Studio {
         // Brave adds a little noise to read-back pixels: "exact" allows that much.
         Math.max(this.state.fill.tolerance, readbackNoise()),
         this.state.fill.gap * k,
+        true,
       );
       if (!flood) return false;
       let mask = flood.mask;
@@ -3505,11 +3611,15 @@ export class Studio {
       if (!canCommit()) return false;
       this.set({
         toolNotice:
-          err instanceof Error && err.name === "FillTooDetailedError"
+          err instanceof Error &&
+          (err.name === "FillTooDetailedError" || err.name === "OpenFillAreaError")
             ? err.message
             : "That area couldn't be filled. Try again.",
       });
-      if (!(err instanceof Error && err.name === "FillTooDetailedError"))
+      if (!(
+        err instanceof Error &&
+        (err.name === "FillTooDetailedError" || err.name === "OpenFillAreaError")
+      ))
         console.error("fill failed", err);
       return false;
     } finally {
@@ -3822,8 +3932,9 @@ export class Studio {
 
   /** Renders the artwork at ≤ 512 px and uploads it (WebP, PNG fallback). */
   private async uploadThumbnail() {
+    if (!this.opts.onThumbnail || this.state.readOnly) return;
     const snap = this.renderer?.snapshot(512);
-    if (!snap || !this.opts.onThumbnail || this.state.readOnly) return;
+    if (!snap) return;
     this.thumbDirty = false;
     const c = document.createElement("canvas");
     c.width = snap.w;

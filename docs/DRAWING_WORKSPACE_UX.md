@@ -73,7 +73,9 @@ colour, outline/filled mode and outline width (0.25–100 canvas px). Lines alwa
 width, with round caps. Drag to preview; release commits one undo step and keeps Shapes
 active for consecutive drawing. Press V or click Select to select the latest completed shape
 with move, corner/edge resize and rotation handles. Shift constrains closed shapes to a
-square drawing box, or lines to 45° increments. Escape, pointer cancellation/lost capture,
+square drawing box, or lines to 45° increments. Unexpected capture loss keeps the owned
+gesture alive: window pointer move/up finishes it even outside the canvas. Window blur
+commits the last visible shape or brush stroke once. Escape, pointer cancellation,
 two-finger navigation, switching tools/layers, recovery and disposal cancel unfinished shapes.
 Existing selection shortcuts and Enter to apply a transform continue to work.
 Selection preview handoff leaves the source visible until its nonempty replacement has
@@ -397,6 +399,7 @@ State: the engine owns its document and tool state and exposes `subscribe/getSna
 ## Paint bucket, pencil, room menus and the first undo (2026-12-13)
 - **Paint bucket** (G, `lib/drawing/studio.ts` → `bucketFill`; pixels in `packages/engine/src/raster/fill.ts`):
   - **What it fills:** a tap floods the area under the point. The area is judged on everything visible (all layers), so line art on one layer can be filled on another. The fill lands on the selected layer as one undo step.
+  - **Background protection:** if the connected region reaches any canvas edge, the bucket refuses the fill with a notice before encoding patches or changing the document. Uniform backgrounds are rejected before gap-distance processing. Small gaps can still close with Close gaps; larger openings are rejected. This intentionally also rejects an enclosed region that touches the artboard edge. Change the canvas background separately.
   - **Styles:**
     - **Solid** uses the current colour.
     - **Gradient** blends the colour into the second colour. It runs top to bottom, or along a drag.
@@ -450,8 +453,8 @@ State: the engine owns its document and tool state and exposes `subscribe/getSna
 
 - **Select (V):** the first tool in the rail and the phone dock.
   - **Picking things up:**
-    - Drag a box on the canvas: everything on the **current layer** that the box touches is picked up (a stroke's path counts with its brush width; a fill counts only where it is painted, so a background fill isn't grabbed by accident).
-    - A click picks up what's under the pointer.
+    - Drag a box on the canvas: painted content on visible, unlocked layers that the box touches is picked up (a stroke's path counts with its brush width; a fill counts only where it is painted).
+    - A click picks only the topmost painted object under the pointer. Zero-opacity layers are not pickable. A continued stroke counts as one object; all patches in an imported image count as one image, rather than hundreds of pieces.
     - Shift-drag adds to the selection; Alt-drag takes away from it.
     - A long stroke stored as several ops is always picked up whole.
   - **The frame:** a dashed frame with 8 square handles and a blue rotate handle above the top edge. Edge handles hide when the frame is small on screen.

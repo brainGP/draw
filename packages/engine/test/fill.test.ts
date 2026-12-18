@@ -1,7 +1,14 @@
 import { describe, expect, it } from "vitest";
 import { decodePng } from "../src/raster/png";
 import { LIMITS, validateOp } from "../src/doc/schema";
-import { fillAlpha, fillPieces, fillPixels, floodMask, type FillOptions } from "../src/raster/fill";
+import {
+  fillAlpha,
+  fillPieces,
+  fillPixels,
+  floodMask,
+  OpenFillAreaError,
+  type FillOptions,
+} from "../src/raster/fill";
 
 /** White w × h image with a black ring (outline) of the given radius around the centre. */
 function ring(w: number, h: number, radius: number, thick = 3) {
@@ -25,6 +32,44 @@ const base: FillOptions = {
 };
 
 describe("bucket fill", () => {
+  it("rejects uniform colored and transparent backgrounds without changing pixels", () => {
+    for (const rgba of [
+      [40, 80, 120, 255],
+      [0, 0, 0, 0],
+    ]) {
+      const img = new Uint8Array(40 * 30 * 4);
+      for (let i = 0; i < img.length; i += 4) img.set(rgba, i);
+      const before = img.slice();
+      for (const gap of [0, 8])
+        expect(() => floodMask(img, 40, 30, 20, 15, 40, gap, true)).toThrow(OpenFillAreaError);
+      expect(img).toEqual(before);
+    }
+  });
+
+  it("rejects connected background on every edge while preserving closed interior fill", () => {
+    const img = ring(100, 80, 25);
+    for (const [x, y] of [
+      [50, 1],
+      [50, 78],
+      [1, 40],
+      [98, 40],
+    ])
+      expect(() => floodMask(img, 100, 80, x, y, 40, 0, true)).toThrow(OpenFillAreaError);
+    const guarded = floodMask(img, 100, 80, 50, 40, 40, 0, true);
+    expect(guarded).toEqual(floodMask(img, 100, 80, 50, 40, 40));
+  });
+
+  it("rejects an open outline but retains the existing small-gap closing behavior", () => {
+    const img = ring(160, 120, 45);
+    for (let y = 55; y < 65; y++)
+      for (let x = 80; x < 160; x++) img.set([255, 255, 255, 255], (y * 160 + x) * 4);
+    expect(() => floodMask(img, 160, 120, 80, 60, 40, 0, true)).toThrow(OpenFillAreaError);
+    const result = floodMask(img, 160, 120, 80, 60, 40, 8, true)!;
+    expect(result.mask[0]).toBe(0);
+    expect(result.mask[60 * 160 + 80]).toBe(1);
+    expect(result).toEqual(floodMask(img, 160, 120, 80, 60, 40, 8));
+  });
+
   it("fills inside a closed outline and stops at it", () => {
     const img = ring(100, 80, 30);
     const r = floodMask(img, 100, 80, 50, 40, 40)!;

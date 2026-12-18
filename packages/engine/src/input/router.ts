@@ -108,6 +108,7 @@ export class InputRouter {
   private started = false;
   private viewScale = 1;
   private destroyed = false;
+  private readonly eventRoot: Window | null;
   private readonly predictor = new InkPredictor();
   private readonly predOut = new Float64Array(2);
   private readonly prediction: InkPrediction = { rawX: 0, rawY: 0, x: 0, y: 0 };
@@ -118,6 +119,7 @@ export class InputRouter {
     private readonly el: HTMLElement,
     private readonly opts: RouterOptions,
   ) {
+    this.eventRoot = el.ownerDocument?.defaultView ?? null;
     this.classifier = opts.classifier ?? new PenClassifier(opts.onPenEvent);
     el.addEventListener("pointerdown", this.onDown);
     el.addEventListener("pointermove", this.onMove);
@@ -125,6 +127,10 @@ export class InputRouter {
     el.addEventListener("pointercancel", this.onCancel);
     el.addEventListener("gotpointercapture", this.onGot);
     el.addEventListener("lostpointercapture", this.onLost);
+    this.eventRoot?.addEventListener("pointermove", this.onOutsideMove, true);
+    this.eventRoot?.addEventListener("pointerup", this.onOutsideUp, true);
+    this.eventRoot?.addEventListener("pointercancel", this.onOutsideCancel, true);
+    this.eventRoot?.addEventListener("blur", this.onWindowBlur);
   }
 
   destroy() {
@@ -136,7 +142,24 @@ export class InputRouter {
     this.el.removeEventListener("pointercancel", this.onCancel);
     this.el.removeEventListener("gotpointercapture", this.onGot);
     this.el.removeEventListener("lostpointercapture", this.onLost);
+    this.eventRoot?.removeEventListener("pointermove", this.onOutsideMove, true);
+    this.eventRoot?.removeEventListener("pointerup", this.onOutsideUp, true);
+    this.eventRoot?.removeEventListener("pointercancel", this.onOutsideCancel, true);
+    this.eventRoot?.removeEventListener("blur", this.onWindowBlur);
   }
+
+  private onOutsideMove = (e: PointerEvent) => {
+    if (e.target !== this.el) this.onMove(e);
+  };
+  private onOutsideUp = (e: PointerEvent) => {
+    if (e.target !== this.el) this.onUp(e);
+  };
+  private onOutsideCancel = (e: PointerEvent) => {
+    if (e.target !== this.el) this.onCancel(e);
+  };
+  private onWindowBlur = () => {
+    if (!this.destroyed) this.finish();
+  };
 
   private onDown = (e: PointerEvent) => {
     if (this.destroyed) return;

@@ -8,6 +8,11 @@ type HarnessStudio = {
   bindGestures(canvas: HTMLCanvasElement): void;
   set(state: Partial<StudioState>): void;
   enterRecovery(reason: string): void;
+  applyMarquee(
+    rect: { x: number; y: number; w: number; h: number },
+    mode: "replace" | "add" | "remove",
+    click?: boolean,
+  ): Promise<void>;
 };
 const resources: { store: Engine.YDocStore; studio: Studio }[] = [];
 let windowHandlers: Map<string, (event: PointerEvent) => void>;
@@ -54,6 +59,7 @@ function setup() {
   const renderer = {
     camera: { scale: 1, tx: 0, ty: 0, rotation: 0, flipX: false },
     renderOps: async () => null,
+    patchImage: () => null,
     setActiveLayer: vi.fn(),
     setHiddenOps: vi.fn(),
     whenIdle: async () => {},
@@ -86,6 +92,132 @@ function setup() {
 }
 
 describe("Studio shapes", () => {
+  it("background fill rejects before writing artwork or undo history, and leaves fill usable", async () => {
+    const t = setup();
+    const pixels = new Uint8Array(800 * 600 * 4).fill(255);
+    Object.assign(t.renderer, {
+      exportTiles: (_scale: number, tile: (t: object) => void, size: (s: object) => void) => {
+        size({ width: 800, height: 600 });
+        tile({ x: 0, y: 0, w: 800, h: 600, data: pixels });
+        return { width: 800, height: 600 };
+      },
+    });
+    const before = Y.encodeStateAsUpdate(t.store.doc);
+    const tx = vi.spyOn(t.store, "transact");
+    expect(await t.studio.bucketFill({ x: 400, y: 300 })).toBe(false);
+    expect(tx).not.toHaveBeenCalled();
+    expect(Y.encodeStateAsUpdate(t.store.doc)).toEqual(before);
+    expect(t.studio.getState()).toMatchObject({ filling: false });
+    expect(t.studio.getState().toolNotice).toContain("Can't fill the background");
+    expect(await t.studio.bucketFill({ x: 400, y: 300 })).toBe(false);
+    expect(t.studio.getState().filling).toBe(false);
+  });
+
+  it("a plain click selects only the topmost object; an explicit marquee can select multiple layers", async () => {
+    const t = setup();
+    const make = () =>
+      Engine.geometricShapeOp(
+        Engine.shapeContour("rectangle", { x: 10, y: 10 }, { x: 40, y: 40 }, 3, true)!,
+        0x123456,
+        "user",
+      );
+    const bottom = make(),
+      top = make();
+    let layer = "";
+    t.store.transact("local", (tx) => {
+      tx.addOp(t.layer, bottom);
+      layer = tx.addLayer({ name: "Top", createdBy: "user" });
+      tx.addOp(layer, top);
+    });
+    t.internal.set({ tool: "select", layers: t.store.layers() });
+    await t.internal.applyMarquee({ x: 20, y: 20, w: 2, h: 2 }, "replace", true);
+    expect(t.studio.getState().selection).toMatchObject({ count: 1, layers: [layer] });
+    t.studio.cancelSelection();
+    await t.internal.applyMarquee({ x: 5, y: 5, w: 40, h: 40 }, "replace");
+    expect(t.studio.getState().selection).toMatchObject({ count: 2, layers: [t.layer, layer] });
+  });
+
+  it("195 imported image pieces are one selected image, without selecting paint below it", async () => {
+    const t = setup();
+    const blob = await Engine.prepareBlob(
+      await Engine.encodePng(Uint8Array.of(255, 0, 0, 255), 1, 1),
+      "patch",
+    );
+    let image = "";
+    t.store.transact("local", (tx) => {
+      tx.addOp(
+        t.layer,
+        Engine.geometricShapeOp(
+          Engine.shapeContour("rectangle", { x: 8, y: 8 }, { x: 50, y: 50 }, 3, true)!,
+          0,
+          "user",
+        ),
+      );
+      image = tx.addLayer({ name: "Reference", kind: "image", createdBy: "user" });
+      tx.putBlobRef(blob.hash, blob.ref);
+      for (let i = 0; i < 195; i++) {
+        const x = 10 + (i % 15) * 2,
+          y = 10 + Math.floor(i / 15) * 2;
+        tx.addOp(image, {
+          v: 1,
+          id: Engine.newId(),
+          by: "user",
+          t: 1,
+          k: "raster",
+          place: { patch: blob.hash, at: [x, y] },
+          bbox: [x, y, 1, 1],
+        });
+      }
+    });
+    t.internal.set({ tool: "select", layers: t.store.layers() });
+    await t.internal.applyMarquee({ x: 10, y: 10, w: 1, h: 1 }, "replace", true);
+    expect(t.studio.getState().selection).toMatchObject({ count: 1, image: true, layers: [image] });
+    t.studio.deleteSelection();
+    expect(t.store.ops(image)).toHaveLength(0);
+    expect(t.store.ops(t.layer)).toHaveLength(1);
+    t.studio.undo();
+    expect(t.store.ops(image)).toHaveLength(195);
+  });
+
+  it("segmented brush strokes count as one and another overlapping stroke stays unselected", async () => {
+    const t = setup();
+    const brush = await Engine.prepareBrush(Engine.brushPreset("ink").params);
+    const ids = Array.from({ length: 3 }, () => Engine.newId());
+    t.store.transact("local", (tx) => {
+      ids.forEach((id, i) =>
+        tx.addOp(
+          t.layer,
+          {
+            v: 1,
+            id,
+            k: "stroke",
+            by: "user",
+            t: i,
+            bbox: [10, 10, 20, 10],
+            brush: brush.hash,
+            seed: 1,
+            color: 0,
+            samples: Engine.encodeSamples(
+              [
+                { x: 10, y: 15 },
+                { x: 30, y: 15 },
+              ],
+              {},
+            ),
+            ...(i ? { cont: ids[i - 1] } : {}),
+          },
+          { brush },
+        ),
+      );
+    });
+    t.internal.set({ tool: "select" });
+    await t.internal.applyMarquee({ x: 15, y: 13, w: 2, h: 2 }, "replace", true);
+    expect(t.studio.getState().selection?.count).toBe(1);
+    t.studio.deleteSelection();
+    expect(t.store.ops(t.layer)).toHaveLength(0);
+    t.studio.undo();
+    expect(t.store.ops(t.layer)).toHaveLength(3);
+  });
   it("the first rapid short line commits at high zoom without move events or animation frames", () => {
     for (const pointerType of ["mouse", "pen", "touch"]) {
       const t = setup();
@@ -277,7 +409,7 @@ describe("Studio shapes", () => {
     });
   }
 
-  for (const event of ["pointercancel", "lostpointercapture"]) {
+  for (const event of ["pointercancel"]) {
     it(`${event} cancels without writing an operation`, () => {
       const t = setup();
       t.fire("pointerdown", 20, 20);
@@ -298,13 +430,40 @@ describe("Studio shapes", () => {
     expect(t.store.ops(t.layer)).toHaveLength(1);
   });
 
-  it("a release outside the canvas cancels if pointer capture was unavailable", () => {
+  it("an owned release outside the canvas commits its actual endpoint after capture loss", () => {
     const t = setup();
     t.fire("pointerdown", 20, 20);
     t.fire("pointermove", 100, 100);
-    windowHandlers.get("pointerup")?.({ pointerId: 1, target: {} } as PointerEvent);
+    t.fire("lostpointercapture", 100, 100);
+    windowHandlers.get("pointermove")?.({
+      pointerId: 1,
+      pointerType: "mouse",
+      target: {},
+      clientX: 850,
+      clientY: 120,
+    } as PointerEvent);
+    windowHandlers.get("pointerup")?.({
+      type: "pointerup",
+      pointerId: 1,
+      pointerType: "mouse",
+      target: {},
+      clientX: 900,
+      clientY: 120,
+    } as PointerEvent);
     t.fire("pointerup", 100, 100);
-    expect(t.store.ops(t.layer)).toEqual([]);
+    expect(t.store.ops(t.layer)).toHaveLength(1);
+    const op = t.store.ops(t.layer)[0] as Engine.ShapeOp;
+    expect(op.bbox[0] + op.bbox[2]).toBeGreaterThan(900);
+  });
+
+  it("window blur preserves the last visible shape rather than leaving an unfinished gesture", () => {
+    const t = setup();
+    t.fire("pointerdown", 20, 20);
+    t.fire("pointermove", 100, 100);
+    windowHandlers.get("blur")?.({} as PointerEvent);
+    expect(t.store.ops(t.layer)).toHaveLength(1);
+    t.draw();
+    expect(t.store.ops(t.layer)).toHaveLength(2);
   });
 
   it("a click without a drag and a pen barrel button do not add shapes", () => {

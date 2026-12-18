@@ -48,6 +48,7 @@ export function previewArea(
   rects: Iterable<{ x: number; y: number; w: number; h: number }>,
   canvasW: number,
   canvasH: number,
+  limitToPasteboard = true,
 ): { x: number; y: number; w: number; h: number } | null {
   let x0 = Infinity;
   let y0 = Infinity;
@@ -60,10 +61,10 @@ export function previewArea(
     x1 = Math.max(x1, r.x + r.w);
     y1 = Math.max(y1, r.y + r.h);
   }
-  x0 = Math.max(-canvasW, Math.floor(x0));
-  y0 = Math.max(-canvasH, Math.floor(y0));
-  x1 = Math.min(2 * canvasW, Math.ceil(x1));
-  y1 = Math.min(2 * canvasH, Math.ceil(y1));
+  x0 = limitToPasteboard ? Math.max(-canvasW, Math.floor(x0)) : Math.floor(x0);
+  y0 = limitToPasteboard ? Math.max(-canvasH, Math.floor(y0)) : Math.floor(y0);
+  x1 = limitToPasteboard ? Math.min(2 * canvasW, Math.ceil(x1)) : Math.ceil(x1);
+  y1 = limitToPasteboard ? Math.min(2 * canvasH, Math.ceil(y1)) : Math.ceil(y1);
   if (!(x1 > x0 && y1 > y0)) return null;
   return { x: x0, y: y0, w: x1 - x0, h: y1 - y0 };
 }

@@ -50,6 +50,15 @@ export const DEFAULT_FILL: Omit<FillOptions, "color" | "color2"> = {
 
 export type Rect = { x: number; y: number; w: number; h: number };
 
+export class OpenFillAreaError extends Error {
+  constructor() {
+    super(
+      "Can't fill the background. Close the shape's outline and tap inside it. Change the canvas background separately.",
+    );
+    this.name = "OpenFillAreaError";
+  }
+}
+
 /**
  * Pixels connected (4-way) to (x, y) whose colour is within `tolerance` of the seed's.
  * `rgba` is the w × h composite. Returns a 0/1 mask and the area's bounds, or null when the
@@ -68,10 +77,13 @@ export function floodMask(
   y: number,
   tolerance: number,
   gap = 0,
+  rejectCanvasEdge = false,
 ): { mask: Uint8Array; bounds: Rect; count: number } | null {
   x = Math.floor(x);
   y = Math.floor(y);
   if (x < 0 || y < 0 || x >= w || y >= h) return null;
+  if (rejectCanvasEdge && (x === 0 || y === 0 || x === w - 1 || y === h - 1))
+    throw new OpenFillAreaError();
   const s = (y * w + x) * 4;
   const r0 = rgba[s];
   const g0 = rgba[s + 1];
@@ -81,14 +93,16 @@ export function floodMask(
   const n = w * h;
   // Which pixels may be filled at all: close enough to the colour under the tap.
   const open = new Uint8Array(n);
+  let openCount = 0;
   for (let i = 0, p = 0; i < n; i++, p += 4)
-    open[i] =
+    openCount += open[i] =
       Math.abs(rgba[p] - r0) <= tol &&
       Math.abs(rgba[p + 1] - g0) <= tol &&
       Math.abs(rgba[p + 2] - b0) <= tol &&
       Math.abs(rgba[p + 3] - a0) <= tol
         ? 1
         : 0;
+  if (rejectCanvasEdge && openCount === n) throw new OpenFillAreaError();
   const seed = y * w + x;
   const g = Math.max(0, Math.min(64, Math.round(gap)));
   if (g > 0) {
@@ -96,16 +110,24 @@ export function floodMask(
     if (dist[seed] > g) {
       const core = new Uint8Array(n);
       for (let i = 0; i < n; i++) core[i] = dist[i] > g ? 1 : 0;
-      const inner = scanFill(core, w, h, seed);
-      return regrow(inner.mask, open, w, h, g + 1);
+      const inner = scanFill(core, w, h, seed, rejectCanvasEdge);
+      const grown = regrow(inner.mask, open, w, h, g + 1);
+      const b = grown.bounds;
+      if (
+        rejectCanvasEdge &&
+        grown.count > 0 &&
+        (b.x === 0 || b.y === 0 || b.x + b.w === w || b.y + b.h === h)
+      )
+        throw new OpenFillAreaError();
+      return grown;
     }
     // Tapped in a spot narrower than the gap (a small pocket): fill it plainly.
   }
-  return scanFill(open, w, h, seed);
+  return scanFill(open, w, h, seed, rejectCanvasEdge);
 }
 
 /** Scanline flood over `pass` (1 = may fill) from `seed`. */
-function scanFill(pass: Uint8Array, w: number, h: number, seed: number) {
+function scanFill(pass: Uint8Array, w: number, h: number, seed: number, rejectCanvasEdge = false) {
   const mask = new Uint8Array(w * h);
   let x0 = w;
   let x1 = -1;
@@ -122,6 +144,8 @@ function scanFill(pass: Uint8Array, w: number, h: number, seed: number) {
     let r = l;
     while (l > 0 && !mask[row + l - 1] && pass[row + l - 1]) l--;
     while (r < w - 1 && !mask[row + r + 1] && pass[row + r + 1]) r++;
+    if (rejectCanvasEdge && (py === 0 || py === h - 1 || l === 0 || r === w - 1))
+      throw new OpenFillAreaError();
     for (let px = l; px <= r; px++) mask[row + px] = 1;
     count += r - l + 1;
     if (l < x0) x0 = l;

@@ -31,6 +31,12 @@ export const patchFrag = "#version 300 es\nprecision highp float;\n// Straight-a
 /** patch.vert */
 export const patchVert = "#version 300 es\n// Draws part of a patch into a 256² tile. Tile texel rows are stored top row first, so tile px\n// map to clip space without a y flip.\nuniform vec4 uDst;   // x, y, w, h in tile px\nuniform float uTile;\nvoid main() {\n  int v = gl_VertexID;\n  int idx = v < 3 ? v : (v == 3 ? 2 : (v == 4 ? 1 : 3));\n  vec2 p = uDst.xy + vec2(float(idx & 1), float(idx >> 1)) * uDst.zw;\n  gl_Position = vec4(p / uTile * 2.0 - 1.0, 0.0, 1.0);\n}\n";
 
+/** reference.frag */
+export const referenceFrag = "#version 300 es\nprecision highp float;\nuniform sampler2D uPatch;\nuniform vec2 uSize;\nuniform vec2 uCanvas;\nuniform float uOpacity;\nin vec2 vUv;\nin vec2 vCanvas;\nout vec4 outColor;\nvoid main() {\n  if (vCanvas.x >= 0.0 && vCanvas.y >= 0.0 && vCanvas.x < uCanvas.x && vCanvas.y < uCanvas.y) discard;\n  vec2 uv = clamp(vUv, vec2(0.5), uSize - vec2(0.5)) / 256.0;\n  vec4 c = textureLod(uPatch, uv, 0.0);\n  outColor = vec4(c.rgb * c.a, c.a) * uOpacity;\n}\n";
+
+/** reference.vert */
+export const referenceVert = "#version 300 es\n// View-only reference piece. Stored pixels and artboard rasterization are unchanged.\nuniform mat3 uView;\nuniform mat3 uPlace;\nuniform vec4 uRect;\nuniform vec2 uSize;\nout vec2 vUv;\nout vec2 vCanvas;\nvoid main() {\n  int v = gl_VertexID;\n  int idx = v < 3 ? v : (v == 3 ? 2 : (v == 4 ? 1 : 3));\n  vec2 corner = vec2(float(idx & 1), float(idx >> 1));\n  vec3 p = uPlace * vec3(uRect.xy + corner * uRect.zw, 1.0);\n  vCanvas = p.xy;\n  vUv = corner * uSize;\n  vec3 c = uView * p;\n  gl_Position = vec4(c.xy, 0.0, 1.0);\n}\n";
+
 /** solid.frag */
 export const solidFrag = "#version 300 es\nprecision highp float;\n// Premultiplied solid color.\nuniform vec4 uColor;\nout vec4 outColor;\nvoid main() {\n  outColor = uColor;\n}\n";
 

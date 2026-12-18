@@ -88,6 +88,11 @@ describe("tile residency (LRU within budget)", () => {
 });
 
 describe("selection preview area (past the canvas edges)", () => {
+  it("allows distant image references without changing paint pasteboard bounds", () => {
+    const sources = [{ x: -5000, y: 0, w: 10, h: 10 }];
+    expect(previewArea(sources, 800, 600)).toBeNull();
+    expect(previewArea(sources, 800, 600, false)).toEqual({ x: -5000, y: 0, w: 10, h: 10 });
+  });
   // Regression: a selection moved partly off the canvas, put down, then picked up again was
   // previewed clipped to the canvas, so the part brought back in was invisible until Done.
   it("keeps what lies off the canvas, within one canvas size of it", () => {

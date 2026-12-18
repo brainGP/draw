@@ -11,8 +11,15 @@ type Handler = (e: unknown) => void;
 
 function setup() {
   const handlers = new Map<string, Handler>();
+  const rootHandlers = new Map<string, Handler>();
   const captured = new Set<number>();
   const el = {
+    ownerDocument: {
+      defaultView: {
+        addEventListener: (t: string, h: Handler) => rootHandlers.set(t, h),
+        removeEventListener: (t: string) => rootHandlers.delete(t),
+      },
+    },
     addEventListener: (t: string, h: Handler) => handlers.set(t, h),
     removeEventListener: (t: string) => handlers.delete(t),
     getBoundingClientRect: () => ({ left: 0, top: 0, width: 800, height: 600 }),
@@ -83,10 +90,45 @@ function setup() {
     for (let i = 1; i <= 5; i++) ev("pointermove", { clientX: x0 + i * 10 });
     ev("pointerup", { clientX: x0 + 60, buttons: 0 });
   };
-  return { ev, stroke, results, router, channels, samples, captures: () => captures };
+  return { ev, stroke, results, router, channels, samples, rootHandlers, captures: () => captures };
 }
 
 describe("InputRouter: discards and late signals", () => {
+  it("continues the owned stroke after capture loss and releases window listeners on destroy", () => {
+    const h = setup();
+    h.ev("pointerdown");
+    h.ev("pointermove", { clientX: 110 });
+    h.ev("lostpointercapture");
+    const outside = {
+      target: {},
+      pointerId: 1,
+      pointerType: "mouse",
+      clientX: 900,
+      clientY: 100,
+      pressure: 0.5,
+      timeStamp: 40,
+      preventDefault() {},
+    };
+    h.rootHandlers.get("pointermove")!({ ...outside, pointerId: 2 });
+    expect(h.samples).toHaveLength(2);
+    h.rootHandlers.get("pointermove")!(outside);
+    h.rootHandlers.get("pointerup")!({ ...outside, buttons: 0 });
+    expect(h.results).toHaveLength(1);
+    expect(h.samples.at(-1)?.[0]).toBe(900);
+    h.router.destroy();
+    expect(h.rootHandlers.size).toBe(0);
+  });
+
+  it("window blur commits the visible stroke exactly once", () => {
+    const h = setup();
+    h.ev("pointerdown");
+    h.ev("pointermove", { clientX: 110 });
+    h.rootHandlers.get("blur")!({});
+    h.ev("pointerup");
+    expect(h.results).toHaveLength(1);
+    h.router.destroy();
+  });
+
   it.each(["pen", "mouse", "touch"])(
     "missing pressure/tilt fields degrade to channel-free %s input",
     (pointerType) => {

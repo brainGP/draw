@@ -207,6 +207,41 @@ export function opsInRect(ops: readonly KnownOp[], r: Rect, ctx: TransformCtx): 
   return withChains(ops, hit);
 }
 
+/** A click picks one topmost painted object, retaining its continuation and later erases. */
+export function pickOps(ops: readonly KnownOp[], r: Rect, ctx: TransformCtx): Set<string> {
+  const eraser = (op: KnownOp) => op.k === "stroke" && ctx.brushOf(op.brush)?.eraser;
+  for (let i = ops.length - 1; i >= 0; i--) {
+    const op = ops[i];
+    if (eraser(op) || !opHits(op, r, ctx)) continue;
+    const ids = withChains(ops, new Set([op.id]));
+    const bounds = opsBounds(ops.filter((o) => ids.has(o.id)));
+    if (bounds) {
+      const [x, y, w, h] = bounds;
+      const first = ops.findIndex((o) => ids.has(o.id));
+      for (let j = first + 1; j < ops.length; j++) {
+        if (eraser(ops[j]) && opHits(ops[j], { x, y, w, h }, ctx)) ids.add(ops[j].id);
+      }
+    }
+    return withChains(ops, ids);
+  }
+  return new Set();
+}
+
+/** UI objects, not storage rows: continuations and attached erases are not extra objects. */
+export function selectionItemCount(ops: readonly KnownOp[], ctx: TransformCtx): number {
+  const ids = new Set(ops.map((o) => o.id));
+  const hasPaint = ops.some((o) => o.k !== "stroke" || !ctx.brushOf(o.brush)?.eraser);
+  return ops.reduce(
+    (n, op) =>
+      n +
+      (op.k === "stroke" &&
+      ((op.cont && ids.has(op.cont)) || (hasPaint && ctx.brushOf(op.brush)?.eraser))
+        ? 0
+        : 1),
+    0,
+  );
+}
+
 /** Adds the whole continuation chain of every selected stroke. */
 export function withChains(ops: readonly KnownOp[], ids: ReadonlySet<string>): Set<string> {
   const out = new Set(ids);
