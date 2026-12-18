@@ -63,6 +63,39 @@ An iPad Pro in landscape (1366 px, coarse pointer) gets the **tablet** layout. A
 
 ### 3.2 Left tool rail (52 px)
 
+**Shapes (current implementation):** `U` selects Shapes: Line, Rectangle, Triangle and
+Pentagon. Line is the default, and the rail icon follows the current shape. Like other typed
+tools, the first click selects Shapes; clicking the active button opens the shared variants
+menu (also available with the keyboard). Holding any typed tool for 450 ms selects it and
+opens its options. Moving away, cancelling or unmounting clears the hold timer. On phones,
+Shapes is under More. The options strip chooses the shape, front
+colour, outline/filled mode and outline width (0.25–100 canvas px). Lines always use their
+width, with round caps. Drag to preview; release commits one undo step and keeps Shapes
+active for consecutive drawing. Press V or click Select to select the latest completed shape
+with move, corner/edge resize and rotation handles. Shift constrains closed shapes to a
+square drawing box, or lines to 45° increments. Escape, pointer cancellation/lost capture,
+two-finger navigation, switching tools/layers, recovery and disposal cancel unfinished shapes.
+Existing selection shortcuts and Enter to apply a transform continue to work.
+Selection preview handoff leaves the source visible until its nonempty replacement has
+actually been drawn on the overlay. Missing, transparent or failed previews leave source
+artwork visible; an older selection frame never clears an active shape preview.
+
+These tools store schema-v1 filled polygon geometry, including opposite-winding holes for
+outlines, rather than the still-pending generic shape-stroke renderer. They use the same
+anti-aliased polygon rendering and affine transform paths as lasso fills. This needs no new
+document schema, blobs or migration; older polygon-capable clients can replay the records.
+Very acute outline corners use a bounded miter; outlines thicker than the shape's interior
+remain solid rather than producing an inverted hole. The implementation does not claim
+editable vertex/path nodes, ellipse tools or a new general vector editor.
+
+Short drags have no duration or 0.5-canvas-pixel cutoff: the release alone can commit a line,
+even before a move event or animation frame. A true click is still a no-op. Coordinates use
+the existing 1/8-pixel document precision; filled geometry that collapses at that precision
+is skipped rather than storing an invisible record. Tiny convex primitives in a 2×2-pixel
+box use exact pixel-area coverage (with bounded shape-tool vertex counts), preventing small
+filled shapes from disappearing between the ordinary 4×4 anti-aliasing samples. Larger,
+holed or self-intersecting paths retain the existing nonzero-winding rasterizer.
+
 - Order: Brush tools (Pencil, Pen, Marker, Airbrush), Eraser, | Shapes (Line, Rectangle, Ellipse, Polygon), Text, | Selection (Rect, Ellipse, Lasso, Wand), Move/Transform, | Fill, Eyedropper, | Hand, | **FG/BG color chips** (click → color panel; `X` swaps).
 - A tool with variants shows a corner triangle: long-press or right-click opens a flyout.
 - Active tool: `bg-elev` plus an accent left bar, with `aria-pressed="true"`.

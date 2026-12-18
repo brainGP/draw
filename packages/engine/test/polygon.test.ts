@@ -27,6 +27,40 @@ const coverage = (img: { rgba: Uint8Array } | null) => {
 };
 
 describe("polygon rasterizer (lasso fill)", () => {
+  it("uses actual area for tiny convex shapes that fall between supersamples", () => {
+    const square = polygonPatch(
+      poly(20, 20, 20.125, 20, 20.125, 20.125, 20, 20.125),
+      20,
+      20,
+      1,
+      1,
+    )!;
+    expect(alpha(square, 0, 0)).toBe(4); // 1/64 pixel, rather than disappearing
+    const triangle = poly(20, 20, 20.125, 20, 20, 20.125);
+    const patch = polygonPatch(triangle, 20, 20, 1, 1)!;
+    expect(alpha(patch, 0, 0)).toBe(2);
+    expect(polygonPatch({ ...triangle, aa: false }, 20, 20, 1, 1)).toBeNull();
+    const reversed = polygonPatch(poly(20, 20.125, 20.125, 20, 20, 20), 20, 20, 1, 1)!;
+    expect(reversed.rgba).toEqual(patch.rgba);
+  });
+
+  it("tiny convex coverage is identical across a tile boundary and clipped calls", () => {
+    const p = poly(255.875, 255.875, 256.125, 255.875, 255.875, 256.125);
+    const whole = polygonPatch(p, 255, 255, 2, 2)!;
+    for (let y = 255; y <= 256; y++)
+      for (let x = 255; x <= 256; x++) {
+        const part = polygonPatch(p, x, y, 1, 1);
+        expect(part?.rgba[3] ?? 0).toBe(alpha(whole, x - 255, y - 255));
+      }
+  });
+
+  it("keeps nonzero winding for small self-intersections and repeated loops", () => {
+    const bow = polygonPatch(poly(0, 0, 2, 2, 2, 0, 0, 2), 0, 0, 2, 2)!;
+    expect(coverage(bow)).toBeGreaterThan(0);
+    const once = polygonPatch(poly(0, 0, 1, 0, 1, 1, 0, 1), 0, 0, 1, 1)!;
+    const twice = polygonPatch(poly(0, 0, 1, 0, 1, 1, 0, 1, 0, 0, 1, 0, 1, 1, 0, 1), 0, 0, 1, 1)!;
+    expect(twice.rgba).toEqual(once.rgba);
+  });
   it("fills a pixel-aligned square exactly", () => {
     const img = polygonPatch(poly(10, 10, 20, 10, 20, 20, 10, 20), 0, 0, 30, 30)!;
     expect(alpha(img, 10, 10)).toBe(255);

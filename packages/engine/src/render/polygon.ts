@@ -7,7 +7,8 @@ import { newId } from "../core/id";
  * (doc §4.3). Rendered on the CPU into a straight-alpha RGBA patch for any rectangle, then
  * drawn through the same patch path as `fill` blobs, both by the GPU renderer and by the CPU
  * reference, so live, replay and reference are byte-identical. Non-zero winding; anti-aliasing
- * is 4×4 supersampling (16 coverage levels) when `aa`, one sample per pixel otherwise.
+ * ordinarily uses 4×4 supersampling when `aa`, one sample per pixel otherwise. Tiny convex
+ * primitives use exact pixel-area coverage so geometry between sample centres remains visible.
  * Plain double arithmetic only: identical on every browser.
  */
 
@@ -63,6 +64,84 @@ export function polygonBBox(pts: Float64Array): BBox {
 }
 
 /**
+ * A tiny convex primitive may fall between all 4×4 sample centres. Clip it against each
+ * covered pixel to recover its actual area instead of making committed ink disappear.
+ * Only the bounded geometry used by shape tools qualifies: at most a 26-vertex line
+ * capsule in a 2×2-pixel box. Larger, concave, repeated-loop and holed paths keep the
+ * existing nonzero-winding rasterizer. Exact coverage is used consistently across tiles, including clipped requests.
+ */
+function tinyConvexPatch(
+  src: Pick<PolygonSource, "pts" | "color" | "opacity" | "aa">,
+  rx: number,
+  ry: number,
+  rw: number,
+  rh: number,
+): DecodedImage | null | undefined {
+  if (!src.aa || src.pts.length > 26 * 2) return undefined;
+  const [x, y, w, h] = polygonBBox(src.pts);
+  if (w > 2 || h > 2 || w <= 0 || h <= 0) return undefined;
+  type Point = { x: number; y: number };
+  const points: Point[] = [];
+  for (let i = 0; i < src.pts.length; i += 2) {
+    const p = { x: src.pts[i], y: src.pts[i + 1] };
+    const last = points.at(-1);
+    if (!last || last.x !== p.x || last.y !== p.y) points.push(p);
+  }
+  if (points.length > 1 && points[0].x === points.at(-1)!.x && points[0].y === points.at(-1)!.y)
+    points.pop();
+  if (points.length < 3 || new Set(points.map((p) => `${p.x},${p.y}`)).size !== points.length)
+    return undefined;
+  let winding = 0;
+  for (let i = 0; i < points.length; i++) {
+    const a = points[i],
+      b = points[(i + 1) % points.length];
+    for (const p of points) {
+      const cross = (b.x - a.x) * (p.y - a.y) - (b.y - a.y) * (p.x - a.x);
+      if (cross === 0) continue;
+      if (!winding) winding = Math.sign(cross);
+      else if (winding * cross < 0) return undefined;
+    }
+  }
+  if (!winding) return undefined;
+  const clip = (input: Point[], axis: "x" | "y", edge: number, greater: boolean): Point[] => {
+    const output: Point[] = [];
+    for (let i = 0; i < input.length; i++) {
+      const a = input[i],
+        b = input[(i + 1) % input.length];
+      const insideA = greater ? a[axis] >= edge : a[axis] <= edge;
+      const insideB = greater ? b[axis] >= edge : b[axis] <= edge;
+      if (insideA) output.push(a);
+      if (insideA !== insideB) {
+        const t = (edge - a[axis]) / (b[axis] - a[axis]);
+        output.push({ x: a.x + t * (b.x - a.x), y: a.y + t * (b.y - a.y) });
+      }
+    }
+    return output;
+  };
+  let rgba: Uint8Array | null = null;
+  for (let py = Math.max(ry, y); py < Math.min(ry + rh, y + h); py++) {
+    for (let px = Math.max(rx, x); px < Math.min(rx + rw, x + w); px++) {
+      let polygon = clip(points, "x", px, true);
+      polygon = clip(polygon, "x", px + 1, false);
+      polygon = clip(polygon, "y", py, true);
+      polygon = clip(polygon, "y", py + 1, false);
+      let twiceArea = 0;
+      for (let i = 0; i < polygon.length; i++) {
+        const a = polygon[i],
+          b = polygon[(i + 1) % polygon.length];
+        twiceArea += (a.x - px) * (b.y - py) - (b.x - px) * (a.y - py);
+      }
+      const alpha = Math.round(Math.min(1, Math.abs(twiceArea) / 2) * src.opacity * 255);
+      if (!alpha) continue;
+      rgba ??= new Uint8Array(rw * rh * 4);
+      const i = ((py - ry) * rw + px - rx) * 4;
+      rgba.set([(src.color >> 16) & 255, (src.color >> 8) & 255, src.color & 255, alpha], i);
+    }
+  }
+  return rgba ? { w: rw, h: rh, rgba } : null;
+}
+
+/**
  * Coverage of the polygon over the rectangle (rx, ry, rw, rh) as a straight-alpha RGBA patch
  * (rgb = colour, a = coverage × opacity), or null when nothing is covered.
  */
@@ -77,6 +156,8 @@ export function polygonPatch(
   const pts = src.pts;
   const n = pts.length >> 1;
   if (n < 3) return null;
+  const exact = tinyConvexPatch(src, rx, ry, rw, rh);
+  if (exact !== undefined) return exact;
   const ss = src.aa ? 4 : 1;
   const levels = ss * ss;
   // Edges that reach into the rectangle's rows (closing edge included).

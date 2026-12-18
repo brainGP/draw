@@ -166,3 +166,4 @@ export {
   type TimelapsePlan,
   type TimelapseTurn,
 } from "./replay/timelapse";
+export { shapeContour, geometricShapeOp, type ShapeKind } from "./tools/shape";

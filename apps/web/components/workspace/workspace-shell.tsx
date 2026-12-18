@@ -31,6 +31,7 @@ import {
   ArrowUpDown,
   Brush,
   Check,
+  ChevronDown,
   ChevronUp,
   ClipboardPaste,
   Ellipsis,
@@ -50,6 +51,9 @@ import {
   PaintBucket,
   Layers,
   Square,
+  Slash,
+  Triangle,
+  Pentagon,
   Download,
   Eye,
   EyeOff,
@@ -137,10 +141,18 @@ const TOOLS: { id: ToolId & ShortcutId; label: string; icon: typeof Brush }[] = 
   { id: "select", label: "Select", icon: SquareDashedMousePointer },
   { id: "brush", label: "Brush", icon: Brush },
   { id: "eraser", label: "Eraser", icon: Eraser },
+  { id: "shape", label: "Shapes", icon: Slash },
   { id: "lasso", label: "Lasso fill", icon: Lasso },
   { id: "fill", label: "Paint bucket", icon: PaintBucket },
   { id: "eyedropper", label: "Eyedropper", icon: Pipette },
   { id: "hand", label: "Move view", icon: Hand },
+];
+
+const SHAPE_CHOICES: { id: Engine.ShapeKind; label: string; icon: typeof Brush }[] = [
+  { id: "line", label: "Line", icon: Slash },
+  { id: "rectangle", label: "Rectangle", icon: Square },
+  { id: "triangle", label: "Triangle", icon: Triangle },
+  { id: "pentagon", label: "Pentagon", icon: Pentagon },
 ];
 
 type Sheet = "brush" | "color" | "layers" | null;
@@ -379,6 +391,7 @@ export function WorkspaceShell({
         <canvas
           ref={canvasRef}
           data-testid="artboard"
+          tabIndex={0}
           aria-label={`${project.name}: drawing canvas, ${project.canvasWidth} by ${project.canvasHeight} pixels. Current tool: ${toolLabel}.`}
           role="img"
           onPointerDown={(e) => {
@@ -393,7 +406,11 @@ export function WorkspaceShell({
             "absolute inset-0 h-full w-full touch-none",
             state.tool === "hand" || state.spacePan
               ? "cursor-grab active:cursor-grabbing"
-              : state.blocked && (brushy || state.tool === "lasso" || state.tool === "fill")
+              : state.blocked &&
+                  (brushy ||
+                    state.tool === "shape" ||
+                    state.tool === "lasso" ||
+                    state.tool === "fill")
                 ? "cursor-not-allowed"
                 : state.tool === "select"
                   ? "cursor-default"
@@ -565,6 +582,11 @@ export function WorkspaceShell({
               >
                 <SlidersHorizontal size={16} />
               </button>
+            </div>
+          )}
+          {state.tool === "shape" && !state.readOnly && (
+            <div className="flex max-w-full items-center gap-2 overflow-x-auto rounded-panel bg-paper p-2">
+              <ShapeOptions studio={studio} state={state} />
             </div>
           )}
           {state.tool === "select" && !state.readOnly && (
@@ -749,6 +771,8 @@ function ToolOptions({
       )}
       {state.tool === "select" ? (
         <SelectOptions studio={studio} state={state} />
+      ) : state.tool === "shape" ? (
+        <ShapeOptions studio={studio} state={state} />
       ) : state.tool === "fill" ? (
         <FillOptionsBar studio={studio} state={state} />
       ) : brushy ? (
@@ -763,6 +787,63 @@ function ToolOptions({
         <p className="truncate px-3 text-[13px] font-semibold text-dim">{hint}</p>
       )}
     </div>
+  );
+}
+
+function ShapeOptions({ studio, state }: { studio: Studio; state: StudioState }) {
+  const shape = SHAPE_CHOICES.find((s) => s.id === state.shapeKind)!;
+  const Icon = shape.icon;
+  return (
+    <>
+      <ColorPair state={state} studio={studio} size="sm" />
+      <DropdownMenu.Root>
+        <DropdownMenu.Trigger
+          aria-label={`Shape type: ${shape.label}`}
+          title="Drag to draw, then draw again. Shift constrains proportions/angles. V selects the last shape to move, resize or rotate."
+          className="flex h-10 shrink-0 items-center gap-2 rounded-full bg-daylight px-3 text-[13px] font-semibold hover:bg-elev"
+        >
+          <Icon size={18} aria-hidden />
+          {shape.label}
+          <ChevronDown size={14} aria-hidden />
+        </DropdownMenu.Trigger>
+        <DropdownMenu.Portal>
+          <DropdownMenu.Content
+            align="start"
+            sideOffset={8}
+            collisionPadding={8}
+            className={cn(menuClasses.content, "w-60")}
+          >
+            <ToolTypes studio={studio} state={state} tool="shape" presets={[]} />
+          </DropdownMenu.Content>
+        </DropdownMenu.Portal>
+      </DropdownMenu.Root>
+      <button
+        type="button"
+        aria-label="Filled shape"
+        aria-pressed={state.shapeFilled}
+        disabled={state.shapeKind === "line"}
+        onClick={() => studio.setShape({ shapeFilled: !state.shapeFilled })}
+        className={cn(
+          "h-10 shrink-0 rounded-full px-3 text-sm font-semibold disabled:opacity-40",
+          state.shapeFilled ? "bg-midnight text-paper" : "bg-daylight",
+        )}
+      >
+        {state.shapeFilled ? "Filled" : "Outline"}
+      </button>
+      <label className="flex shrink-0 items-center gap-1 text-xs font-semibold">
+        Width
+        <input
+          aria-label="Shape line width"
+          type="number"
+          min={0.25}
+          max={100}
+          step={0.25}
+          value={state.shapeWidth}
+          onChange={(e) => studio.setShape({ shapeWidth: e.target.valueAsNumber })}
+          className="h-10 w-14 rounded-full bg-daylight px-2"
+        />
+      </label>
+    </>
   );
 }
 
@@ -1702,7 +1783,7 @@ function BarButton({
 /* ------------------------------------------------------------------ tools */
 
 /** Tools that come in types: tapping the tool in use opens them beside it. */
-const TYPED_TOOLS = new Set<ToolId>(["brush", "eraser", "select", "fill"]);
+const TYPED_TOOLS = new Set<ToolId>(["brush", "eraser", "shape", "select", "fill"]);
 
 /**
  * A tool in the rail (or the phone dock). Tools with types (brush, eraser, select, fill)
@@ -1725,14 +1806,37 @@ function ToolButton({
   compact?: boolean;
 }) {
   const [open, setOpen] = useState(false);
+  const holdTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const holdPointer = useRef<number | null>(null);
+  const heldOpen = useRef(false);
   const active = state.tool === tool.id;
-  const Icon = tool.icon;
+  const shapeChoice = SHAPE_CHOICES.find((s) => s.id === state.shapeKind)!;
+  const Icon = tool.id === "shape" ? shapeChoice.icon : tool.icon;
   const disabled = state.readOnly && tool.id !== "hand";
   const combo = useShortcut(tool.id);
   const typed =
     TYPED_TOOLS.has(tool.id) &&
     !state.readOnly &&
     (presets.length > 0 || (tool.id !== "brush" && tool.id !== "eraser"));
+  // A menu belongs to the active editable tool; do not reopen it after a lock is lifted.
+  if (open && (!typed || disabled || !active)) setOpen(false);
+  const cancelHold = () => {
+    if (holdTimer.current !== null) clearTimeout(holdTimer.current);
+    holdTimer.current = null;
+    holdPointer.current = null;
+  };
+  const cancelHoldGesture = () => {
+    if (holdPointer.current !== null) heldOpen.current = true;
+    cancelHold();
+  };
+  useEffect(() => {
+    return () => {
+      if (holdTimer.current !== null) clearTimeout(holdTimer.current);
+      holdTimer.current = null;
+      holdPointer.current = null;
+      heldOpen.current = false;
+    };
+  }, [disabled, typed, tool.id, state.tool]);
   const button = (
     <button
       type="button"
@@ -1742,15 +1846,50 @@ function ToolButton({
       data-tool={tool.id}
       // Typed tools: a press on a tool not in use picks it and keeps the menu shut.
       onPointerDown={(e) => {
+        cancelHold();
+        heldOpen.current = false;
         if (typed && !active && e.button === 0) e.preventDefault();
+        if (!typed || disabled || e.button !== 0 || !e.isPrimary) return;
+        holdPointer.current = e.pointerId;
+        const pointerId = e.pointerId;
+        holdTimer.current = setTimeout(() => {
+          holdTimer.current = null;
+          if (holdPointer.current !== pointerId || studio.getState().readOnly) return;
+          holdPointer.current = null;
+          heldOpen.current = true;
+          studio.setTool(tool.id);
+          setOpen(true);
+        }, 450);
+      }}
+      onPointerUp={(e) => {
+        if (holdPointer.current === e.pointerId) cancelHold();
+      }}
+      onPointerCancel={cancelHoldGesture}
+      onPointerLeave={cancelHoldGesture}
+      onPointerOut={(e) => {
+        const next = e.relatedTarget;
+        if (!(next instanceof Node) || !e.currentTarget.contains(next)) cancelHoldGesture();
+      }}
+      onLostPointerCapture={cancelHoldGesture}
+      onContextMenu={(e) => {
+        if (typed) e.preventDefault();
       }}
       onKeyDown={(e) => {
+        if (e.key === "Enter" || e.key === " " || e.key === "ArrowDown") {
+          cancelHold();
+          heldOpen.current = false;
+        }
         if (typed && !active && (e.key === "Enter" || e.key === " " || e.key === "ArrowDown")) {
           e.preventDefault();
           studio.setTool(tool.id);
         }
       }}
-      onClick={() => {
+      onClick={(e) => {
+        if (heldOpen.current) {
+          heldOpen.current = false;
+          e.preventDefault();
+          return;
+        }
         if (!active || !typed) studio.setTool(tool.id);
       }}
       className={cn(
@@ -1779,10 +1918,17 @@ function ToolButton({
       )}
     </button>
   );
-  const hint = typed && active ? `${tool.label}: click for types` : tool.label;
+  const hint =
+    tool.id === "shape"
+      ? active
+        ? `${shapeChoice.label}: click or hold for shapes`
+        : `${shapeChoice.label} (Shapes): hold for options`
+      : typed && active
+        ? `${tool.label}: click for types`
+        : tool.label;
   if (!typed)
     return (
-      <Hint label={tool.label} shortcut={tool.id} side={compact ? "top" : "right"}>
+      <Hint label={hint} shortcut={tool.id} side={compact ? "top" : "right"}>
         {button}
       </Hint>
     );
@@ -1839,6 +1985,27 @@ function ToolTypes({
       </DropdownMenu.RadioItem>
     </DropdownMenu.RadioGroup>
   );
+  if (tool === "shape")
+    return (
+      <>
+        <DropdownMenu.Label className={menuClasses.label}>Shapes</DropdownMenu.Label>
+        <DropdownMenu.RadioGroup
+          value={state.shapeKind}
+          onValueChange={(kind) => {
+            studio.setShape({ shapeKind: kind as Engine.ShapeKind });
+            studio.setTool("shape");
+          }}
+        >
+          {SHAPE_CHOICES.map(({ id, label, icon: Icon }) => (
+            <DropdownMenu.RadioItem key={id} value={id} className={radio}>
+              <Icon size={18} aria-hidden />
+              {label}
+              {mark}
+            </DropdownMenu.RadioItem>
+          ))}
+        </DropdownMenu.RadioGroup>
+      </>
+    );
   if (tool === "brush")
     return (
       <>
@@ -1919,7 +2086,8 @@ function PhoneDock({
   const main = PHONE_MAIN.map((id) => TOOLS.find((t) => t.id === id)!);
   const extra = TOOLS.filter((t) => !PHONE_MAIN.includes(t.id));
   const held = extra.find((t) => t.id === state.tool);
-  const HeldIcon = held?.icon ?? Ellipsis;
+  const shapeIcon = SHAPE_CHOICES.find((s) => s.id === state.shapeKind)!.icon;
+  const HeldIcon = held?.id === "shape" ? shapeIcon : (held?.icon ?? Ellipsis);
   return (
     <div className="flex flex-col gap-2">
       {more && (
@@ -1927,10 +2095,10 @@ function PhoneDock({
           role="group"
           aria-label="More tools"
           data-testid="more-tools"
-          className="settle-in flex justify-center gap-1 rounded-[26px] bg-paper p-1.5"
+          className="settle-in grid grid-cols-2 gap-1 rounded-[26px] bg-paper p-1.5 min-[380px]:grid-cols-4"
         >
           {extra.map((t) => {
-            const Icon = t.icon;
+            const Icon = t.id === "shape" ? shapeIcon : t.icon;
             const active = state.tool === t.id;
             return (
               <button

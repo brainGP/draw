@@ -42,7 +42,8 @@ import { readbackNoise, releaseCanvas } from "./browser-quirks";
 /** Discards the user asked for themselves: not worth a development warning. */
 const USER_CANCELS = new Set(["undo", "redo", "escape", "pinch"]);
 
-export type ToolId = "select" | "brush" | "eraser" | "lasso" | "fill" | "eyedropper" | "hand";
+export type ToolId =
+  "select" | "brush" | "eraser" | "shape" | "lasso" | "fill" | "eyedropper" | "hand";
 
 /** Bucket fill settings (the colours come from the colour pair). */
 export type FillSettings = {
@@ -72,6 +73,9 @@ export type StudioState = {
   /** "restored": artwork found on this device; "empty": first open here. */
   loadResult: Engine.LoadResult | null;
   tool: ToolId;
+  shapeKind: Engine.ShapeKind;
+  shapeFilled: boolean;
+  shapeWidth: number;
   brushId: Engine.BrushPresetId;
   eraserId: Engine.BrushPresetId;
   /** Size (px) and opacity (0–1) of the current brush or eraser preset. */
@@ -176,7 +180,7 @@ export type SelectionInfo = {
 
 const MAX_RECENT = 10;
 /** Tools that put paint on the layer (and so can't be used on an image layer). */
-const DRAWING_TOOLS = new Set<ToolId>(["brush", "eraser", "lasso", "fill"]);
+const DRAWING_TOOLS = new Set<ToolId>(["brush", "eraser", "shape", "lasso", "fill"]);
 export const IMAGE_LAYER_BLOCK = "Image layers can't be drawn on";
 export const MAX_LAYERS = FREE_LIMITS.layers;
 /** Neutral pasteboard around the artboard (premultiplied #e9e9f1): calm, never saturated. */
@@ -272,6 +276,9 @@ export class Studio {
       save: "loading",
       loadResult: null,
       tool: viewer ? "hand" : "brush",
+      shapeKind: "line",
+      shapeFilled: false,
+      shapeWidth: 3,
       brushId: "ink",
       eraserId: "eraser",
       size: 8,
@@ -686,6 +693,7 @@ export class Studio {
   private disposing: Promise<void> = Promise.resolve();
 
   dispose(): Promise<void> {
+    this.cancelShape();
     this.stopFollow();
     const done = this.disposeRun();
     this.disposing = done.catch(() => {});
@@ -744,6 +752,7 @@ export class Studio {
     if (reason) {
       this.router?.finish();
       this.cancelLasso();
+      this.cancelShape();
       // Locked mid-move (a turn ended): what was moved so far is put down.
       if (this.session) void this.commitSelection();
     }
@@ -888,6 +897,7 @@ export class Studio {
     this.router?.cancel("api");
     this.tool?.cancel();
     this.cancelLasso();
+    this.cancelShape();
     this.cancelFill();
     this.cancelSelection();
     if (this.thumbTimer) clearTimeout(this.thumbTimer);
@@ -914,6 +924,7 @@ export class Studio {
     this.router?.cancel("api");
     this.tool?.cancel();
     this.cancelLasso();
+    this.cancelShape();
     this.cancelFill();
     this.cancelSelection();
     this.set({
@@ -979,6 +990,7 @@ export class Studio {
   }
 
   setActiveLayer(id: string | null, notify = true) {
+    if (id !== this.state.activeLayerId) this.cancelShape();
     // "This layer": a selection belongs to its layer, so it's put down on switching.
     const sel = this.session;
     if (
@@ -1124,6 +1136,7 @@ export class Studio {
     if (this.state.readOnly) return;
     this.router?.cancel("undo");
     this.cancelLasso();
+    this.cancelShape();
     // While something is selected, undo steps back through its moves first.
     if (this.session) {
       if (this.session.history.length) {
@@ -1141,6 +1154,7 @@ export class Studio {
     if (this.state.readOnly) return;
     this.router?.cancel("redo");
     this.cancelLasso();
+    this.cancelShape();
     if (this.session) void this.commitSelection();
     this.store?.redo();
     this.refreshDoc();
@@ -1152,10 +1166,12 @@ export class Studio {
     if (this.state.readOnly && tool !== "hand") return;
     // Choosing the tool already in use changes nothing (B while drawing with the brush).
     if (tool === this.state.tool) return;
+    const leavingShapes = this.state.tool === "shape";
     this.unpickLayer();
     // A stroke in progress is kept as drawn, then the new tool takes over.
     this.router?.finish();
     if (this.lasso) this.endLasso(true);
+    this.cancelShape();
     this.cancelFill();
     // Leaving the select tool puts the selection down where it is.
     if (this.session) void this.commitSelection();
@@ -1169,11 +1185,21 @@ export class Studio {
     this.set({ blocked: this.blockReason(this.state.activeLayerId) });
     if (this.canvas) this.canvas.style.cursor = "";
     void this.applyBrush();
+    const last = this.lastShape;
+    if (
+      tool === "select" &&
+      leavingShapes &&
+      last?.gen === this.gen &&
+      !this.blockReason(last.layerId)
+    ) {
+      this.beginSelection(new Map([[last.layerId, [last.id]]]));
+    }
   }
 
   setPreset(id: Engine.BrushPresetId) {
     const p = this.engine?.BRUSH_PRESETS.find((b) => b.id === id);
     if (!p) return;
+    this.cancelShape();
     const tool: ToolId = p.kind === "erase" ? "eraser" : "brush";
     this.set({
       tool,
@@ -1618,6 +1644,10 @@ export class Studio {
         this.selectDown(e);
         return;
       }
+      if (this.state.tool === "shape" && (e.button === 0 || e.pointerType !== "mouse")) {
+        this.beginShape(e);
+        return;
+      }
       if (this.state.tool === "lasso" && (e.button === 0 || e.pointerType !== "mouse")) {
         this.beginLasso(e);
         return;
@@ -1642,6 +1672,10 @@ export class Studio {
     };
     const move = (e: PointerEvent) => {
       if (e.pointerType === "touch") this.touches.move(e.pointerId, this.local(e));
+      if (this.shapeDrag && e.pointerId === this.shapeDrag.pointerId) {
+        this.moveShape(e);
+        return;
+      }
       if (this.fillDrag && e.pointerId === this.fillDrag.pointerId) {
         this.moveFill(e);
         return;
@@ -1670,6 +1704,13 @@ export class Studio {
         if (e.type === "pointerup") this.addLassoPoint(e);
         this.endLasso(e.type === "pointerup");
       }
+      if (this.shapeDrag && e.pointerId === this.shapeDrag.pointerId) {
+        if (e.type === "pointerup") this.moveShape(e);
+        this.endShape(e.type === "pointerup");
+        // This pointerup belongs to creation, never to a marquee left over from selection.
+        if (e.pointerId === this.panPointer) this.endPan();
+        return;
+      }
       this.selectUp(e);
       if (this.fillDrag && e.pointerId === this.fillDrag.pointerId) {
         if (e.type === "pointerup") this.moveFill(e);
@@ -1696,6 +1737,7 @@ export class Studio {
     // stops propagation on the way can't hide it.
     const lifted = (e: PointerEvent) => {
       if (e.target === canvas) return; // the canvas's own handler has it
+      if (this.shapeDrag?.pointerId === e.pointerId) this.cancelShape();
       if (e.pointerId === this.panPointer) this.endPan();
       if (e.pointerType === "touch") this.forgetTouch(e.pointerId);
     };
@@ -1708,6 +1750,10 @@ export class Studio {
     canvas.addEventListener("pointermove", move);
     canvas.addEventListener("pointerup", up);
     canvas.addEventListener("pointercancel", up);
+    const lostCapture = (e: PointerEvent) => {
+      if (this.shapeDrag?.pointerId === e.pointerId) this.cancelShape();
+    };
+    canvas.addEventListener("lostpointercapture", lostCapture);
     canvas.addEventListener("wheel", wheel, { passive: false });
     canvas.addEventListener("touchend", touchEnd, { passive: true });
     canvas.addEventListener("touchcancel", touchEnd, { passive: true });
@@ -1718,6 +1764,7 @@ export class Studio {
       canvas.removeEventListener("pointermove", move);
       canvas.removeEventListener("pointerup", up);
       canvas.removeEventListener("pointercancel", up);
+      canvas.removeEventListener("lostpointercapture", lostCapture);
       canvas.removeEventListener("wheel", wheel);
       canvas.removeEventListener("touchend", touchEnd);
       canvas.removeEventListener("touchcancel", touchEnd);
@@ -1728,6 +1775,7 @@ export class Studio {
 
   private beginPinch() {
     this.cancelLasso();
+    this.cancelShape();
     if (this.marquee) {
       this.marquee = null;
       this.drawSelectionOverlay();
@@ -1787,6 +1835,7 @@ export class Studio {
       case "select":
       case "brush":
       case "eraser":
+      case "shape":
       case "lasso":
       case "fill":
       case "eyedropper":
@@ -1880,6 +1929,7 @@ export class Studio {
       if (k === "escape") {
         this.router?.cancel("escape");
         this.cancelLasso();
+        this.cancelShape();
         this.cancelFill();
         if (this.marquee) {
           this.marquee = null;
@@ -2256,8 +2306,17 @@ export class Studio {
     // them moving and the layers leave them out (all at once, so nothing blinks).
     void Promise.all(
       parts.map(async (part) => {
-        const img = await r.renderOps(part.layerId, part.ids);
+        // A failed/empty GPU preview must never replace visible artwork with a blank overlay.
+        const img = await r.renderOps(part.layerId, part.ids).catch(() => null);
         if (!img) return null;
+        let painted = false;
+        for (let i = 3; i < img.data.length; i += 4) {
+          if (img.data[i] !== 0) {
+            painted = true;
+            break;
+          }
+        }
+        if (!painted) return null;
         const c = document.createElement("canvas");
         c.width = img.w;
         c.height = img.h;
@@ -2274,8 +2333,7 @@ export class Studio {
       // where they are: better than moving an invisible selection around.
       parts.forEach((part, i) => (part.preview = previews[i]));
       if (!parts.some((p) => p.preview)) return;
-      this.hiddenFor = session;
-      for (const part of parts) if (part.preview) r.setHiddenOps(part.layerId, part.ids);
+      // Hiding happens in drawSelectionOverlay, after that frame has drawn the replacement.
       this.drawSelectionOverlay();
     });
   }
@@ -2798,9 +2856,12 @@ export class Studio {
       const r = this.renderer;
       const engine = this.engine;
       if (!c || !r || !engine) return;
+      // An older selection RAF must not clear a newer shape/fill/lasso preview.
+      if (this.shapeDrag || this.lasso || this.fillDrag) return;
       const dpr = renderDpr();
       const w = Math.round(c.clientWidth * dpr);
       const h = Math.round(c.clientHeight * dpr);
+      if (w <= 0 || h <= 0) return;
       if (c.width !== w || c.height !== h) {
         c.width = w;
         c.height = h;
@@ -2827,6 +2888,13 @@ export class Studio {
           ctx.imageSmoothingQuality = "high";
           ctx.drawImage(part.preview.canvas, part.preview.x, part.preview.y);
           ctx.restore();
+        }
+      }
+      const current = this.session;
+      if (current && this.hiddenFor !== current && current.parts.some((p) => p.preview)) {
+        this.hiddenFor = current;
+        for (const part of current.parts) {
+          if (part.preview) r.setHiddenOps(part.layerId, part.ids);
         }
       }
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
@@ -2975,6 +3043,130 @@ export class Studio {
 
   /* --------------------------------------------------------------- lasso */
 
+  private lastShape: { layerId: string; id: string; gen: number } | null = null;
+  private shapeDrag: {
+    pointerId: number;
+    layerId: string;
+    from: { x: number; y: number };
+    pts: number[] | null;
+    canCommit: () => boolean;
+  } | null = null;
+
+  setShape(settings: Partial<Pick<StudioState, "shapeKind" | "shapeFilled" | "shapeWidth">>) {
+    this.cancelShape();
+    this.set({
+      ...settings,
+      ...(settings.shapeWidth !== undefined
+        ? {
+            shapeWidth: Number.isFinite(settings.shapeWidth)
+              ? Math.max(0.25, Math.min(100, settings.shapeWidth))
+              : this.state.shapeWidth,
+          }
+        : {}),
+    });
+  }
+
+  private beginShape(e: PointerEvent) {
+    if (
+      e.button !== 0 ||
+      this.shapeDrag ||
+      this.state.blocked ||
+      this.gesture ||
+      this.state.spacePan
+    )
+      return;
+    if (e.pointerType === "touch" && (this.penSeen || this.touches.size > 1)) return;
+    const canCommit = this.captureEdit();
+    const layerId = this.state.activeLayerId;
+    if (!canCommit || !layerId || !this.engine || !this.renderer) return;
+    // Leave the width field before drawing, so V/Escape act on the canvas again.
+    this.canvas?.focus?.({ preventScroll: true });
+    this.shapeDrag = {
+      pointerId: e.pointerId,
+      layerId,
+      canCommit,
+      from: this.engine.viewToCanvas(this.renderer.camera, this.local(e)),
+      pts: null,
+    };
+    try {
+      this.canvas?.setPointerCapture(e.pointerId);
+    } catch {
+      /* synthetic pointer */
+    }
+    e.preventDefault();
+  }
+
+  private moveShape(e: PointerEvent) {
+    const drag = this.shapeDrag;
+    if (!drag || !this.engine || !this.renderer) return;
+    drag.pts = this.engine.shapeContour(
+      this.state.shapeKind,
+      drag.from,
+      this.engine.viewToCanvas(this.renderer.camera, this.local(e)),
+      this.state.shapeWidth,
+      this.state.shapeFilled,
+      e.shiftKey,
+    );
+    if (this.overlayRaf) return;
+    this.overlayRaf = requestAnimationFrame(() => {
+      this.overlayRaf = 0;
+      const c = this.overlay;
+      const m = this.viewMatrix();
+      if (!c || !m) return;
+      const dpr = renderDpr();
+      const w = Math.round(c.clientWidth * dpr);
+      const h = Math.round(c.clientHeight * dpr);
+      if (c.width !== w || c.height !== h) {
+        c.width = w;
+        c.height = h;
+      }
+      const ctx = c.getContext("2d");
+      if (!ctx) return;
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      ctx.clearRect(0, 0, w, h);
+      const pts = this.shapeDrag?.pts;
+      if (!pts) return;
+      ctx.save();
+      ctx.setTransform(m[0] * dpr, m[1] * dpr, m[2] * dpr, m[3] * dpr, m[4] * dpr, m[5] * dpr);
+      ctx.beginPath();
+      for (let i = 0; i < pts.length; i += 2) {
+        if (i === 0) ctx.moveTo(pts[i] / 8, pts[i + 1] / 8);
+        else ctx.lineTo(pts[i] / 8, pts[i + 1] / 8);
+      }
+      ctx.closePath();
+      ctx.globalAlpha = this.state.opacity;
+      ctx.fillStyle = `#${this.state.color.toString(16).padStart(6, "0")}`;
+      ctx.fill("nonzero");
+      ctx.restore();
+    });
+  }
+
+  private cancelShape() {
+    if (!this.shapeDrag) return;
+    this.shapeDrag = null;
+    this.clearOverlay();
+  }
+
+  private endShape(commit: boolean) {
+    const drag = this.shapeDrag;
+    this.cancelShape();
+    if (!commit || !drag?.pts || !drag.canCommit() || !this.engine) return;
+    if (this.state.activeLayerId !== drag.layerId || this.blockReason(drag.layerId)) return;
+    const op = this.engine.geometricShapeOp(
+      drag.pts,
+      this.state.color,
+      this.opts.userId,
+      this.state.opacity,
+    );
+    this.tx((tx) => tx.addOp(drag.layerId, op));
+    if (!this.store?.ops(drag.layerId).some((record) => record.id === op.id)) return;
+    this.lastShape = { layerId: drag.layerId, id: op.id, gen: this.gen };
+    this.noteCommit();
+    this.rememberColor();
+    this.refreshDoc();
+    // Keep drawing without another tool switch. V / Select picks the most recent shape.
+  }
+
   /** The lasso fill in progress: canvas-px points, drawn on the 2D overlay until release. */
   private lasso: { pointerId: number; pts: number[] } | null = null;
   private overlay: HTMLCanvasElement | null = null;
@@ -3055,7 +3247,12 @@ export class Studio {
     if (this.overlayRaf) cancelAnimationFrame(this.overlayRaf);
     this.overlayRaf = 0;
     const c = this.overlay;
-    c?.getContext("2d")?.clearRect(0, 0, c.width, c.height);
+    const ctx = c?.getContext("2d");
+    if (c && ctx) {
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      ctx.clearRect(0, 0, c.width, c.height);
+    }
+    if (this.session || this.settling) this.drawSelectionOverlay();
   }
 
   cancelLasso() {
