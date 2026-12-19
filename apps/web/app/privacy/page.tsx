@@ -1,13 +1,14 @@
 import type { Metadata } from "next";
+import { publicPageMetadata } from "@/lib/site/page-metadata";
 import Link from "next/link";
 import { ContactLine, LegalPage } from "@/components/legal/legal-page";
 import { LEGAL_ENTITY, PADDLE_LINKS } from "@/lib/site/legal";
 
-export const metadata: Metadata = {
+export const metadata: Metadata = publicPageMetadata({
   title: "Privacy policy",
   description: "What CanvasTogether keeps about you, why, who sees it, and how to delete it.",
-  alternates: { canonical: "/privacy" },
-};
+  path: "/privacy",
+});
 
 export default function PrivacyPage() {
   return (

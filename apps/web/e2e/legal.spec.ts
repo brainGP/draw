@@ -25,8 +25,8 @@ test("privacy, terms, refunds and data deletion are public, linked and listed", 
   }
   const sitemap = await (await request.get("/sitemap.xml")).text();
   for (const p of ["/privacy", "/terms", "/refund"]) expect(sitemap).toContain(p);
-  // Reached from the privacy policy and terms, not listed on its own.
-  expect(sitemap).not.toContain("/data-deletion");
+  // Indexable on its own too (Facebook and Apple link to it); app/sitemap.ts lists it.
+  expect(sitemap).toContain("/data-deletion");
 
   await page.goto("/");
   await page

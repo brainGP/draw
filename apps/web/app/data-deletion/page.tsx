@@ -1,14 +1,15 @@
 import type { Metadata } from "next";
+import { publicPageMetadata } from "@/lib/site/page-metadata";
 import Link from "next/link";
 import { ContactLine, LegalPage } from "@/components/legal/legal-page";
 import { PADDLE_LINKS } from "@/lib/site/legal";
 
-export const metadata: Metadata = {
+export const metadata: Metadata = publicPageMetadata({
   title: "Delete your data",
   description:
     "How to delete your CanvasTogether account and data, including data from signing in with Facebook, Google or Apple.",
-  alternates: { canonical: "/data-deletion" },
-};
+  path: "/data-deletion",
+});
 
 /** Also the "data deletion instructions URL" given to Facebook and Apple. */
 export default function DataDeletionPage() {

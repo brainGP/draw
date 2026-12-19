@@ -1,6 +1,7 @@
 import { FREE_LIMITS } from "@/lib/billing/plans";
 import { LEGAL_LINKS } from "@/lib/site/legal";
 import type { Metadata } from "next";
+import { publicPageMetadata } from "@/lib/site/page-metadata";
 import Link from "next/link";
 import { Suspense } from "react";
 import { Brush, Layers, PenTool, Sparkles, Users } from "lucide-react";
@@ -43,10 +44,12 @@ const features = [
   },
 ];
 
-export const metadata: Metadata = {
-  title: { absolute: SEO_TITLE },
-  alternates: { canonical: "/" },
-};
+export const metadata: Metadata = publicPageMetadata({
+  title: SEO_TITLE,
+  description: SITE_DESCRIPTION,
+  path: "/",
+  absoluteTitle: true,
+});
 
 const site = siteUrl().toString();
 
@@ -58,12 +61,26 @@ const JSON_LD = {
   "@context": "https://schema.org",
   "@graph": [
     {
+      // Lets Google show the site's name and logo next to its results.
+      "@type": "Organization",
+      "@id": `${site}#organization`,
+      name: SITE_NAME,
+      url: site,
+      logo: {
+        "@type": "ImageObject",
+        url: new URL("/apple-icon", site).toString(),
+        width: 180,
+        height: 180,
+      },
+    },
+    {
       "@type": "WebSite",
       "@id": `${site}#website`,
       name: SITE_NAME,
       alternateName: ["Canvas Together", "CanvasTogether online drawing"],
       url: site,
       inLanguage: "en",
+      publisher: { "@id": `${site}#organization` },
     },
     {
       "@type": "WebApplication",
@@ -71,6 +88,8 @@ const JSON_LD = {
       name: SITE_NAME,
       url: site,
       description: SITE_DESCRIPTION,
+      publisher: { "@id": `${site}#organization` },
+      image: new URL("/opengraph-image", site).toString(),
       applicationCategory: "DesignApplication",
       applicationSubCategory: "Online drawing canvas",
       operatingSystem: "Any (web browser)",

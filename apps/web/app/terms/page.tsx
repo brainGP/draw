@@ -1,15 +1,16 @@
 import type { Metadata } from "next";
+import { publicPageMetadata } from "@/lib/site/page-metadata";
 import Link from "next/link";
 import { ContactLine, LegalPage } from "@/components/legal/legal-page";
 import { FREE_LIMITS, PRO_LIMITS, PRO_PRICES, REFUND_DAYS } from "@/lib/billing/plans";
 import { LEGAL_ENTITY, PADDLE_LINKS } from "@/lib/site/legal";
 
-export const metadata: Metadata = {
+export const metadata: Metadata = publicPageMetadata({
   title: "Terms of service",
   description:
     "The rules for using CanvasTogether: your account, your drawings, rooms, fair use and paying for Pro.",
-  alternates: { canonical: "/terms" },
-};
+  path: "/terms",
+});
 
 export default function TermsPage() {
   return (

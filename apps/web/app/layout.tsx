@@ -2,6 +2,7 @@ import type { Metadata, Viewport } from "next";
 import { Inter, Outfit } from "next/font/google";
 import { SITE_DESCRIPTION, SITE_NAME, siteUrl } from "@/lib/site/url";
 import { SEO_KEYWORDS, SEO_TITLE } from "@/lib/site/seo";
+import { SHARE_IMAGE } from "@/lib/site/page-metadata";
 import "./globals.css";
 import { OpenInBrowser } from "@/components/open-in-browser";
 import { UI_VISIBILITY_SCRIPT } from "@/lib/drawing/ui-visibility";
@@ -39,6 +40,7 @@ export const metadata: Metadata = {
     card: "summary_large_image",
     title: SEO_TITLE,
     description: SITE_DESCRIPTION,
+    images: [SHARE_IMAGE.url],
   },
 };
 

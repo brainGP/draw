@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import { publicPageMetadata } from "@/lib/site/page-metadata";
 import Link from "next/link";
 import { Brand } from "@/components/brand";
 import { BackHome } from "@/components/back-home";
@@ -9,30 +10,11 @@ import { Heading, Text } from "@/components/ui/typography";
 
 const description =
   "Create a drawing room, share its invitation link or room code, and draw with friends in your browser. Here's how to start or join.";
-export const metadata: Metadata = {
-  title: "Draw with friends — room invitations",
+export const metadata: Metadata = publicPageMetadata({
+  title: "Draw with friends online: start or join a room",
   description,
-  alternates: { canonical: "/draw-together" },
-  openGraph: {
-    title: "Draw with friends · CanvasTogether",
-    description,
-    url: "/draw-together",
-    images: [
-      {
-        url: "/opengraph-image",
-        width: 1200,
-        height: 630,
-        alt: "CanvasTogether — draw online, together",
-      },
-    ],
-  },
-  twitter: {
-    card: "summary_large_image",
-    title: "Draw with friends · CanvasTogether",
-    description,
-    images: ["/opengraph-image"],
-  },
-};
+  path: "/draw-together",
+});
 
 export default function DrawTogetherGuide() {
   return (

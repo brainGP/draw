@@ -1,5 +1,6 @@
 import type { NextConfig } from "next";
 import { realtimeOrigin, securityHeaders } from "./lib/security/headers";
+import { NOINDEX_PATHS } from "./lib/site/crawl";
 
 // Helmet-style security headers, CSP included (lib/security/headers.ts). The realtime
 // service (REALTIME_URL, set at build time) is the one other host the page may connect to.
@@ -46,6 +47,11 @@ const nextConfig: NextConfig = {
     return [
       { source: "/:path*", headers },
       { source: "/pay", headers: checkoutHeaders },
+      // Kept out of search results even when a crawler only sees a redirect (lib/site/url.ts).
+      ...NOINDEX_PATHS.map((p) => ({
+        source: `${p}/:path*`,
+        headers: [{ key: "X-Robots-Tag", value: "noindex, nofollow" }],
+      })),
     ];
   },
 };

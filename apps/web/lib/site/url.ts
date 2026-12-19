@@ -30,5 +30,5 @@ export function siteUrl(env: Record<string, string | undefined> = process.env): 
 export const SITE_NAME = "CanvasTogether";
 export { SEO_DESCRIPTION as SITE_DESCRIPTION } from "./seo";
 
-/** Paths search engines must not crawl: everything behind sign-in, the API, developer pages. */
-export const PRIVATE_PATHS = ["/api/", "/canvas", "/lobby", "/room/", "/settings", "/dev/"];
+/** Paths crawlers have no reason to fetch at all: the API and developer pages. */
+export const PRIVATE_PATHS = ["/api/", "/dev/"];

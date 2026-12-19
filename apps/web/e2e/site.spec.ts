@@ -128,9 +128,13 @@ test.describe("site", () => {
     expect((await request.get("/apple-icon")).headers()["content-type"]).toBe("image/png");
     expect((await request.get("/manifest.webmanifest")).status()).toBe(200);
     const robots = await (await request.get("/robots.txt")).text();
-    expect(robots).toContain("Disallow: /canvas");
-    expect(robots).toContain("Disallow: /room/");
+    // Signed-in pages and invitations stay fetchable so crawlers see their noindex.
+    expect(robots).toContain("Disallow: /api/");
+    expect(robots).not.toContain("Disallow: /canvas");
+    expect(robots).not.toContain("Disallow: /room/");
     expect(robots).toContain("Sitemap:");
+    const invite = await request.get("/room/K7MQ2XDP");
+    expect(invite.headers()["x-robots-tag"]).toBe("noindex, nofollow");
     const sitemap = await (await request.get("/sitemap.xml")).text();
     expect(sitemap).toContain("<urlset");
     expect(sitemap).toContain("/draw-together");

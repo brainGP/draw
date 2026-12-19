@@ -1,14 +1,15 @@
 import type { Metadata } from "next";
+import { publicPageMetadata } from "@/lib/site/page-metadata";
 import Link from "next/link";
 import { ContactLine, LegalPage } from "@/components/legal/legal-page";
 import { PRO_PRICES, REFUND_DAYS } from "@/lib/billing/plans";
 import { LEGAL_ENTITY, PADDLE_LINKS } from "@/lib/site/legal";
 
-export const metadata: Metadata = {
+export const metadata: Metadata = publicPageMetadata({
   title: "Refund policy",
   description: `How refunds for CanvasTogether Pro work: a full refund if you ask within ${REFUND_DAYS} days of a payment.`,
-  alternates: { canonical: "/refund" },
-};
+  path: "/refund",
+});
 
 /**
  * The refund policy for Pro (stage C3, step 3). Paddle's domain review wants it reachable
