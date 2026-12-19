@@ -1,6 +1,7 @@
 "use client";
 
-import { Languages } from "lucide-react";
+import { Check, ChevronDown, Languages } from "lucide-react";
+import { DropdownMenu } from "radix-ui";
 import { usePathname } from "next/navigation";
 import { Suspense } from "react";
 import { useLocale, useMessages } from "@/lib/i18n/client";
@@ -14,6 +15,7 @@ import {
 import { format } from "@/lib/i18n/format";
 import { switchLocalePath } from "@/lib/i18n/paths";
 import { cn } from "@/lib/utils";
+import { menuClasses } from "@/components/ui/menu";
 
 /** Remembers the choice, so `/` and old unprefixed links open in this language next time. */
 export function rememberLocale(locale: Locale) {
@@ -39,9 +41,10 @@ export function goToLocale(locale: Locale) {
 }
 
 /**
- * Links to this same page in the other language(s), named in their own language
- * ("Монгол" on English pages, "English" on Mongolian ones). `compact` shows only the language code below
- * the `sm` breakpoint (narrow headers); the full name stays its accessible label.
+ * The language choice. `compact` (narrow headers) is a small menu: the current language's
+ * code with a chevron, opening every language by its own name, so it stays one button however
+ * many languages there are. Otherwise, links to this page in the other languages, each named
+ * in its own language ("Монгол", "한국어" on English pages).
  */
 export function LanguageSwitcher({
   className,
@@ -50,30 +53,72 @@ export function LanguageSwitcher({
   className?: string;
   compact?: boolean;
 }) {
+  const Choice = compact ? Menu : Links;
   return (
-    <Suspense fallback={<Links className={className} compact={compact} path="/" />}>
-      <CurrentPageLinks className={className} compact={compact} />
+    <Suspense fallback={<Choice className={className} path="/" />}>
+      <CurrentPage className={className} compact={compact} />
     </Suspense>
   );
 }
 
-function CurrentPageLinks({ className, compact }: { className?: string; compact: boolean }) {
-  return <Links className={className} compact={compact} path={usePathname()} />;
+function CurrentPage({ className, compact }: { className?: string; compact: boolean }) {
+  const path = usePathname();
+  return compact ? (
+    <Menu className={className} path={path} />
+  ) : (
+    <Links className={className} path={path} />
+  );
 }
 
-function Links({
-  className,
-  compact,
-  path,
-}: {
-  className?: string;
-  compact: boolean;
-  path: string;
-}) {
+function Menu({ className, path }: { className?: string; path: string }) {
   const locale = useLocale();
   const t = useMessages();
   return (
-    <span className={cn("inline-flex items-center gap-1.5", className)}>
+    <DropdownMenu.Root modal={false}>
+      <DropdownMenu.Trigger
+        aria-label={t.language.label}
+        data-testid="language-menu"
+        className={cn(
+          "inline-flex h-11 items-center gap-1.5 rounded-full px-2.5 font-semibold transition-colors outline-none hover:bg-elev focus-visible:outline-2 focus-visible:outline-midnight data-[state=open]:bg-elev",
+          className,
+        )}
+      >
+        <Languages size={15} aria-hidden className="shrink-0" />
+        <span className="uppercase">{locale}</span>
+        <ChevronDown size={14} aria-hidden className="shrink-0" />
+      </DropdownMenu.Trigger>
+      <DropdownMenu.Portal>
+        <DropdownMenu.Content align="end" sideOffset={6} className={menuClasses.content}>
+          <DropdownMenu.Label className={menuClasses.label}>{t.language.label}</DropdownMenu.Label>
+          {LOCALES.map((l) => (
+            <DropdownMenu.Item key={l} asChild className={menuClasses.item}>
+              <a
+                href={switchLocalePath(path, l)}
+                hrefLang={l}
+                lang={l}
+                aria-current={l === locale ? "true" : undefined}
+                data-testid={`switch-locale-${l}`}
+                onClick={(e) => {
+                  e.preventDefault();
+                  if (l !== locale) goToLocale(l);
+                }}
+              >
+                <span className="flex-1">{LOCALE_NAMES[l]}</span>
+                {l === locale && <Check size={15} aria-hidden />}
+              </a>
+            </DropdownMenu.Item>
+          ))}
+        </DropdownMenu.Content>
+      </DropdownMenu.Portal>
+    </DropdownMenu.Root>
+  );
+}
+
+function Links({ className, path }: { className?: string; path: string }) {
+  const locale = useLocale();
+  const t = useMessages();
+  return (
+    <span className={cn("inline-flex flex-wrap items-center gap-x-3 gap-y-1", className)}>
       <Languages size={15} aria-hidden className="shrink-0" />
       {otherLocales(locale).map((l) => (
         <a
@@ -89,14 +134,7 @@ function Links({
             goToLocale(l);
           }}
         >
-          {compact ? (
-            <>
-              <span className="max-sm:hidden">{LOCALE_NAMES[l]}</span>
-              <span className="uppercase sm:hidden">{l}</span>
-            </>
-          ) : (
-            LOCALE_NAMES[l]
-          )}
+          {LOCALE_NAMES[l]}
         </a>
       ))}
     </span>

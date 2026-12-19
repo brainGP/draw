@@ -3,9 +3,9 @@
  * The site's languages, in one place. Every page lives under /<locale>/… (app/[locale]); the
  * API, link previews (/og) and metadata files (sitemap, robots, icons) stay unprefixed.
  *
- * To add a language (say Korean), see docs/I18N.md. In short:
- *   1. Add one entry below: `ko: { name: "한국어", intl: "ko-KR", og: "ko_KR", complete: false }`.
- *   2. Add lib/i18n/messages/ko.ts (`export const ko = defineMessages({ … })`). Any string
+ * To add a language (say Japanese), see docs/I18N.md. In short:
+ *   1. Add one entry below: `ja: { name: "日本語", intl: "ja-JP", og: "ja_JP", complete: false }`.
+ *   2. Add lib/i18n/messages/ja.ts (`export const ja = defineMessages({ … })`). Any string
  *      it leaves out shows in English until it's translated.
  *   3. The type check then asks for its line in messages/index.ts.
  * Routing, the proxy's redirects, the switcher, hreflang, the sitemap and `<html lang>` all
@@ -28,7 +28,7 @@ type LocaleInfo = {
 export const LOCALE_REGISTRY = {
   en: { name: "English", intl: "en-US", og: "en_US", complete: true },
   mn: { name: "Монгол", intl: "mn-MN", og: "mn_MN", complete: true },
-  // ko: { name: "한국어", intl: "ko-KR", og: "ko_KR", complete: false },
+  ko: { name: "한국어", intl: "ko-KR", og: "ko_KR", complete: true },
   // ja: { name: "日本語", intl: "ja-JP", og: "ja_JP", complete: false },
 } as const satisfies Record<string, LocaleInfo>;
 
@@ -57,7 +57,7 @@ export const INTL_LOCALES = pick("intl");
 /** Languages whose every string is translated (tests hold them to it). */
 export const COMPLETE_LOCALES = LOCALES.filter((l) => pick("complete")[l]);
 
-/** A regex alternation of the languages, for route patterns: "en|mn". */
+/** A regex alternation of the languages, for route patterns: "en|mn|ko". */
 export const LOCALE_PATTERN = LOCALES.join("|");
 
 export function isLocale(value: unknown): value is Locale {

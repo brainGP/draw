@@ -17,11 +17,30 @@ test("old addresses go to the browser's language, and the choice is remembered",
   );
 
   // Switch to English: the same page, and the next unprefixed visit stays English.
+  await page.getByTestId("language-menu").click();
   await page.getByTestId("switch-locale-en").click();
   await expect(page).toHaveURL((u) => u.pathname === "/en");
   await expect(page.locator("html")).toHaveAttribute("lang", "en");
   await page.goto("/login");
   await expect(page).toHaveURL((u) => u.pathname === "/en/login");
+  await ctx.close();
+});
+
+test("Korean readers get /ko, and every language is one menu away", async ({ browser }) => {
+  const ctx = await browser.newContext({ locale: "ko-KR" });
+  const page = await ctx.newPage();
+  await page.goto("/");
+  await expect(page).toHaveURL((u) => u.pathname === "/ko");
+  await expect(page.locator("html")).toHaveAttribute("lang", "ko");
+  await expect(page.getByRole("heading", { level: 1 })).toHaveText("함께 온라인으로 그려요.");
+  for (const l of ["en", "mn", "ko"])
+    await expect(page.locator(`link[rel="alternate"][hreflang="${l}"]`)).toHaveAttribute(
+      "href",
+      new RegExp(`/${l}$`),
+    );
+  await page.getByTestId("language-menu").click();
+  await page.getByTestId("switch-locale-mn").click();
+  await expect(page).toHaveURL((u) => u.pathname === "/mn");
   await ctx.close();
 });
 

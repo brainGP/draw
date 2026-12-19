@@ -673,3 +673,9 @@ html[data-ui="hidden"] [data-chrome] {
     opacity 140ms ease-in,
     visibility 0s linear 140ms;
 }
+
+/* Korean wraps between words, not inside them (the browser default splits Hangul words). */
+:lang(ko) {
+  word-break: keep-all;
+  overflow-wrap: break-word;
+}

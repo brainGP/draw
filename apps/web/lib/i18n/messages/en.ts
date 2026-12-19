@@ -1,7 +1,9 @@
 /**
- * English strings: the source language. Every other language is typed as `Messages`, so a
- * string added here and missing there fails the type check (and test/i18n.test.ts checks
- * that `{placeholders}` and `<tags>` match). Keep the keys grouped by screen.
+ * English strings: the source language and every other language's fallback. Translations are
+ * written for their readers, not word for word (same meaning, natural wording). A complete
+ * language is typed as `Messages`, so a string added here and missing there fails the type
+ * check (and test/i18n.test.ts checks that `{placeholders}` and `<tags>` match). Keep the
+ * keys grouped by screen.
  *
  * `{name}` is filled by format(); `<tag>…</tag>` marks a part rendered by rich() (a link or
  * bold text); `{ one, other }` pairs are picked by plural() for a count.
@@ -44,7 +46,7 @@ export const en = {
     badge: "Free online drawing canvas",
     // The headline's three painted words, then the punctuation around them.
     headline: { draw: "Draw", online: "online", together: "together", sep: ", ", end: "." },
-    lead: "A big drawing canvas right in your browser: pressure-sensitive brushes, layers and up to {count} canvases of your own. Draw alone or with friends, live, on desktop, tablet or phone. Nothing to download.",
+    lead: "A big drawing canvas that opens right in your browser, with pressure-sensitive brushes, layers and room for up to {count} canvases of your own. Draw on your own or live with friends, on a computer, tablet or phone. Nothing to install.",
     startDrawing: "Start drawing",
     goToCanvases: "Go to your canvases",
     features: {
@@ -54,11 +56,11 @@ export const en = {
       },
       brushes: {
         title: "Brushes that feel right",
-        text: "Pencil, ink, marker, soft airbrush and more, with smoothing for steady lines.",
+        text: "Pencil, ink, marker, soft airbrush and more. Built-in smoothing keeps shaky lines steady.",
       },
       layers: {
         title: "Layers",
-        text: "Stack, hide, reorder and fade layers. Nothing gets flattened.",
+        text: "Stack, hide, reorder and fade layers. Each one stays separate, so you can always go back and fix things.",
       },
       together: {
         title: "Draw together",
@@ -69,7 +71,7 @@ export const en = {
     togetherText:
       "Start a room, share its code, and see your friends' strokes appear as they draw. Up to 16 people, right in the browser.",
     faqTitle: "Drawing online, explained",
-    faqLead: "Everything you need to know before you pick up the pen.",
+    faqLead: "A few quick answers before you pick up the pen.",
     footer: "CanvasTogether · Draw with friends, live, in your browser.",
     howToTogether: "How to draw together",
     jsonLdFeatures: [
@@ -133,7 +135,7 @@ export const en = {
   login: {
     title: "Sign in",
     heading: "Hi there!",
-    lead: "Sign in and your canvases are waiting.",
+    lead: "Sign in to get back to your canvases.",
     agree:
       "By continuing you agree to the <terms>Terms</terms>. We use your name, email and profile picture only to identify your account (<privacy>Privacy</privacy>).",
     continueWith: "Continue with {provider}",
@@ -146,18 +148,18 @@ export const en = {
         "You already have an account with this email. Sign in the way you did before, then connect this one in Profile.",
       TooManyAttempts: "Too many sign-in attempts. Wait a minute and try again.",
       Configuration:
-        "Sign-in couldn't be completed. Please try again. If it keeps failing, contact support.",
-      Verification: "The sign-in link is no longer valid. Please try again.",
-      default: "Sign-in failed. Please try again.",
+        "We couldn't finish signing you in. Please try again, and contact support if it keeps happening.",
+      Verification: "That sign-in link has expired. Please try again.",
+      default: "We couldn't sign you in. Please try again.",
     },
   },
   notFound: {
     title: "Page not found",
     eyebrow: "ERROR 404",
     heading: "This page wandered off",
-    text: "The link may be old or mistyped. Your canvases are safe, and so is everything you drew.",
+    text: "The link may be old or mistyped. Don't worry: your canvases, and everything you drew, are safe.",
     canvasHeading: "Canvas not found",
-    canvasText: "It may have been deleted, or it hasn't been shared with you.",
+    canvasText: "It may have been deleted, or it hasn't been shared with you yet.",
   },
   error: {
     heading: "Oops, something broke",
@@ -211,7 +213,8 @@ export const en = {
     remove: "Sign out and remove the copies on this device",
   },
   legal: {
-    englishOnly: "This page is in English only. It is the version that applies.",
+    englishOnly:
+      "This page is only available in English, and the English version is the one that applies.",
   },
   workspace: {
     pageTitle: "Canvas",
@@ -222,16 +225,16 @@ export const en = {
     metaText:
       "Open your invitation link and sign in to continue. Room availability is checked after sign-in.",
     metaTextCode:
-      "You're invited to draw together. Room code: {code}. Open the link and sign in to continue.",
+      "You're invited to draw together in room {code}. Open the link and sign in to join.",
     imageAlt: "CanvasTogether drawing invitation",
     imageAltCode: "Drawing invitation — room {code}",
     badge: "You're invited",
     heading: "Come draw together!",
-    lead: "Open this invitation with your account. Room availability and any joining requirements are checked after sign-in.",
+    lead: "Sign in to open this invitation. Once you're in, we'll check that the room is still open and whether it needs a passcode.",
     roomCode: "Room code",
     howItWorks: "How invitations work",
     privacy:
-      "We use your name, email and picture only to show who's drawing (<privacy>Privacy</privacy>).",
+      "We only use your name, email and picture to show others who's drawing (<privacy>Privacy</privacy>).",
   },
   join: {
     invitedBy: "{host} invited you · {mode}",
@@ -239,8 +242,9 @@ export const en = {
     passcodeLabel: "Enter the room's passcode",
     join: "Join",
     askedWaiting: "Asked! Waiting for {host} to let you in…",
-    keepOpenOrPasscode: "Keep this page open, or enter the passcode if you get it.",
-    keepOpen: "Keep this page open: you'll go straight in.",
+    keepOpenOrPasscode:
+      "Keep this page open. If someone gives you the passcode, you can enter it here.",
+    keepOpen: "Keep this page open, and you'll go straight in once you're let in.",
     declined: "{host} didn't let you in this time.",
     declinedAskAgain: "{host} didn't let you in this time. You can ask again.",
     noPasscode: "No passcode?",
@@ -256,7 +260,7 @@ export const en = {
   together: {
     badge: "With friends",
     heading: "Draw together",
-    lead: "Start a room, share its code, and draw live with up to 16 people.",
+    lead: "Start a room, share the code, and draw live with up to 16 people.",
     partyGames: "Party games",
     new: "New",
     haveCode: "Have a code?",
@@ -286,7 +290,7 @@ export const en = {
     startText: "Pick how you'll draw. You'll get a code to share.",
     startFailed: "Couldn't start a room. Try again.",
     mode: "Mode",
-    minPlayers: "At least {count} players; set the timer in the waiting room.",
+    minPlayers: "Needs at least {count} players. You'll set the timer in the waiting room.",
     roomName: "Room name",
     roomNamePlaceholder: "Optional, e.g. Friday doodles",
     canvas: "Canvas",
@@ -297,9 +301,9 @@ export const en = {
     backgroundColor: "Background {color}",
     relaySettings: "Relay settings",
     turnTime: "Time per turn",
-    turnTimeText: "Then everyone moves to the next canvas",
+    turnTimeText: "When time's up, everyone moves to the next canvas",
     rounds: "Rounds",
-    roundsText: "“Everyone” = each person draws on every canvas once",
+    roundsText: "“Everyone” means each person draws on every canvas once",
     everyone: "Everyone",
     create: "Create room",
     fewer: "Fewer {label}",
@@ -367,7 +371,7 @@ export const en = {
     welcomeBackName: "Welcome back, {name}",
     used: "{used} of {limit} canvases used",
     sharedLead:
-      "Canvases people shared with you, and your friends' drawings from rooms you joined: one card per room.",
+      "Canvases people shared with you, plus your friends' drawings from rooms you joined (one card per room).",
     trashLeadFull:
       "Deleted canvases stay here for at least {days} days, then they are deleted for good. Restoring one needs a free canvas slot, and you're using {used} of {limit}.",
     trashLead:
@@ -404,7 +408,7 @@ export const en = {
     purgeTitle: "Delete forever?",
     deleteTitle: "Delete canvas?",
     purgeText:
-      "“{name}” will be permanently deleted, with its artwork (online and on this device). This can't be undone.",
+      "“{name}” and its artwork will be deleted for good, online and on this device. You can't undo this.",
     deleteText: "“{name}” will move to Recently deleted. You can restore it from there.",
     purge: "Delete forever",
     noMatch: "No canvases match “{query}”",
@@ -484,7 +488,7 @@ export const en = {
     pickText: "This is the name your friends see when you draw together.",
     changeText: "Friends see the new name in your rooms right away.",
     label: "Username",
-    rules: "Letters, numbers, _ and . — up to 20.",
+    rules: "Letters, numbers, _ and . (up to 20 characters)",
     current: "That's your username now.",
     checking: "Checking…",
     available: "@{name} is yours to take",
@@ -519,26 +523,26 @@ export const en = {
     memberSince: "Member since",
     language: "Language",
     connectTitle: "Connect another way to sign in",
-    connectText: "Then you can sign in to this same account with either one.",
+    connectText: "Then you can sign in to this same account either way.",
     deleteTitle: "Delete account",
     deleteText: "Deletes your canvases, username and sign-in links for good.",
     remindersOn: "Reminder emails are on",
     remindersOff: "Reminder emails are off",
     failed: "That didn't work. Try again.",
     remindersLabel: "Email me when my rooms go quiet",
-    remindersState: "{state}: friends waiting in your rooms, rooms about to close",
+    remindersState: "{state}: when friends are waiting in your rooms, or a room is about to close",
     on: "On",
     off: "Off",
   },
   deleteAccount: {
     button: "Delete account",
     title: "Delete your account?",
-    text: "This deletes everything that's yours, right away. It can't be undone.",
+    text: "Everything that's yours is deleted right away. You can't undo this.",
     failed: "Couldn't delete. Try again.",
     canvases: "All your canvases, including Recently deleted and room canvases",
     profile: "Your username, profile and sign-in links",
-    rooms: "Your place in every room; rooms you host end",
-    pro: "Deleting your account cancels Pro immediately. If a payment is still processing or Paddle cannot confirm cancellation, deletion pauses and your artwork stays. Retry when billing is available.",
+    rooms: "Your place in every room (rooms you host end)",
+    pro: "Deleting your account cancels Pro right away. If a payment is still going through, or Paddle can't confirm the cancellation, we pause the deletion and keep your artwork. Try again once billing is back.",
     typeToConfirm: "Type <word></word> to confirm",
     confirm: "Delete everything",
   },
@@ -548,29 +552,29 @@ export const en = {
       "Create a drawing room, share its invitation link or room code, and draw with friends in your browser. Here's how to start or join.",
     eyebrow: "CanvasTogether · Room invitations",
     heading: "One link. Draw together.",
-    lead: "Start a drawing room and invite your friends. They can open your link or enter the room code. Everyone signs in before joining.",
+    lead: "Start a room and invite your friends. They open your link or type in the room code, sign in, and you're drawing together.",
     start: "Start or join a room",
     explore: "Explore CanvasTogether",
     stepsTitle: "How invitations work",
     steps: [
       {
         title: "Create",
-        text: "Sign in, open your canvases and choose a drawing room. Pick the mode and canvas size.",
+        text: "Sign in, go to your canvases and start a room. Pick a mode and a canvas size.",
       },
       {
         title: "Invite",
-        text: "Copy the room invitation link or share its 8-character code. Send it to the people you want to draw with.",
+        text: "Copy the invitation link or the 8-character room code, and send it to whoever you want to draw with.",
       },
       {
         title: "Join",
-        text: "Open the invitation and sign in, or enter its code from your canvases. Follow the room's joining requirements.",
+        text: "Open the invitation and sign in, or type the code on your canvases page. Some rooms ask for a passcode or the host's OK.",
       },
     ],
     gotTitle: "Got an invitation?",
     gotText:
-      "The preview shows its room code, not the host's name or private artwork. Room availability is checked after you sign in. A passcode or host approval may still be required, and expired or unavailable rooms cannot be joined.",
+      "The preview only shows the room code, never the host's name or their drawings. Once you sign in, we check that the room is still open. Some rooms need a passcode or the host's OK, and rooms that have ended can't be joined.",
     shareText:
-      "Share invitation links with people you trust. Messaging services may retain a preview of the code, even after the room expires. A preview is not proof that a room is still open.",
+      "Only share invitation links with people you trust. Chat apps can keep a preview of the code even after the room ends, so a preview doesn't mean the room is still open.",
     enterCode: "Enter a room code",
   },
 };

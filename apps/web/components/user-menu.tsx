@@ -78,6 +78,9 @@ export function UserMenu({ name, email, image, username, variant = "avatar" }: P
               <LogOut size={15} aria-hidden /> {t.common.signOut}
             </DropdownMenu.Item>
             <DropdownMenu.Separator className={menuClasses.separator} />
+            <DropdownMenu.Label className={menuClasses.label}>
+              {t.language.label}
+            </DropdownMenu.Label>
             {otherLocales(locale).map((l) => (
               <DropdownMenu.Item
                 key={l}
