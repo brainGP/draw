@@ -16,7 +16,7 @@ const base: AdminView = {
     { id: "b".repeat(24), label: '<script>alert("xss")</script>', values: ["p•••@example.com"] },
   ],
 };
-it("escapes record names, labels read-only scope and exposes all seven separate sections", () => {
+it("escapes record names, labels read-only scope and exposes all separate sections", () => {
   const html = renderToStaticMarkup(createElement(AdminDashboard, { view: base }));
   expect(html).not.toContain('<script>alert("xss")</script>');
   expect(html).toContain("&lt;script&gt;");
@@ -43,4 +43,28 @@ it("does not render a misleading empty table for an overview with unavailable me
   );
   expect(html).not.toContain("<table");
   expect(html).toContain("A measured view of your platform");
+});
+it("links users and subscriptions to scoped read-only observations", () => {
+  const html = renderToStaticMarkup(
+    createElement(AdminDashboard, {
+      view: {
+        ...base,
+        rows: [
+          {
+            ...base.rows[0],
+            links: [{ label: "Activity", href: "/?section=activity&id=" + "b".repeat(24) }],
+          },
+        ],
+      },
+    }),
+  );
+  expect(html).toContain("/?section=activity&amp;id=");
+  const refunds = renderToStaticMarkup(
+    createElement(AdminDashboard, {
+      view: { ...base, section: "refunds", rows: [], columns: [], id: undefined },
+    }),
+  );
+  expect(refunds).toContain("Local subscription record ID");
+  expect(refunds).not.toContain("<table");
+  expect(refunds).not.toContain("Approve refund");
 });

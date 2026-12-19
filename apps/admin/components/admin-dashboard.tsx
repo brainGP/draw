@@ -11,6 +11,10 @@ import {
   Search,
   ShieldCheck,
   Users,
+  Activity,
+  ReceiptText,
+  Undo2,
+  Server,
 } from "lucide-react";
 import { BrandMark } from "@/components/brand-mark";
 import { Card } from "@/components/ui/card";
@@ -29,6 +33,10 @@ const icons = {
   billing: CreditCard,
   maintenance: Clock3,
   security: ShieldCheck,
+  activity: Activity,
+  payments: ReceiptText,
+  refunds: Undo2,
+  services: Server,
 };
 
 /** Presentation only: no model imports, session reads or mutation controls. */
@@ -40,7 +48,17 @@ export function AdminDashboard({
   onSignOut?: () => Promise<void>;
 }) {
   const section = ADMIN_SECTIONS.find((item) => item.id === view.section)!;
-  const hasList = ["users", "canvases", "rooms", "billing"].includes(view.section);
+  const hasList = [
+    "users",
+    "canvases",
+    "rooms",
+    "billing",
+    "activity",
+    "payments",
+    "refunds",
+  ].includes(view.section);
+  const accountActivity = view.section === "activity";
+  const providerList = view.section === "payments" || view.section === "refunds";
   return (
     <div className="mx-auto flex min-h-dvh max-w-[1800px] flex-col gap-3 p-3 lg:flex-row lg:gap-6 lg:p-5">
       <a
@@ -210,7 +228,13 @@ export function AdminDashboard({
             <form action="/" method="get" className="flex flex-wrap items-end gap-3">
               <input type="hidden" name="section" value={view.section} />
               <div className="min-w-0 flex-1">
-                <Label htmlFor="record-id">Find a record by ID</Label>
+                <Label htmlFor="record-id">
+                  {accountActivity
+                    ? "Account ID"
+                    : providerList
+                      ? "Local subscription record ID"
+                      : "Find a record by ID"}
+                </Label>
                 <Input
                   id="record-id"
                   name="id"
@@ -237,7 +261,11 @@ export function AdminDashboard({
                 </Link>
               )}
               <p id="record-help" className="w-full text-xs text-dim">
-                Exact record ID only. Lists use newest IDs first; no unbounded text search.
+                {accountActivity
+                  ? "Select a user from Users, or enter their account ID. Latest 25 recorded canvas opens."
+                  : providerList
+                    ? "Use the local 24-character ID from Billing, not a Paddle subscription ID. Latest 25 provider records."
+                    : "Exact record ID only. Lists use newest IDs first; no unbounded text search."}
               </p>
             </form>
           </Card>
@@ -294,6 +322,20 @@ export function AdminDashboard({
                           {hasList && (
                             <span className="mt-1 block font-mono text-[11px] font-normal text-dim select-all">
                               {row.id}
+                            </span>
+                          )}
+                          {row.links && row.links.length > 0 && (
+                            <span className="mt-3 flex flex-wrap gap-2">
+                              {row.links.map((link) => (
+                                <Link
+                                  key={link.label}
+                                  href={link.href}
+                                  prefetch={false}
+                                  className={buttonClasses({ variant: "secondary", size: "sm" })}
+                                >
+                                  {link.label}
+                                </Link>
+                              ))}
                             </span>
                           )}
                         </th>

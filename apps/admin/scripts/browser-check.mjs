@@ -39,7 +39,10 @@ const view={section,actorId:'aaaaaaaaaaaaaaaaaaaaaaaa',observedAt:'2026-12-19T00
 if(section==='overview')view.metrics=['Accounts','Canvases','Rooms','Subscriptions'].map(label=>({label,value:'124',hint:'Estimated fixture total'}));
 if(['users','canvases','rooms','billing'].includes(section)){
 view.columns=['Record / ID','Owner','Status','Lifecycle','Created (UTC)','Follow-up'];
-view.rows=Array.from({length:24},(_,i)=>({id:String(i).padStart(24,'0'),label:i===0?'<script>bad()</script>':'Example record '+i,values:['p•••@example.com','Free','Active','2026-12-19 UTC','None recorded']}));view.next='bbbbbbbbbbbbbbbbbbbbbbbb';}
+view.rows=Array.from({length:24},(_,i)=>({id:String(i).padStart(24,'0'),label:i===0?'<script>bad()</script>':'Example record '+i,values:['p•••@example.com','Free','Active','2026-12-19 UTC','None recorded'],links:section==='users'?[{label:'Activity',href:'/?section=activity&id='+'a'.repeat(24)}]:section==='billing'?[{label:'Refunds',href:'/?section=refunds&id='+'a'.repeat(24)}]:[]}));view.next='bbbbbbbbbbbbbbbbbbbbbbbb';}
+if(section==='services')view.metrics=[{label:'Fly.io',value:'Not configured',hint:'Synthetic fixture'},{label:'Upstash monthly billing',value:'1.25',hint:'Synthetic provider billing value'}];
+if(section==='refunds'&&new URLSearchParams(location.search).get('id')){view.columns=['Provider record','Status','Amount'];view.rows=[{id:'adj_fixture',label:'Refund fixture',values:['pending_approval','USD 5.00 (500 minor units)']}];}
+if(section==='activity'){view.columns=['Activity record','Account ID','Canvas ID','Last opened (UTC)'];view.rows=[{id:'fixture',label:'Canvas opened',values:['a'.repeat(24),'b'.repeat(24),'2026-12-19 UTC']}];}
 createRoot(document.getElementById('root')).render(React.createElement(AdminDashboard,{view}));
 window.fixtureReady=true;
 `;
@@ -96,7 +99,7 @@ for (const [name, type] of Object.entries({ chromium, firefox, webkit })) {
       await page.getByRole("heading", { name: "Overview", exact: true }).waitFor();
       assert.equal(
         await page.getByRole("navigation", { name: "Admin sections" }).getByRole("link").count(),
-        7,
+        11,
       );
       await page.getByRole("navigation").getByRole("link", { name: "Users", exact: true }).click();
       await page.getByRole("heading", { name: "Users", exact: true }).waitFor();
@@ -117,6 +120,43 @@ for (const [name, type] of Object.entries({ chromium, firefox, webkit })) {
       await page.getByRole("button", { name: "Find record" }).click();
       await page.waitForURL(/id=a{24}/);
       await page.screenshot({ path: join(artifacts, `${name}-${width}.png`), fullPage: true });
+      await page
+        .getByRole("region", { name: "Users records" })
+        .getByRole("link", { name: "Activity", exact: true })
+        .first()
+        .click();
+      await page.getByRole("heading", { name: "Activity", exact: true }).waitFor();
+      await page.getByRole("rowheader", { name: /^Canvas opened/ }).waitFor();
+      await page
+        .getByRole("navigation")
+        .getByRole("link", { name: "Services", exact: true })
+        .click();
+      await page.getByRole("heading", { name: "Services", exact: true }).waitFor();
+      await page.getByText("Upstash monthly billing", { exact: true }).waitFor();
+      await page
+        .getByRole("navigation")
+        .getByRole("link", { name: "Billing", exact: true })
+        .click();
+      await page
+        .getByRole("region", { name: "Billing records" })
+        .getByRole("link", { name: "Refunds", exact: true })
+        .first()
+        .click();
+      await page.getByRole("heading", { name: "Refunds", exact: true }).waitFor();
+      await page.getByText("pending_approval", { exact: true }).waitFor();
+      assert.equal(
+        await page.getByRole("button", { name: /approve|refund|cancel/i }).count(),
+        0,
+        "No money-moving controls",
+      );
+      assert.ok(
+        await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1),
+        "New observation views do not overflow",
+      );
+      await page.screenshot({
+        path: join(artifacts, `${name}-${width}-refunds.png`),
+        fullPage: true,
+      });
     }
     assert.deepEqual(errors, []);
     results.push({

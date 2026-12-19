@@ -3,6 +3,10 @@
 A separate Next.js frontend and read-only backend, deployed independently of `apps/web`.
 The public application's routes, authentication and canvas writes are unchanged.
 
+The dashboard includes Users/Canvases/Rooms, local Billing, per-account Activity,
+subscription-scoped Payments/Refunds, Services, Maintenance and Security. No profile edit,
+refund approval, cancellation, role grant or infrastructure mutation is enabled.
+
 ## Local use
 
 From the repository root:
@@ -80,8 +84,9 @@ the monorepo's shared `apps/web/components/ui`, brand, models and pure library f
 outside the project root. Confirm that setting on the hosting platform. Do not deploy a
 copy of this folder without its shared source files.
 
-Do not configure Paddle, Redis, Fly credentials, CRON_SECRET or REALTIME_TICKET_SECRET for
-admin; it does not call those services. Provision admin DB credentials with metadata reads
+Optional provider monitoring uses dedicated **admin-only** credentials described below;
+do not reuse checkout write keys, Redis connection tokens, deploy tokens, CRON_SECRET or
+REALTIME_TICKET_SECRET. Provision admin DB credentials with metadata reads
 and only the Auth.js session lifecycle writes they require; enforce no collection/index
 creation privileges and review any additional shared-adapter privileges before rollout.
 The admin connector disables `autoCreate` and `autoIndex` in every environment. Existing
@@ -94,3 +99,44 @@ isolated staging environment. None is implied by passing fixture tests. Applicat
 step-up MFA and a durable administrative audit trail are not implemented.
 
 See [architecture, scope and validation evidence](../../docs/ADMIN_ARCHITECTURE.md).
+
+## Optional read-only monitoring
+
+Without these settings, each provider is explicitly **Not configured**. Credentials stay
+server-side. This implementation was tested with fake responses, not against your accounts.
+Configure only in the separate admin project; no `.env` values are supplied or changed here.
+
+| Variable                    | Purpose                                                                                                |
+| --------------------------- | ------------------------------------------------------------------------------------------------------ |
+| `ADMIN_PADDLE_ENVIRONMENT`  | Explicit `sandbox` or `production`; no implicit live default.                                          |
+| `ADMIN_PADDLE_READ_API_KEY` | Dedicated Paddle key with only `transaction.read` and `adjustment.read`. Never the checkout write key. |
+| `ADMIN_FLY_APP`             | Exact realtime Fly app name.                                                                           |
+| `ADMIN_FLY_READ_TOKEN`      | Dedicated read-only, narrowly scoped Fly token; no deploy/SSH/exec permissions.                        |
+| `ADMIN_UPSTASH_DATABASE_ID` | The intended Redis database ID, not its hostname or password.                                          |
+| `ADMIN_UPSTASH_EMAIL`       | Upstash Developer API account email for Basic authentication.                                          |
+| `ADMIN_UPSTASH_API_KEY`     | Dedicated management API key with the narrowest available permissions. Not `UPSTASH_REDIS_REST_TOKEN`. |
+
+Upstash management credentials can have broader capabilities than this GET-only adapter.
+Review account permissions and rotation before provisioning them; a read-only application
+does not reduce a key's provider-side privileges. If a suitably restricted key is unavailable,
+leave monitoring disabled and use the provider console instead.
+
+- Users → **Activity**: last 25 stored canvas-open records for that user, not login/audit
+  history or online presence. Existing TTL/retention and indexes are unchanged.
+- Billing → **Payments/Refunds**: latest 25 Paddle records scoped to that stored subscription.
+  Missing/unbound records never trigger a provider request. Refunds includes adjustments,
+  pending approval, approved/rejected refunds and disputes; support-email requests not yet
+  submitted to Paddle are not tracked. No refund/cancel operation is available.
+- **Services**: Fly machine state, reported checks and configured memory; Upstash storage,
+  request/bandwidth counters and its raw current-month billing value. Fly runtime memory,
+  CPU, actual cost and end-to-end health are **not measured** by these endpoints. Upstash
+  billing is not labelled USD or treated as a final invoice without currency/unit evidence.
+
+Provider reads use fixed HTTPS API origins, no redirects, a five-second timeout, streamed
+512 KiB response cap and a 30-second per-instance cache with in-flight deduplication.
+These are administrative request bounds, not measured F6 production budgets. Each new
+observation still checks the admin session/allowlist and per-instance rate limiter first.
+There is no background polling, automatic provider pagination, provider write or local
+business-data write. Raw payloads, machine environment variables and provider errors are
+never returned to the browser. Provider failures remain explicitly unavailable, never
+healthy or an empty successful payment history. See [monitoring design](../../docs/ADMIN_MONITORING.md).

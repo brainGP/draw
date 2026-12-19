@@ -1,5 +1,11 @@
 # Separate admin application — design and implementation
 
+**Read-only monitoring update (2026-12-19):** [Admin monitoring](ADMIN_MONITORING.md)
+and `apps/admin/README.md` describe the current eleven-section UI and optional dedicated
+Paddle/Fly/Upstash GET integrations. The original no-provider-access descriptions and test
+totals below record the initial seven-section implementation. No administrative business
+mutation, refund approval, cancellation or infrastructure write has been introduced.
+
 ## Approved scope
 
 The owner requested the product's design system with separate admin code, then selected

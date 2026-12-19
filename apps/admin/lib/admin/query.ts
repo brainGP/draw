@@ -10,6 +10,8 @@ export function parseAdminQuery(params: AdminParams): AdminQuery {
   if (!ADMIN_SECTIONS.some((item) => item.id === section))
     throw ApiError.badRequest("Unknown admin section.");
   const query: AdminQuery = { section: section as AdminSection };
+  if (params.before && ["activity", "payments", "refunds", "services"].includes(query.section))
+    throw ApiError.badRequest("This observation view does not accept a page cursor.");
   for (const key of ["before", "id"] as const) {
     const value = params[key];
     if (!value) continue;

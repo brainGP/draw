@@ -13,6 +13,22 @@ export const ADMIN_SECTIONS = [
     description: "Local subscription records and cancellation follow-up.",
   },
   {
+    id: "payments",
+    label: "Payments",
+    description: "Provider transactions for a selected subscription.",
+  },
+  {
+    id: "refunds",
+    label: "Refunds",
+    description: "Provider refund and dispute statuses; no money movement.",
+  },
+  {
+    id: "activity",
+    label: "Activity",
+    description: "Recorded canvas access for a selected account.",
+  },
+  { id: "services", label: "Services", description: "Read-only Fly.io and Upstash observations." },
+  {
     id: "maintenance",
     label: "Maintenance",
     description: "The last recorded maintenance run and lease.",
@@ -27,7 +43,12 @@ export const ADMIN_SECTIONS = [
 export type AdminSection = (typeof ADMIN_SECTIONS)[number]["id"];
 export type AdminQuery = { section: AdminSection; before?: string; id?: string };
 export type AdminMetric = { label: string; value: string; hint: string };
-export type AdminRow = { id: string; label: string; values: string[] };
+export type AdminRow = {
+  id: string;
+  label: string;
+  values: string[];
+  links?: { label: string; href: string }[];
+};
 /** Only explicitly selected display fields cross the server/presentation boundary. */
 export type AdminView = {
   section: AdminSection;

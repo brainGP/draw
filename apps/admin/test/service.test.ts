@@ -15,6 +15,8 @@ const state = vi.hoisted(() => ({
   projectCount: vi.fn(),
   roomCount: vi.fn(),
   subscriptionCount: vi.fn(),
+  opens: vi.fn(),
+  subscriptionById: vi.fn(),
 }));
 vi.mock("@admin/lib/auth/session", () => ({ getCurrentAdminUser: state.session }));
 vi.mock("@admin/lib/db/connect", () => ({ connectAdminDB: state.connect }));
@@ -28,8 +30,13 @@ vi.mock("@/models/Room", () => ({
   Room: { find: state.rooms, estimatedDocumentCount: state.roomCount },
 }));
 vi.mock("@/models/Subscription", () => ({
-  Subscription: { find: state.subscriptions, estimatedDocumentCount: state.subscriptionCount },
+  Subscription: {
+    find: state.subscriptions,
+    findById: state.subscriptionById,
+    estimatedDocumentCount: state.subscriptionCount,
+  },
 }));
+vi.mock("@/models/ProjectOpen", () => ({ ProjectOpen: { find: state.opens } }));
 vi.mock("@/models/Job", () => ({ Job: { findById: state.job } }));
 import { getAdminView } from "../lib/admin/service";
 import { GET } from "../app/api/admin/route";
@@ -57,6 +64,61 @@ beforeEach(() => {
 afterEach(() => vi.unstubAllEnvs());
 
 describe("admin data boundary", () => {
+  it("requires a selected user/subscription before activity or provider reads", async () => {
+    const fetch = vi.spyOn(globalThis, "fetch");
+    try {
+      for (const section of ["activity", "payments", "refunds"]) {
+        expect((await getAdminView({ section })).rows).toEqual([]);
+      }
+      expect(state.connect).not.toHaveBeenCalled();
+      expect(fetch).not.toHaveBeenCalled();
+    } finally {
+      fetch.mockRestore();
+    }
+  });
+  it("scopes activity to a validated account and bounds the indexed last-open query", async () => {
+    const q = chain([
+      { _id: id, userId: id, projectId: "b".repeat(24), openedAt: new Date(0), extra: "private" },
+    ]);
+    state.opens.mockReturnValue(q);
+    const view = await getAdminView({ section: "activity", id });
+    expect(state.opens.mock.calls[0][0].userId.toHexString()).toBe(id);
+    expect(q.sort).toHaveBeenCalledWith({ openedAt: -1, projectId: -1 });
+    expect(q.limit).toHaveBeenCalledWith(25);
+    expect(q.maxTimeMS).toHaveBeenCalledWith(2500);
+    expect(view.rows[0].values).toContain("1970-01-01 00:00:00 UTC");
+    expect(JSON.stringify(view)).not.toContain("private");
+    expect(view.notices.join(" ")).toContain("not a complete");
+  });
+  it("does not query providers for a missing or non-Paddle local subscription", async () => {
+    const fetch = vi.spyOn(globalThis, "fetch");
+    try {
+      for (const row of [null, { source: "manual" }]) {
+        state.subscriptionById.mockReturnValue(chain(row));
+        const view = await getAdminView({ section: "refunds", id });
+        expect(view.notices.join(" ")).toContain("No provider request");
+      }
+      expect(fetch).not.toHaveBeenCalled();
+    } finally {
+      fetch.mockRestore();
+    }
+  });
+  it("denies non-admin access to every new observation before any provider call", async () => {
+    const fetch = vi.spyOn(globalThis, "fetch");
+    state.session.mockResolvedValue(null);
+    try {
+      for (const section of ["services", "payments", "refunds", "activity"]) {
+        const response = await GET(
+          new Request(`https://admin.test/api/admin?section=${section}&id=${id}`),
+        );
+        expect(response.status).toBe(401);
+      }
+      expect(state.connect).not.toHaveBeenCalled();
+      expect(fetch).not.toHaveBeenCalled();
+    } finally {
+      fetch.mockRestore();
+    }
+  });
   it("rethrows Next.js dynamic-rendering signals without logging a database failure", async () => {
     const error = new DynamicServerError("request-time admin session");
     state.session.mockRejectedValue(error);

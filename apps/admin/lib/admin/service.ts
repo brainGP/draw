@@ -7,6 +7,10 @@ import { Project } from "@/models/Project";
 import { Room } from "@/models/Room";
 import { Subscription } from "@/models/Subscription";
 import { Job } from "@/models/Job";
+import { ProjectOpen } from "@/models/ProjectOpen";
+import { addFinance } from "./finance";
+import { addInfrastructure } from "./infrastructure";
+import { adminHref } from "./query";
 import { requireAdmin } from "./access";
 import { adminReadLimiter } from "./rate-limit";
 import { adminDate, countLabel, maskEmail, roomExpiry } from "./display";
@@ -15,7 +19,7 @@ import { ADMIN_PAGE_SIZE, ADMIN_QUERY_TIMEOUT_MS, type AdminView } from "./types
 
 /**
  * Read-only control plane. Authorize before parsing or querying any administrative data.
- * No canvas-state, GridFS, Redis, Paddle or infrastructure access. Never return model rows.
+ * No artwork or business writes. Optional fixed-origin provider GETs return explicit DTOs.
  */
 export async function getAdminView(params: AdminParams): Promise<AdminView> {
   const actor = await requireAdmin();
@@ -33,6 +37,18 @@ export async function getAdminView(params: AdminParams): Promise<AdminView> {
     next: null,
     id: query.id,
   };
+  if (query.section === "services") {
+    await addInfrastructure(view);
+    return view;
+  }
+  if (["activity", "payments", "refunds"].includes(query.section) && !query.id) {
+    view.notices = [
+      query.section === "activity"
+        ? "Select Activity on a user record, or enter the account ID below. This view shows recorded canvas opens, not a complete security audit log."
+        : "Select Payments or Refunds on a local billing record, or enter its record ID below. Provider reads are scoped to that subscription.",
+    ];
+    return view;
+  }
   if (query.section === "security") {
     view.metrics = [
       {
@@ -63,6 +79,43 @@ export async function getAdminView(params: AdminParams): Promise<AdminView> {
     return view;
   }
   await connectAdminDB();
+  if (query.section === "activity") {
+    const rows = await ProjectOpen.find({ userId: new Types.ObjectId(query.id) })
+      .select("_id userId projectId openedAt")
+      .sort({ openedAt: -1, projectId: -1 })
+      .limit(25)
+      .maxTimeMS(ADMIN_QUERY_TIMEOUT_MS)
+      .lean();
+    view.columns = ["Activity record", "Account ID", "Canvas ID", "Last opened (UTC)"];
+    view.rows = rows.map((row) => ({
+      id: String(row._id),
+      label: "Canvas opened",
+      values: [String(row.userId), String(row.projectId), adminDate(row.openedAt)],
+    }));
+    view.notices = [
+      "Latest 25 last-open records for this account, using the existing per-user index. Repeated opens replace the same record; records expire after the existing retention period. This is not a complete event timeline, login history or proof of current access. Artwork is never loaded.",
+    ];
+    return view;
+  }
+  if (query.section === "payments" || query.section === "refunds") {
+    const subscription = await Subscription.findById(query.id)
+      .select("_id provider externalId source")
+      .maxTimeMS(ADMIN_QUERY_TIMEOUT_MS)
+      .lean();
+    if (
+      !subscription ||
+      subscription.source !== "provider" ||
+      subscription.provider !== "paddle" ||
+      !subscription.externalId
+    ) {
+      view.notices = [
+        "No Paddle subscription is bound to this local record. No provider request was sent.",
+      ];
+      return view;
+    }
+    await addFinance(view, subscription.externalId);
+    return view;
+  }
   if (query.section === "overview") {
     const counts = await Promise.all([
       User.estimatedDocumentCount().maxTimeMS(ADMIN_QUERY_TIMEOUT_MS),
@@ -161,6 +214,7 @@ export async function getAdminView(params: AdminParams): Promise<AdminView> {
     view.rows = page(rows).map((row) => ({
       id: String(row._id),
       label: row.username ? `@${row.username}` : "Unnamed account",
+      links: [{ label: "Activity", href: adminHref("activity", { id: String(row._id) }) }],
       values: [
         maskEmail(row.email),
         entitlementsFor(row.billing, now).pro ? "Pro" : "Free",
@@ -232,7 +286,7 @@ export async function getAdminView(params: AdminParams): Promise<AdminView> {
   } else {
     const rows = await Subscription.find(filter)
       .select(
-        "_id userId plan status source startsAt endsAt providerCancellationPending providerCanceledAt",
+        "_id userId plan status source startsAt endsAt providerEventAt updatedAt providerCancellationPending providerCanceledAt",
       )
       .sort(options)
       .limit(ADMIN_PAGE_SIZE + 1)
@@ -245,10 +299,19 @@ export async function getAdminView(params: AdminParams): Promise<AdminView> {
       "Source",
       "Ends (UTC)",
       "Cancellation follow-up",
+      "Provider event (UTC)",
+      "Local update (UTC)",
     ];
     view.rows = page(rows).map((row) => ({
       id: String(row._id),
       label: row.plan,
+      links:
+        row.source === "provider"
+          ? [
+              { label: "Payments", href: adminHref("payments", { id: String(row._id) }) },
+              { label: "Refunds", href: adminHref("refunds", { id: String(row._id) }) },
+            ]
+          : [],
       values: [
         String(row.userId),
         row.status,
@@ -259,6 +322,8 @@ export async function getAdminView(params: AdminParams): Promise<AdminView> {
           : row.providerCanceledAt
             ? "Cancellation recorded"
             : "None recorded",
+        adminDate(row.providerEventAt),
+        adminDate(row.updatedAt),
       ],
     }));
     view.notices = [

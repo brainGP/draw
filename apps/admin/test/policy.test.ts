@@ -37,6 +37,8 @@ describe("bounded queries and display", () => {
       { id: '{"$ne":null}' },
       { before: "a".repeat(100) },
       { id: [id, id] },
+      { section: "activity", before: id },
+      { section: "payments", before: id },
     ])
       expect(() => parseAdminQuery(params)).toThrow();
     expect(adminHref("users", { id, before: id })).toBe(`/?section=users&id=${id}&before=${id}`);
