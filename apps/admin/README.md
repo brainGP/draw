@@ -118,6 +118,21 @@ Configure only in the separate admin project; no `.env` values are supplied or c
 | `ADMIN_UPSTASH_EMAIL`       | Upstash Developer API account email for Basic authentication.                                          |
 | `ADMIN_UPSTASH_API_KEY`     | Dedicated management API key with the narrowest available permissions. Not `UPSTASH_REDIS_REST_TOKEN`. |
 
+## Optional financial actions (off by default)
+
+Refund and cancel stay disabled unless all three are set in the admin deployment. Set them only
+after the sandbox runbook passes; see [ADMIN_ACTIONS.md](../../docs/ADMIN_ACTIONS.md).
+
+| Variable                      | Purpose                                                                                      |
+| ----------------------------- | -------------------------------------------------------------------------------------------- |
+| `ADMIN_PADDLE_ENVIRONMENT`    | Also selects the write account: `sandbox` or `production`.                                   |
+| `ADMIN_PADDLE_WRITE_API_KEY`  | Separate write key (prefix must match the environment). Never the read or checkout key.      |
+| `ADMIN_PADDLE_WRITES_ENABLED` | Must be exactly `true`. Anything else, or a missing value, keeps refund/cancel switched off. |
+
+Audit and financial-intent storage is provisioned once by a database operator, never by the
+running app: `npm run db:provision -w @drawtogether/admin` (dry run), then add `-- --apply`.
+Use `-- --apply --audit-only` while financial actions stay off.
+
 Upstash management credentials can have broader capabilities than this GET-only adapter.
 Review account permissions and rotation before provisioning them; a read-only application
 does not reduce a key's provider-side privileges. If a suitably restricted key is unavailable,

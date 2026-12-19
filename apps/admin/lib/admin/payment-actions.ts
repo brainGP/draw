@@ -5,7 +5,7 @@ import { readBodyLimited } from "@/lib/api/body";
 import { REFUND_DAYS } from "@/lib/billing/plans";
 import { object } from "./provider-read";
 
-export function paymentConfig(env = process.env): {
+export function paymentConfig(env: Readonly<Record<string, string | undefined>> = process.env): {
   environment: "sandbox" | "production";
   key: string;
   base: string;
@@ -73,6 +73,8 @@ export async function sendPaymentIntent(operationId: string): Promise<string> {
     const existing = await AdminPaymentOperation.findOne({ operationId }).select("state").lean();
     return existing?.state ?? "uncertain";
   }
+  // Becomes true just before the only POST. Before it, a failure provably sent nothing.
+  let sent = false;
   try {
     // Verify provider ownership against the locally bound subscription, never arbitrary customer IDs.
     const sub = await request(config, `/subscriptions/${row.subscriptionId}`);
@@ -85,12 +87,13 @@ export async function sendPaymentIntent(operationId: string): Promise<string> {
     let data: Record<string, unknown>;
     if (row.action === "paddle.cancel") {
       const change = object(sub.scheduled_change);
-      data =
-        sub.status === "canceled" || change.action === "cancel"
-          ? sub
-          : await request(config, `/subscriptions/${row.subscriptionId}/cancel`, {
-              effective_from: "next_billing_period",
-            });
+      if (sub.status === "canceled" || change.action === "cancel") data = sub;
+      else {
+        sent = true;
+        data = await request(config, `/subscriptions/${row.subscriptionId}/cancel`, {
+          effective_from: "next_billing_period",
+        });
+      }
       if (
         data.id !== row.subscriptionId ||
         (data.status !== "canceled" && object(data.scheduled_change).action !== "cancel")
@@ -124,6 +127,7 @@ export async function sendPaymentIntent(operationId: string): Promise<string> {
       if (!Array.isArray(adjustments) || adjustments.length !== 0)
         throw new Error("Existing or unassessable adjustment requires reconciliation");
       // A full refund is never automatically retried, even if the POST response is lost.
+      sent = true;
       data = await request(config, "/adjustments", {
         action: "refund",
         type: "full",
@@ -146,10 +150,13 @@ export async function sendPaymentIntent(operationId: string): Promise<string> {
     );
     return state;
   } catch {
+    // held: checks failed before any POST, so Paddle received nothing. uncertain: a POST may
+    // have reached Paddle. Both keep the slot frozen; only the operator's next step differs.
+    const state = sent ? "uncertain" : "held";
     await AdminPaymentOperation.updateOne(
       { _id: row._id, state: "sending" },
-      { $set: { state: "uncertain", updatedAt: new Date() } },
+      { $set: { state, updatedAt: new Date() } },
     );
-    return "uncertain";
+    return state;
   }
 }

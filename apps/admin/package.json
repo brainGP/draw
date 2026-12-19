@@ -12,7 +12,8 @@
     "typecheck": "next typegen && tsc --noEmit",
     "lint": "eslint",
     "test": "vitest run",
-    "test:integration": "vitest run --config vitest.integration.config.mts"
+    "test:integration": "vitest run --config vitest.integration.config.mts",
+    "db:provision": "node --env-file-if-exists=.env --env-file-if-exists=.env.local scripts/provision-storage.mjs"
   },
   "dependencies": {
     "next": "^16.5.1",

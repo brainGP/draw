@@ -61,8 +61,12 @@ describe("InkPredictor", () => {
   it("allocates nothing per sample (P3)", async () => {
     const p = new InkPredictor();
     const out = new Float64Array(2);
+    // One continuous stroke across warm-up and measurement. Restarting at i = 0 would send
+    // time backwards, take push()'s rare restart branch and deoptimize it, which boxes a few
+    // numbers (about 4-6 KB, once per restart) inside the measured window.
+    let i = 0;
     const run = (n: number) => {
-      for (let i = 0; i < n; i++) {
+      for (const end = i + n; i < end; i++) {
         p.push(i * 0.7, Math.sin(i / 30) * 40, i * 4);
         if (!p.extrapolate(out)) p.fromPoint(i, i, out);
       }
@@ -76,20 +80,32 @@ describe("InkPredictor", () => {
       includeObjectsCollectedByMajorGC: true,
       includeObjectsCollectedByMinorGC: true,
     } as never);
-    run(50_000);
+    const N = 50_000;
+    run(N);
     const { profile } = (await session.post("HeapProfiler.stopSampling")) as {
       profile: { head: Node };
     };
     session.disconnect();
-    type Node = { callFrame: { url: string }; selfSize: number; children: Node[] };
+    type Node = {
+      callFrame: { url: string; functionName: string };
+      selfSize: number;
+      children: Node[];
+    };
     let bytes = 0;
     const walk = (n: Node, ours: boolean) => {
-      const here = ours || /\/src\/input\/predict/.test(n.callFrame.url);
+      const here =
+        ours ||
+        /\/src\/input\/predict/.test(n.callFrame.url) ||
+        // Optimized code inlines push()/extrapolate() into run(), so its frame counts too.
+        (n.callFrame.functionName === "run" && /predict\.test/.test(n.callFrame.url));
       if (here) bytes += n.selfSize;
       for (const c of n.children) walk(c, here);
     };
     walk(profile.head, false);
-    expect(bytes).toBe(0);
+    // A real per-sample allocation boxes at least one 12-16 B object per sample (an array per
+    // sample measured about 3.2 MB here). A late JIT tier-up or deopt can still box a few
+    // numbers once (seen: 5.7 KB on a Mac), so allow under 1 byte per sample on average.
+    expect(bytes, `${bytes} B sampled over ${N} samples`).toBeLessThan(N);
   });
 });
 

@@ -222,6 +222,14 @@ This work has had no independent review yet.
      historical/untracked purchases, actual scheduler invocation, data retention and email provider.
      See `docs/BILLING_RELEASE_SAFETY.md` for the current patch, evidence and launch checklist.
 
+## Admin actions (2026-12-19)
+
+Audited admin commands (profile, sessions, room end, manual Pro grant/revoke, Paddle refund and
+period-end cancel) are described in `docs/ADMIN_ACTIONS.md`. Financial writes are off unless
+`ADMIN_PADDLE_WRITES_ENABLED=true`; keep them off until sandbox E2E passes. Storage is
+provisioned by an operator with `npm run db:provision -w @drawtogether/admin` (dry run first).
+DB-backed admin tests: `npm run test:integration -w @drawtogether/admin` (local MongoDB).
+
 ## Checks
 
 Run from the repository root:

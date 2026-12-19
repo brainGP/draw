@@ -20,7 +20,7 @@ const schema = new Schema(
     reason: { type: String, required: true, immutable: true },
     state: {
       type: String,
-      enum: ["ready", "sending", "submitted", "confirmed", "uncertain"],
+      enum: ["ready", "sending", "submitted", "confirmed", "held", "uncertain"],
       required: true,
     },
     providerId: { type: String, default: null },

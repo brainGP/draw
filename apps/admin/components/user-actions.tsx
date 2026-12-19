@@ -42,6 +42,14 @@ export function UserActions({ user, roomRev }: { user: UserEditor; roomRev?: num
   );
 }
 
+function providerNote(state: unknown): string {
+  if (state === "held")
+    return "Checks failed before anything was sent to Paddle (amount, 30-day window, owner or an existing adjustment). This record stays closed; check the transaction in Paddle before acting there.";
+  if (state === "submitted") return "Submitted is not approval: Paddle can still reject it.";
+  if (state === "confirmed") return "Paddle confirmed the cancellation at period end.";
+  return "The request may have reached Paddle. Reconcile in Paddle; do not create another refund or cancellation.";
+}
+
 function ActionForm({
   user,
   action,
@@ -146,7 +154,7 @@ function ActionForm({
       onSuccess();
       setMessage(
         financial
-          ? `Provider operation: ${data.providerState ?? "unconfirmed"}. Submitted is not approval. Sending/uncertain requires operator reconciliation in Paddle; do not create another refund. Local access follows verified webhooks. Reload before another command.`
+          ? `Provider operation: ${data.providerState ?? "unconfirmed"}. ${providerNote(data.providerState)} Local access follows verified webhooks. Reload before another command.`
           : action === "sessions.revoke"
             ? `Revoked ${data.revokedSessions ?? 0} existing sessions. New sign-ins are still allowed; existing realtime connections may take time to recheck access.`
             : `${title}: confirmed.${data.subscriptionId ? ` Grant record: ${data.subscriptionId}.` : ""} Reload before another change.`,

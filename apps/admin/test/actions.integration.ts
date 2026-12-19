@@ -421,7 +421,7 @@ describe("durable financial intents with fake Paddle only", () => {
     const fetch = providerMock({ wrongTotal: true });
     vi.stubGlobal("fetch", fetch);
     expect((await executeUserCommand(String(actor), token, refundCommand())).providerState).toBe(
-      "uncertain",
+      "held",
     );
     expect(fetch.mock.calls.filter(([, init]) => init.method === "POST")).toHaveLength(0);
   });
@@ -463,7 +463,7 @@ describe("financial rejection and crash guards", () => {
       const fetch = providerMock({ [option]: true });
       vi.stubGlobal("fetch", fetch);
       expect((await executeUserCommand(String(actor), token, refundCommand())).providerState).toBe(
-        "uncertain",
+        "held",
       );
       expect(fetch.mock.calls.filter(([, init]) => init.method === "POST")).toHaveLength(0);
     });

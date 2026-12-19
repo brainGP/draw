@@ -96,6 +96,19 @@ Sources, checked 2026-12-17:
 [Vercel cron authorization](https://vercel.com/docs/cron-jobs/manage-cron-jobs),
 [Vercel cadence limits](https://vercel.com/docs/cron-jobs/usage-and-pricing).
 
+## Admin actions (separate admin deployment)
+
+- [ ] Database operator runs `npm run db:provision -w @drawtogether/admin` against the intended
+      database (dry run), then `-- --apply --audit-only`. Without `adminaudit`, every admin
+      change refuses with "storage must be provisioned"; nothing is changed.
+- [ ] Review the admin DB user's expanded write privileges listed in `docs/ADMIN_ACTIONS.md`.
+- [ ] Keep `ADMIN_PADDLE_WRITES_ENABLED` unset in production. Before enabling: complete the
+      sandbox runbook, provision `adminpaymentoperations` (`-- --apply` without `--audit-only`),
+      create a separate write key with only the five listed permissions, then in sandbox verify
+      refund request -> approval -> webhook revoke -> cancellation, and a period-end cancel.
+- [ ] After any `held`, `sending` or `uncertain` financial row, check that transaction or
+      subscription in Paddle before doing anything there. The admin never resends.
+
 ## CanvasTogether domain transition
 
 Public brand: **CanvasTogether**; canonical origin: **https://canvastogether.com**.

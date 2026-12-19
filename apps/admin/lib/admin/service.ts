@@ -128,7 +128,7 @@ export async function getAdminView(params: AdminParams): Promise<AdminView> {
       ],
     }));
     view.notices = [
-      "Latest 25 committed admin commands. Failed/rejected attempts are not reported as successful changes. Financial rows record intent, not payment success; submitted can still be pending or rejected in Paddle. Sending/uncertain must be reconciled manually and never resent. Page-read audit logging is separate. Audit retention is not automatically truncated.",
+      "Latest 25 committed admin commands. Failed/rejected attempts are not reported as successful changes. Financial rows record intent, not payment success; submitted can still be pending or rejected in Paddle. Held means checks failed before anything was sent to Paddle. Sending/uncertain means a request may have reached Paddle: reconcile manually and never resend. Page-read audit logging is separate. Audit retention is not automatically truncated.",
     ];
     return view;
   }
@@ -272,6 +272,7 @@ export async function getAdminView(params: AdminParams): Promise<AdminView> {
       links: [
         { label: "Activity", href: adminHref("activity", { id: String(row._id) }) },
         { label: "Manage", href: adminHref("users", { id: String(row._id) }) },
+        { label: "Admin actions", href: adminHref("audit", { id: String(row._id) }) },
       ],
       values: [
         maskEmail(row.email),
@@ -371,7 +372,7 @@ export async function getAdminView(params: AdminParams): Promise<AdminView> {
   } else {
     const rows = await Subscription.find(filter)
       .select(
-        "_id userId plan status source startsAt endsAt providerEventAt updatedAt providerCancellationPending providerCanceledAt",
+        "_id userId plan status source provider externalId startsAt endsAt providerEventAt updatedAt providerCancellationPending providerCanceledAt",
       )
       .sort(options)
       .limit(ADMIN_PAGE_SIZE + 1)
@@ -380,6 +381,7 @@ export async function getAdminView(params: AdminParams): Promise<AdminView> {
     view.columns = [
       "Subscription / record ID",
       "Account ID",
+      "Paddle subscription",
       "Local status",
       "Source",
       "Ends (UTC)",
@@ -400,6 +402,12 @@ export async function getAdminView(params: AdminParams): Promise<AdminView> {
           : [{ label: "Manage account", href: adminHref("users", { id: String(row.userId) }) }],
       values: [
         String(row.userId),
+        row.source === "provider" &&
+        row.provider === "paddle" &&
+        typeof row.externalId === "string" &&
+        /^sub_[a-z\d]{26}$/.test(row.externalId)
+          ? row.externalId
+          : "Not applicable",
         row.status,
         row.source,
         adminDate(row.endsAt),

@@ -20,7 +20,9 @@ MongoDB document editor. Rooms → Manage has a separate room-ending command.
 | Full Paddle refund | Separate confirmation `REFUND txn_… USD 500` (currency/minor-unit total must match). Server verifies local subscription ownership, provider customer/subscription/transaction linkage, completed status, one known captured payment within 30 days, exact total/currency and no existing adjustment. Requests full refund only. Approval/rejection and entitlement revocation/cancellation follow existing verified webhook/outbox handling. |
 
 Financial forms are on the selected user's Manage screen. Copy the local manual grant ID
-from Billing; Paddle IDs/total/currency come from subscription-scoped Payments. No API key,
+from Billing; the `sub_` ID is in Billing's Paddle subscription column; `txn_` IDs and the exact
+refund total in minor units (the Amount column's `(500 minor units)`) come from subscription-scoped Payments.
+Users → Admin actions lists the committed commands for that account. No API key,
 customer email or browser-supplied owner identity can select a financial account.
 
 ## Authentication and concurrency
@@ -52,7 +54,10 @@ Declared indexes for review: `adminaudit` intrinsic unique string `_id` (command
 `{createdAt:-1,_id:-1}` for latest audit reads; `adminpaymentoperations` intrinsic unique string
 `_id` (environment:action:transaction/subscription) and unique `{operationId:1}` for reconciliation.
 Existing User username uniqueness and billing indexes remain required and unchanged.
-Do not create these from an HTTP request or grant runtime DDL privileges.
+Do not create these from an HTTP request or grant runtime DDL privileges. The operator script
+`npm run db:provision -w @drawtogether/admin` reports what is missing (dry run); `-- --apply`
+creates only missing collections/indexes, `--audit-only` skips the financial collection, and the
+production database name `draw` is refused without `--allow-db=draw`.
 
 Dedicated admin DB credentials now need narrowly scoped writes for approved commands:
 Users name/username/billing-owner-gate, Sessions, Room lifecycle/name metadata, Project
@@ -91,14 +96,18 @@ again. An atomic `ready → sending` claim selects one sender; SDK/provider retr
 - `sending`: process may have stopped after submission. **Never automatically resend.**
 - `submitted`: refund response recorded (may still be pending/rejected). Not proof of refund approval.
 - `confirmed`: cancellation scheduled/already canceled; not a local entitlement write.
-- `uncertain`: eligibility, API, timeout or recording outcome unconfirmed; slot frozen.
+- `held`: an eligibility/ownership/amount/adjustment check failed **before** any POST, so Paddle
+  received nothing from this operation. Slot frozen; check the transaction in Paddle before acting there.
+- `uncertain`: the POST may have reached Paddle (timeout, lost or invalid response, recording failure);
+  slot frozen.
 
 Paddle does not offer arbitrary client-supplied idempotency keys. Therefore sending/uncertain
 is deliberately unavailable for automatic retry. Admin actions shows provider operation state/ID;
 Refunds/Payments shows provider evidence separately. After a crash or uncertain result, an operator
 must inspect the exact provider transaction/subscription and adjustments in the matching account,
 then follow a separately reviewed reconciliation procedure. No reset/retry button or automatic
-slot deletion is provided. Failed eligibility checks are conservatively held too. Provider edits
+slot deletion is provided. Failed eligibility checks are held (`held`) too, but are labelled
+separately because nothing was sent. Provider edits
 outside this app remain possible; the provider is authoritative, not this intent table.
 
 Refund approval is never fabricated. The existing public webhook revokes on approved refunds
