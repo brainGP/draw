@@ -1,5 +1,8 @@
 # Admin read-only operational monitoring
 
+**Subsequent update:** [Audited admin actions](ADMIN_ACTIONS.md) adds a separate mutation boundary.
+This document describes the monitoring adapters; their GET-only contract remains unchanged.
+
 ## Approved scope
 
 The owner selected **activity, billing/refund and service health monitoring first**, with

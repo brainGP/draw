@@ -61,7 +61,7 @@ export async function addFinance(view: AdminView, subscriptionId: string, env = 
   );
   if (refunds)
     view.notices.push(
-      "Refund adjustments include pending approval, approved/rejected refunds, credits and disputes. These are provider records, not unsubmitted support requests. No refund or cancellation action is available here.",
+      "Refund adjustments include pending approval, approved/rejected refunds, credits and disputes. These are provider records, not unsubmitted support requests. Manage account on the Billing record opens separately confirmed financial commands; this observation page never submits a refund.",
     );
   try {
     const payload = object(await providerRead(url, `Bearer ${key}`));

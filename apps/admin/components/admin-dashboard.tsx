@@ -24,6 +24,7 @@ import { Input, Label } from "@/components/ui/field";
 import { cn } from "@/lib/utils";
 import { adminHref } from "@admin/lib/admin/query";
 import { ADMIN_SECTIONS, type AdminView } from "@admin/lib/admin/types";
+import { UserActions } from "./user-actions";
 
 const icons = {
   overview: LayoutDashboard,
@@ -37,6 +38,7 @@ const icons = {
   payments: ReceiptText,
   refunds: Undo2,
   services: Server,
+  audit: ShieldCheck,
 };
 
 /** Presentation only: no model imports, session reads or mutation controls. */
@@ -108,8 +110,11 @@ export function AdminDashboard({
           </nav>
           <div className="hidden space-y-3 rounded-panel bg-daylight p-4 lg:mt-auto lg:block">
             <ShieldCheck size={20} aria-hidden />
-            <p className="text-sm font-semibold">Read-only control plane</p>
-            <Text size="xs">Artwork and payment actions stay in their trusted services.</Text>
+            <p className="text-sm font-semibold">Protected control plane</p>
+            <Text size="xs">
+              Profile/session changes are confirmed and audited. Artwork and payments stay in their
+              trusted services.
+            </Text>
           </div>
           <Link
             href="https://canvastogether.com/canvas"
@@ -142,7 +147,7 @@ export function AdminDashboard({
           </div>
           <div className="flex items-center gap-2 rounded-full bg-paper px-4 py-2.5 text-xs font-semibold">
             <Eye size={16} aria-hidden />
-            Read only
+            Protected admin
           </div>
         </header>
         <div className="flex flex-wrap items-center justify-between gap-3 px-2 text-xs text-dim">
@@ -194,6 +199,16 @@ export function AdminDashboard({
               </Text>
             ))}
           </Card>
+        )}
+        {view.roomEditor && (
+          <UserActions
+            key={`${view.roomEditor.id}-${view.roomEditor.rev}`}
+            user={{ ...view.roomEditor, name: null, username: null }}
+            roomRev={view.roomEditor.rev}
+          />
+        )}
+        {view.editor && (
+          <UserActions key={`${view.editor.id}-${view.editor.updatedAt}`} user={view.editor} />
         )}
         {view.section === "overview" && (
           <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">

@@ -413,12 +413,13 @@ export async function createRoomCanvases(
 export async function setRoomCollaboratorRole(
   projectIds: Types.ObjectId[],
   role: "editor" | "viewer",
+  session?: ClientSession,
 ): Promise<void> {
   if (projectIds.length === 0) return;
   await Project.updateMany(
     { _id: trusted({ $in: projectIds }) },
     { $set: { "collaborators.$[].role": role } },
-    { timestamps: false },
+    { timestamps: false, session },
   );
 }
 

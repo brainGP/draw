@@ -20,7 +20,7 @@ it("escapes record names, labels read-only scope and exposes all separate sectio
   const html = renderToStaticMarkup(createElement(AdminDashboard, { view: base }));
   expect(html).not.toContain('<script>alert("xss")</script>');
   expect(html).toContain("&lt;script&gt;");
-  expect(html).toContain("Read only");
+  expect(html).toContain("Protected admin");
   for (const section of ADMIN_SECTIONS) expect(html).toContain(`/?section=${section.id}`);
   expect(html).not.toContain("Refund subscription");
   expect(html).not.toContain("Delete account");

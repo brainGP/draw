@@ -1,10 +1,12 @@
 # Separate admin application — design and implementation
 
+**Current action update:** [Audited admin actions](ADMIN_ACTIONS.md) supersedes the initial
+read-only scope below. The historical architecture/report remains as evidence for that release.
+
 **Read-only monitoring update (2026-12-19):** [Admin monitoring](ADMIN_MONITORING.md)
 and `apps/admin/README.md` describe the current eleven-section UI and optional dedicated
 Paddle/Fly/Upstash GET integrations. The original no-provider-access descriptions and test
-totals below record the initial seven-section implementation. No administrative business
-mutation, refund approval, cancellation or infrastructure write has been introduced.
+totals below record the initial seven-section implementation. That monitoring release introduced no business mutation; the subsequent action update is documented separately.
 
 ## Approved scope
 

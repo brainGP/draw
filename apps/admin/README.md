@@ -1,11 +1,13 @@
 # CanvasTogether Admin
 
-A separate Next.js frontend and read-only backend, deployed independently of `apps/web`.
+A separate Next.js frontend/backend, deployed independently of `apps/web`.
 The public application's routes, authentication and canvas writes are unchanged.
 
 The dashboard includes Users/Canvases/Rooms, local Billing, per-account Activity,
-subscription-scoped Payments/Refunds, Services, Maintenance and Security. No profile edit,
-refund approval, cancellation, role grant or infrastructure mutation is enabled.
+subscription-scoped Payments/Refunds, Services, Maintenance, Security and Admin actions.
+Selected users now have audited profile/session, manual Pro and separately confirmed Paddle
+refund/cancel commands; selected rooms can be ended. Financial writes default to disabled.
+See [action contracts, storage provisioning, credentials and recovery](../../docs/ADMIN_ACTIONS.md).
 
 ## Local use
 
@@ -87,7 +89,7 @@ copy of this folder without its shared source files.
 Optional provider monitoring uses dedicated **admin-only** credentials described below;
 do not reuse checkout write keys, Redis connection tokens, deploy tokens, CRON_SECRET or
 REALTIME_TICKET_SECRET. Provision admin DB credentials with metadata reads
-and only the Auth.js session lifecycle writes they require; enforce no collection/index
+and the explicitly approved audited command writes described in ADMIN_ACTIONS.md; enforce no collection/index
 creation privileges and review any additional shared-adapter privileges before rollout.
 The admin connector disables `autoCreate` and `autoIndex` in every environment. Existing
 collections/indexes are managed through the main application's separately approved process.
@@ -126,7 +128,7 @@ leave monitoring disabled and use the provider console instead.
 - Billing → **Payments/Refunds**: latest 25 Paddle records scoped to that stored subscription.
   Missing/unbound records never trigger a provider request. Refunds includes adjustments,
   pending approval, approved/rejected refunds and disputes; support-email requests not yet
-  submitted to Paddle are not tracked. No refund/cancel operation is available.
+  submitted to Paddle are not tracked. Manage account opens separately confirmed financial commands.
 - **Services**: Fly machine state, reported checks and configured memory; Upstash storage,
   request/bandwidth counters and its raw current-month billing value. Fly runtime memory,
   CPU, actual cost and end-to-end health are **not measured** by these endpoints. Upstash
@@ -136,7 +138,7 @@ Provider reads use fixed HTTPS API origins, no redirects, a five-second timeout,
 512 KiB response cap and a 30-second per-instance cache with in-flight deduplication.
 These are administrative request bounds, not measured F6 production budgets. Each new
 observation still checks the admin session/allowlist and per-instance rate limiter first.
-There is no background polling, automatic provider pagination, provider write or local
-business-data write. Raw payloads, machine environment variables and provider errors are
+The monitoring adapters perform no background polling, automatic provider pagination or writes.
+Business/provider commands use the separate audited action boundary. Raw payloads, machine environment variables and provider errors are
 never returned to the browser. Provider failures remain explicitly unavailable, never
 healthy or an empty successful payment history. See [monitoring design](../../docs/ADMIN_MONITORING.md).

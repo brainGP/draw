@@ -112,21 +112,7 @@ export function displayName(user: Pick<CurrentUser, "name" | "email" | "username
  * still going (participant or pending join request). Ended rooms keep the old name, like a
  * signature on a finished drawing.
  */
-export async function renameInRooms(userId: string, name: string): Promise<void> {
-  const _id = new Types.ObjectId(userId);
-  await Promise.all([
-    Room.updateMany(
-      { "participants.userId": _id, status: trusted({ $ne: "ended" }) },
-      { $set: { "participants.$[p].name": name }, $inc: { rev: 1 } },
-      { arrayFilters: [{ "p.userId": _id }] },
-    ),
-    Room.updateMany(
-      { "requests.userId": _id, status: trusted({ $ne: "ended" }) },
-      { $set: { "requests.$[q].name": name }, $inc: { rev: 1 } },
-      { arrayFilters: [{ "q.userId": _id }] },
-    ),
-  ]);
-}
+export { renameInRooms } from "./rename";
 
 /* -------------------------------------------------------------------- DTOs */
 
@@ -281,7 +267,11 @@ export async function keepRoomOpen(room: LeanRoom, now = new Date()): Promise<vo
 }
 
 /** Ends a room (compare-and-set). Relay canvases go back to their starters. */
-async function finishRoom(room: LeanRoom, now: Date): Promise<LeanRoom | null> {
+async function finishRoom(
+  room: LeanRoom,
+  now: Date,
+  session?: ClientSession,
+): Promise<LeanRoom | null> {
   const ended = await Room.findOneAndUpdate(
     { _id: room._id, rev: room.rev, ...stillOpen(), status: trusted({ $ne: "ended" }) },
     {
@@ -294,12 +284,13 @@ async function finishRoom(room: LeanRoom, now: Date): Promise<LeanRoom | null> {
       },
       $inc: { rev: 1 },
     },
-    { returnDocument: "after" },
+    { returnDocument: "after", session },
   ).lean<LeanRoom>();
   if (ended && (ended.mode === "relay" || ended.mode === "impostor")) {
     await setRoomCollaboratorRole(
       ended.participants.map((p) => p.canvasId).filter((c): c is Types.ObjectId => !!c),
       "viewer",
+      session,
     );
   }
   return ended;
@@ -498,16 +489,16 @@ async function freshGame(room: LeanRoom, now: Date): Promise<LeanRoom | null> {
 }
 
 /** Host "End for everyone" in a game: straight to the results, every canvas shown. */
-async function endGame(room: LeanRoom, now: Date): Promise<LeanRoom> {
+async function endGame(room: LeanRoom, now: Date, outerSession?: ClientSession): Promise<LeanRoom> {
   const state = gameStateOf(room);
-  if (!state || room.status === "ended") return (await finishRoom(room, now)) ?? room;
+  if (!state || room.status === "ended") return (await finishRoom(room, now, outerSession)) ?? room;
   const effects: PhaseEffects =
     room.mode === "battle"
       ? { openBattleCanvases: true }
       : room.mode === "telephone"
         ? { openTelephoneCanvases: true }
         : {};
-  const ended = await inTransaction(async (session) => {
+  const write = async (session: ClientSession) => {
     await openGameCanvases(room, state, effects, session);
     const result = await Room.findOneAndUpdate(
       { _id: room._id, rev: room.rev, ...stillOpen(), status: trusted({ $ne: "ended" }) },
@@ -531,12 +522,36 @@ async function endGame(room: LeanRoom, now: Date): Promise<LeanRoom> {
     ).lean<LeanRoom>();
     if (!result) throw ApiError.conflict("The room changed. Try again.");
     return result;
-  });
+  };
+  const ended = outerSession ? await write(outerSession) : await inTransaction(write);
   if (room.mode === "impostor") {
     const shared = room.participants[0]?.canvasId;
-    if (shared) await setRoomCollaboratorRole([shared], "viewer");
+    if (shared) await setRoomCollaboratorRole([shared], "viewer", outerSession);
   }
   return ended;
+}
+
+/** Privileged callers must authorize and audit in the supplied transaction. Never revives expiry. */
+export async function endRoomInSession(
+  id: Types.ObjectId,
+  expectedRev: number,
+  session: ClientSession,
+) {
+  if (!session.inTransaction()) throw new Error("Room moderation requires a transaction");
+  const room = await Room.findById(id).session(session).lean<LeanRoom>();
+  if (!room) throw ApiError.notFound("Room not found");
+  if (room.rev !== expectedRev) throw ApiError.conflict("Room changed. Refresh before ending it.");
+  if (room.status === "ended") return false;
+  const now = new Date();
+  if (
+    !(room.expiresAt instanceof Date) ||
+    !Number.isFinite(room.expiresAt.getTime()) ||
+    room.expiresAt <= now
+  )
+    throw ApiError.conflict("Expired or invalid-expiry rooms cannot be refreshed or ended here.");
+  if (isGameMode(room.mode)) await endGame(room, now, session);
+  else if (!(await finishRoom(room, now, session))) throw ApiError.conflict("Room changed.");
+  return true;
 }
 
 type GameMove = Extract<

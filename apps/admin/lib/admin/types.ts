@@ -29,6 +29,11 @@ export const ADMIN_SECTIONS = [
   },
   { id: "services", label: "Services", description: "Read-only Fly.io and Upstash observations." },
   {
+    id: "audit",
+    label: "Admin actions",
+    description: "Committed commands and operator reasons.",
+  },
+  {
     id: "maintenance",
     label: "Maintenance",
     description: "The last recorded maintenance run and lease.",
@@ -49,6 +54,12 @@ export type AdminRow = {
   values: string[];
   links?: { label: string; href: string }[];
 };
+export type UserEditor = {
+  id: string;
+  name: string | null;
+  username: string | null;
+  updatedAt: string;
+};
 /** Only explicitly selected display fields cross the server/presentation boundary. */
 export type AdminView = {
   section: AdminSection;
@@ -60,6 +71,8 @@ export type AdminView = {
   notices: string[];
   next: string | null;
   id?: string;
+  editor?: UserEditor;
+  roomEditor?: { id: string; updatedAt: string; rev: number };
 };
 
 export const ADMIN_PAGE_SIZE = 24;

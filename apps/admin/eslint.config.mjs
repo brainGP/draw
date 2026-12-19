@@ -22,7 +22,8 @@ export default defineConfig([
                 "**/maintenance/run",
                 "**/users/delete-account",
               ],
-              message: "The admin is a read-only metadata control plane.",
+              message:
+                "Use the audited action boundary; no direct artwork or infrastructure mutations.",
             },
           ],
         },
@@ -37,6 +38,11 @@ export default defineConfig([
         },
       ],
     },
+  },
+  {
+    files: ["lib/admin/mutations.ts", "lib/admin/payment-actions.ts"],
+    // Reviewed, transaction + audit boundary only; other admin modules remain read-only.
+    rules: { "no-restricted-syntax": "off" },
   },
   globalIgnores([".next/**", "node_modules/**", "next-env.d.ts"]),
 ]);

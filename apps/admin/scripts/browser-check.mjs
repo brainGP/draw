@@ -40,6 +40,7 @@ if(section==='overview')view.metrics=['Accounts','Canvases','Rooms','Subscriptio
 if(['users','canvases','rooms','billing'].includes(section)){
 view.columns=['Record / ID','Owner','Status','Lifecycle','Created (UTC)','Follow-up'];
 view.rows=Array.from({length:24},(_,i)=>({id:String(i).padStart(24,'0'),label:i===0?'<script>bad()</script>':'Example record '+i,values:['p•••@example.com','Free','Active','2026-12-19 UTC','None recorded'],links:section==='users'?[{label:'Activity',href:'/?section=activity&id='+'a'.repeat(24)}]:section==='billing'?[{label:'Refunds',href:'/?section=refunds&id='+'a'.repeat(24)}]:[]}));view.next='bbbbbbbbbbbbbbbbbbbbbbbb';}
+if(section==='users'&&new URLSearchParams(location.search).get('id'))view.editor={id:'a'.repeat(24),name:'Fixture Artist',username:'fixture_artist',updatedAt:'2026-12-19T00:00:00.000Z'};
 if(section==='services')view.metrics=[{label:'Fly.io',value:'Not configured',hint:'Synthetic fixture'},{label:'Upstash monthly billing',value:'1.25',hint:'Synthetic provider billing value'}];
 if(section==='refunds'&&new URLSearchParams(location.search).get('id')){view.columns=['Provider record','Status','Amount'];view.rows=[{id:'adj_fixture',label:'Refund fixture',values:['pending_approval','USD 5.00 (500 minor units)']}];}
 if(section==='activity'){view.columns=['Activity record','Account ID','Canvas ID','Last opened (UTC)'];view.rows=[{id:'fixture',label:'Canvas opened',values:['a'.repeat(24),'b'.repeat(24),'2026-12-19 UTC']}];}
@@ -81,9 +82,38 @@ for (const [name, type] of Object.entries({ chromium, firefox, webkit })) {
       errors.push(error.message);
       console.error(name, error.stack);
     });
+    const commands = [];
+    let failProfile = true;
     await page.route("**/*", async (route) => {
       const url = new URL(route.request().url());
       assert.equal(url.origin, "https://admin.canvastogether.test", "No external requests");
+      if (url.pathname === "/api/admin/actions") {
+        const command = route.request().postDataJSON();
+        commands.push(command);
+        const fail = command.action === "profile.update" && failProfile;
+        if (fail) failProfile = false;
+        await route.fulfill({
+          status: fail ? 500 : 200,
+          contentType: "application/json",
+          body: JSON.stringify(
+            fail
+              ? {
+                  error: {
+                    message: "Synthetic interrupted confirmation; retry the same operation.",
+                  },
+                }
+              : {
+                  operationId: command.operationId,
+                  action: command.action,
+                  targetId: command.targetId,
+                  changed: true,
+                  revokedSessions: 2,
+                  providerState: "submitted",
+                },
+          ),
+        });
+        return;
+      }
       await route.fulfill(
         url.pathname === "/bundle.js"
           ? { contentType: "text/javascript", body: js }
@@ -99,7 +129,7 @@ for (const [name, type] of Object.entries({ chromium, firefox, webkit })) {
       await page.getByRole("heading", { name: "Overview", exact: true }).waitFor();
       assert.equal(
         await page.getByRole("navigation", { name: "Admin sections" }).getByRole("link").count(),
-        11,
+        12,
       );
       await page.getByRole("navigation").getByRole("link", { name: "Users", exact: true }).click();
       await page.getByRole("heading", { name: "Users", exact: true }).waitFor();
@@ -119,6 +149,65 @@ for (const [name, type] of Object.entries({ chromium, firefox, webkit })) {
       await page.getByLabel("Find a record by ID", { exact: true }).fill("a".repeat(24));
       await page.getByRole("button", { name: "Find record" }).click();
       await page.waitForURL(/id=a{24}/);
+      const selectedUrl = page.url();
+      const edit = page.getByRole("form", { name: "Edit profile", exact: true });
+      await edit.getByLabel("Display name", { exact: true }).fill("Updated Fixture");
+      await edit.getByLabel("Reason", { exact: false }).fill("Browser fixture profile correction");
+      await edit.getByLabel("Type the target ID to confirm").fill("a".repeat(24));
+      failProfile = true;
+      const start = commands.length;
+      await edit.getByRole("button", { name: "Save profile", exact: true }).click();
+      await edit.getByRole("alert").waitFor();
+      await edit.getByRole("button", { name: "Save profile", exact: true }).click();
+      await edit.getByRole("status").waitFor();
+      assert.equal(
+        commands[start].operationId,
+        commands[start + 1].operationId,
+        "Ambiguous retry preserves operation identity",
+      );
+      assert.deepEqual(commands[start], commands[start + 1], "Retry payload is unchanged");
+      assert.equal(
+        await page
+          .getByRole("form", { name: "Revoke existing sessions", exact: true })
+          .getByRole("button", { name: "Revoke existing sessions", exact: true })
+          .isDisabled(),
+        true,
+        "Successful command locks sibling forms until reload",
+      );
+      await page.goto(selectedUrl);
+      const revoke = page.getByRole("form", { name: "Revoke existing sessions", exact: true });
+      await revoke
+        .getByLabel("Reason", { exact: false })
+        .fill("Browser fixture session revocation");
+      await revoke.getByLabel("Type the target ID to confirm").fill("a".repeat(24));
+      await revoke.getByRole("button", { name: "Revoke existing sessions", exact: true }).click();
+      await revoke.getByRole("status").waitFor();
+      assert.equal(commands.at(-1).action, "sessions.revoke");
+      await page.goto(selectedUrl);
+      const refund = page.getByRole("form", { name: "Request full Paddle refund", exact: true });
+      await refund
+        .getByLabel("Paddle subscription ID (sub_)", { exact: true })
+        .fill("sub_" + "b".repeat(26));
+      await refund
+        .getByLabel("Completed transaction ID (txn_)", { exact: true })
+        .fill("txn_" + "c".repeat(26));
+      await refund.getByLabel("Full total in minor units (integer)", { exact: true }).fill("500");
+      await refund.getByLabel("Currency (e.g. USD)", { exact: true }).fill("USD");
+      await refund
+        .getByLabel("Separately type:", { exact: false })
+        .fill("REFUND txn_" + "c".repeat(26) + " USD 500");
+      await refund
+        .getByLabel("Reason", { exact: false })
+        .fill("Browser fixture full refund request");
+      await refund.getByLabel("Type the target ID to confirm").fill("a".repeat(24));
+      await refund.getByRole("button", { name: "Request full Paddle refund", exact: true }).click();
+      await refund.getByRole("status").waitFor();
+      assert.equal(
+        commands.at(-1).financialConfirmation,
+        "REFUND txn_" + "c".repeat(26) + " USD 500",
+      );
+      assert.match(await refund.getByRole("status").textContent(), /submitted/);
+      await page.goto(selectedUrl);
       await page.screenshot({ path: join(artifacts, `${name}-${width}.png`), fullPage: true });
       await page
         .getByRole("region", { name: "Users records" })
@@ -164,7 +253,8 @@ for (const [name, type] of Object.entries({ chromium, firefox, webkit })) {
       version: browser.version(),
       status: "PASS",
       profiles: [1440, 390],
-      evidence: "presentation-only; no OAuth/database/infrastructure validation",
+      evidence:
+        "presentation + fake action retry/confirmation; no OAuth/database/provider validation",
     });
   } finally {
     await browser.close();

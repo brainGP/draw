@@ -11,6 +11,8 @@ import { ProjectOpen } from "@/models/ProjectOpen";
 import { addFinance } from "./finance";
 import { addInfrastructure } from "./infrastructure";
 import { adminHref } from "./query";
+import { AdminPaymentOperation } from "@admin/models/AdminPaymentOperation";
+import { AdminAudit } from "@admin/models/AdminAudit";
 import { requireAdmin } from "./access";
 import { adminReadLimiter } from "./rate-limit";
 import { adminDate, countLabel, maskEmail, roomExpiry } from "./display";
@@ -56,7 +58,11 @@ export async function getAdminView(params: AdminParams): Promise<AdminView> {
         value: "ID allowlist",
         hint: "Database session checked on every request.",
       },
-      { label: "Permissions", value: "Read only", hint: "No administrative mutation endpoints." },
+      {
+        label: "Permissions",
+        value: "Scoped actions",
+        hint: "Profile/session commands require fresh sign-in, confirmation and an atomic audit record.",
+      },
       {
         label: "Private data",
         value: "Minimized",
@@ -72,13 +78,60 @@ export async function getAdminView(params: AdminParams): Promise<AdminView> {
       "Only admin-issued sessions are accepted. Public-site sessions are refused even for an allowlisted account. The server enforces an absolute eight-hour session lifetime.",
       "Read requests have a per-instance runaway-client limit. Distributed rate limiting and edge access policy still require operational configuration.",
       "Admin access uses existing Auth.js authentication. Application-level MFA / step-up authentication is not implemented; use an identity-provider MFA policy before granting access.",
-      "No account impersonation, role editor, destructive actions or payment actions are enabled. Changing a user ID allowlist requires server configuration access.",
-      "This dashboard is not a durable admin-access audit trail. Arrange protected access logging, incident response and periodic access review before production use.",
+      "No account impersonation, role editor or artwork deletion is enabled. Audited commands require fresh admin sign-in and typed confirmation. Changing a user ID allowlist requires server configuration access.",
+      "Committed profile/session commands have a durable audit trail. Ordinary page reads and provider observations are not access-audited; arrange protected access logging separately.",
       "F6 production resource budgets and deployed Redis / Fly.io / Vercel health are not verified by this dashboard.",
     ];
     return view;
   }
   await connectAdminDB();
+  if (query.section === "audit") {
+    const rows = await AdminAudit.find(query.id ? { targetId: new Types.ObjectId(query.id) } : {})
+      .select("_id actorId targetId action reason createdAt")
+      .sort({ createdAt: -1, _id: -1 })
+      .limit(25)
+      .maxTimeMS(ADMIN_QUERY_TIMEOUT_MS)
+      .lean();
+    const financial = rows.filter((row) => row.action.startsWith("paddle.")).map((row) => row._id);
+    const operations = financial.length
+      ? await AdminPaymentOperation.find({ operationId: trusted({ $in: financial }) })
+          .select("operationId state providerId updatedAt")
+          .limit(25)
+          .maxTimeMS(ADMIN_QUERY_TIMEOUT_MS)
+          .lean()
+      : [];
+    const states = new Map(
+      operations.map((row) => [
+        row.operationId,
+        `${row.state}${row.providerId ? ` / ${row.providerId}` : ""}`,
+      ]),
+    );
+    view.columns = [
+      "Action",
+      "Operator ID",
+      "Target ID",
+      "Committed (UTC)",
+      "Reason",
+      "Provider operation",
+    ];
+    view.rows = rows.map((row) => ({
+      id: row._id,
+      label: row.action,
+      values: [
+        String(row.actorId),
+        String(row.targetId),
+        adminDate(row.createdAt),
+        typeof row.reason === "string" ? row.reason.slice(0, 500) : "Not recorded",
+        row.action.startsWith("paddle.")
+          ? (states.get(row._id) ?? "Unconfirmed - reconcile before retry")
+          : "Not applicable",
+      ],
+    }));
+    view.notices = [
+      "Latest 25 committed admin commands. Failed/rejected attempts are not reported as successful changes. Financial rows record intent, not payment success; submitted can still be pending or rejected in Paddle. Sending/uncertain must be reconciled manually and never resent. Page-read audit logging is separate. Audit retention is not automatically truncated.",
+    ];
+    return view;
+  }
   if (query.section === "activity") {
     const rows = await ProjectOpen.find({ userId: new Types.ObjectId(query.id) })
       .select("_id userId projectId openedAt")
@@ -198,7 +251,9 @@ export async function getAdminView(params: AdminParams): Promise<AdminView> {
   };
   if (query.section === "users") {
     const rows = await User.find(filter)
-      .select("_id username email createdAt projectCount billing billingDeletionRequested")
+      .select(
+        "_id name username email createdAt updatedAt projectCount billing billingDeletionRequested",
+      )
       .sort(options)
       .limit(ADMIN_PAGE_SIZE + 1)
       .maxTimeMS(ADMIN_QUERY_TIMEOUT_MS)
@@ -214,7 +269,10 @@ export async function getAdminView(params: AdminParams): Promise<AdminView> {
     view.rows = page(rows).map((row) => ({
       id: String(row._id),
       label: row.username ? `@${row.username}` : "Unnamed account",
-      links: [{ label: "Activity", href: adminHref("activity", { id: String(row._id) }) }],
+      links: [
+        { label: "Activity", href: adminHref("activity", { id: String(row._id) }) },
+        { label: "Manage", href: adminHref("users", { id: String(row._id) }) },
+      ],
       values: [
         maskEmail(row.email),
         entitlementsFor(row.billing, now).pro ? "Pro" : "Free",
@@ -223,6 +281,20 @@ export async function getAdminView(params: AdminParams): Promise<AdminView> {
         row.billingDeletionRequested ? "Yes" : "No",
       ],
     }));
+    if (
+      query.id &&
+      rows[0] &&
+      rows[0].updatedAt instanceof Date &&
+      Number.isFinite(rows[0].updatedAt.getTime())
+    ) {
+      const row = rows[0];
+      view.editor = {
+        id: String(row._id),
+        name: row.name ?? null,
+        username: row.username ?? null,
+        updatedAt: row.updatedAt.toISOString(),
+      };
+    }
   } else if (query.section === "canvases") {
     const rows = await Project.find(filter)
       .select(
@@ -256,7 +328,7 @@ export async function getAdminView(params: AdminParams): Promise<AdminView> {
     ];
   } else if (query.section === "rooms") {
     const rows = await Room.find(filter)
-      .select("_id name hostId mode status expiresAt updatedAt")
+      .select("_id name hostId mode status expiresAt updatedAt rev")
       .sort(options)
       .limit(ADMIN_PAGE_SIZE + 1)
       .maxTimeMS(ADMIN_QUERY_TIMEOUT_MS)
@@ -272,6 +344,7 @@ export async function getAdminView(params: AdminParams): Promise<AdminView> {
     view.rows = page(rows).map((row) => ({
       id: String(row._id),
       label: row.name,
+      links: [{ label: "Manage", href: adminHref("rooms", { id: String(row._id) }) }],
       values: [
         String(row.hostId),
         row.mode,
@@ -283,6 +356,18 @@ export async function getAdminView(params: AdminParams): Promise<AdminView> {
     view.notices = [
       "Stored room status is not connection presence. Expired rows may remain until MongoDB TTL cleanup. Invitation codes, passcodes, participants and game answers are excluded.",
     ];
+    if (
+      query.id &&
+      rows[0] &&
+      rows[0].updatedAt instanceof Date &&
+      Number.isFinite(rows[0].updatedAt.getTime()) &&
+      Number.isSafeInteger(rows[0].rev)
+    )
+      view.roomEditor = {
+        id: String(rows[0]._id),
+        updatedAt: rows[0].updatedAt.toISOString(),
+        rev: rows[0].rev,
+      };
   } else {
     const rows = await Subscription.find(filter)
       .select(
@@ -308,10 +393,11 @@ export async function getAdminView(params: AdminParams): Promise<AdminView> {
       links:
         row.source === "provider"
           ? [
+              { label: "Manage account", href: adminHref("users", { id: String(row.userId) }) },
               { label: "Payments", href: adminHref("payments", { id: String(row._id) }) },
               { label: "Refunds", href: adminHref("refunds", { id: String(row._id) }) },
             ]
-          : [],
+          : [{ label: "Manage account", href: adminHref("users", { id: String(row.userId) }) }],
       values: [
         String(row.userId),
         row.status,

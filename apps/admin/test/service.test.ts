@@ -229,7 +229,7 @@ describe("admin data boundary", () => {
     ]);
     state.rooms.mockReturnValue(q);
     const view = await getAdminView({ section: "rooms" });
-    expect(q.select).toHaveBeenCalledWith("_id name hostId mode status expiresAt updatedAt");
+    expect(q.select).toHaveBeenCalledWith("_id name hostId mode status expiresAt updatedAt rev");
     expect(view.rows[0].values).toContain("Expired");
     expect(JSON.stringify(view)).not.toContain("SECRET");
     expect(JSON.stringify(view)).not.toContain("1234");

@@ -99,6 +99,25 @@ Sources, checked 2026-12-17:
 ## CanvasTogether domain transition
 
 Public brand: **CanvasTogether**; canonical origin: **https://canvastogether.com**.
+
+Use these exact public production URLs in provider dashboards (this is a checklist, not
+evidence that the remote settings have been changed):
+
+| Setting                                                                        | URL                                                                                                           |
+| ------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------- |
+| Web `AUTH_URL` / Google JavaScript origin                                      | `https://canvastogether.com`                                                                                  |
+| Google callback                                                                | `https://canvastogether.com/api/auth/callback/google`                                                         |
+| Facebook callback                                                              | `https://canvastogether.com/api/auth/callback/facebook`                                                       |
+| Apple return URL                                                               | `https://canvastogether.com/api/auth/callback/apple`                                                          |
+| Paddle live default payment link, after domain approval and sandbox acceptance | `https://canvastogether.com/pay`                                                                              |
+| Paddle live notification destination, after sandbox acceptance                 | `https://canvastogether.com/api/billing/paddle/webhook`                                                       |
+| Terms / Privacy / Refund policy                                                | `https://canvastogether.com/terms`, `https://canvastogether.com/privacy`, `https://canvastogether.com/refund` |
+| Public sitemap                                                                 | `https://canvastogether.com/sitemap.xml`                                                                      |
+
+Paddle sandbox keeps its isolated sandbox/staging URL and signing secret. Setting these
+URLs does not migrate a catalog, approve a Paddle domain, verify a business or enable live
+payments. Reuse any existing correct live notification destination/secret; never recreate
+it just to update the domain. Admin has a separate origin and OAuth callback.
 Legal identity/address were supplied by the owner (Bat-Orgil, Mongolia) on 2026-12-18.
 The build guard remains active; a successful build is not merchant or legal approval.
 

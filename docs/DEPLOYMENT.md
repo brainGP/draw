@@ -43,10 +43,16 @@ This guide covers the web app, `apps/web`. It's a single Next.js project: the pa
 
 In Google Cloud Console → APIs & Services → Credentials → your OAuth "Web application" client:
 
-- **Authorized JavaScript origins:** `https://<your-domain>`
-- **Authorized redirect URIs:** `https://<your-domain>/api/auth/callback/google`
+- **Authorized JavaScript origins:** `https://canvastogether.com`
+- **Authorized redirect URIs:** `https://canvastogether.com/api/auth/callback/google`
 
-Use your production domain: either the `*.vercel.app` one or your custom domain. Google needs every exact address listed, so **preview deployments** (random `*.vercel.app` URLs) can't complete Google sign-in. Test sign-in on the production domain, or add a fixed preview domain to the list.
+The canonical public domain is `canvastogether.com` (without `www`). Set the web project's
+production `AUTH_URL=https://canvastogether.com`; redirect `www` to this origin in Vercel.
+Do not use the public origin for the separate admin application's AUTH_URL/callback.
+Google needs every exact callback listed, so **preview deployments** (random `*.vercel.app`
+URLs) can't complete Google sign-in without their own registration. Use isolated staging
+configuration when testing previews. Do not remove legacy callbacks until existing-domain
+and local IndexedDB recovery requirements have been reviewed.
 
 You can keep the local `http://localhost:3000` entries for development.
 
@@ -56,16 +62,16 @@ Each button appears only when both of its variables are set. Without them the ap
 
 **Facebook** (Meta for Developers → create an app → add **Facebook Login**):
 
-- Valid OAuth Redirect URI: `https://<your-domain>/api/auth/callback/facebook`.
+- Valid OAuth Redirect URI: `https://canvastogether.com/api/auth/callback/facebook`.
 - Permissions: `email` and `public_profile` (the defaults). Switch the app to **Live** mode, or only its developers can sign in.
 - Set `AUTH_FACEBOOK_ID` (App ID) and `AUTH_FACEBOOK_SECRET` (App Secret).
 - Facebook accounts without an email address can't sign in; the login page explains it.
 
 **URLs Meta (and Apple) ask for** (App settings → Basic):
 
-- Privacy Policy URL: `https://<your-domain>/privacy`
-- Terms of Service URL: `https://<your-domain>/terms`
-- User data deletion → "Data deletion instructions URL": `https://<your-domain>/data-deletion`
+- Privacy Policy URL: `https://canvastogether.com/privacy`
+- Terms of Service URL: `https://canvastogether.com/terms`
+- User data deletion → "Data deletion instructions URL": `https://canvastogether.com/data-deletion`
 - Optional: set `CONTACT_EMAIL` (a public support address) and the pages show it.
 
 Don't add the Facebook JavaScript SDK or its login button: sign-in runs on the server through Auth.js, and the CSP blocks outside scripts.
@@ -73,7 +79,7 @@ Don't add the Facebook JavaScript SDK or its login button: sign-in runs on the s
 **Apple** (Apple Developer → Certificates, Identifiers & Profiles; needs a paid developer account):
 
 1. An **App ID** with "Sign in with Apple" enabled.
-2. A **Services ID** (this is `AUTH_APPLE_ID`) with "Sign in with Apple" configured: domain `<your-domain>`, return URL `https://<your-domain>/api/auth/callback/apple`. Apple needs HTTPS and a real domain: it can't be tested on localhost or on random preview URLs.
+2. A **Services ID** (this is `AUTH_APPLE_ID`) with "Sign in with Apple" configured: domain `canvastogether.com`, return URL `https://canvastogether.com/api/auth/callback/apple`. Apple needs HTTPS and a real domain: it can't be tested on localhost or on random preview URLs.
 3. A **Key** with "Sign in with Apple". Turn it into the client secret JWT with `npx auth add apple` (it asks for the Team ID, Key ID, Services ID and the `.p8` file). The result is `AUTH_APPLE_SECRET`. **It expires after at most 6 months**: put a reminder in the calendar to make a new one.
 4. Keep the `.p8` file out of the repository and out of chats; only the generated secret goes into Vercel.
 
