@@ -13,7 +13,7 @@ describe("legal pages", () => {
   it("lists privacy, terms and refunds, each with a page", () => {
     expect(LEGAL_LINKS.map((l) => l.href)).toEqual(["/privacy", "/terms", "/refund"]);
     for (const { href } of LEGAL_LINKS) {
-      const page = fileURLToPath(new URL(`../app${href}/page.tsx`, import.meta.url));
+      const page = fileURLToPath(new URL(`../app/[locale]${href}/page.tsx`, import.meta.url));
       expect(existsSync(page), href).toBe(true);
     }
   });

@@ -65,7 +65,7 @@ test("an account is deleted from Profile, with everything in it", async ({
   await dialog.getByLabel(/Type ada to confirm/).fill("ada");
   await confirm.click();
 
-  await page.waitForURL((u) => u.pathname === "/");
+  await page.waitForURL((u) => u.pathname === "/en");
   expect(await db.collection("users").countDocuments({ _id: ada.id })).toBe(0);
   expect(await db.collection("projects").countDocuments({ ownerId: ada.id })).toBe(0);
   expect(await db.collection("sessions").countDocuments({ userId: ada.id })).toBe(0);
@@ -85,6 +85,6 @@ test("login, the legal pages and an invite card lead back home", async ({ page }
   ]) {
     await page.goto(path);
     await page.getByRole("link", { name: "Home", exact: true }).first().click();
-    await expect(page, path).toHaveURL((u) => u.pathname === "/");
+    await expect(page, path).toHaveURL((u) => u.pathname === "/en");
   }
 });

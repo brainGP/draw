@@ -13,6 +13,8 @@ import { ApiError } from "@/lib/api/errors";
 import { useDebounced } from "@/lib/use-debounced";
 import { normalizeUsername, USERNAME_MAX, usernameProblem } from "@/lib/users/username";
 import { cn } from "@/lib/utils";
+import { useMessages } from "@/lib/i18n/client";
+import { format } from "@/lib/i18n/format";
 
 const CheckResult = z.object({
   username: z.string(),
@@ -44,16 +46,13 @@ export function UsernameDialog({
   welcome?: boolean;
   onSaved?: (username: string) => void;
 }) {
+  const t = useMessages().username;
   return (
     <Dialog open={open} onOpenChange={welcome ? undefined : onOpenChange}>
       <DialogContent
         dismissible={!welcome}
-        title={welcome ? "Pick your username" : "Change your username"}
-        description={
-          welcome
-            ? "This is the name your friends see when you draw together."
-            : "Friends see the new name in your rooms right away."
-        }
+        title={welcome ? t.pickTitle : t.changeTitle}
+        description={welcome ? t.pickText : t.changeText}
       >
         {/* Mounted only while open, so each opening starts from `initial`. */}
         {open && (
@@ -85,13 +84,14 @@ function UsernameForm({
 }) {
   const router = useRouter();
   const ids = { input: useId(), status: useId() };
+  const { username: t, common } = useMessages();
   const [value, setValue] = useState(initial);
   const [checked, setChecked] = useState<Result | null>(null);
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
 
   const name = normalizeUsername(value);
-  const localProblem = name ? usernameProblem(name) : null;
+  const localProblem = name ? usernameProblem(name, t.problems) : null;
   const debounced = useDebounced(name, 350);
   const unchanged = !welcome && name === initial;
 
@@ -112,18 +112,18 @@ function UsernameForm({
 
   const result = checked?.username === name ? checked : null;
   const status: { tone: "idle" | "busy" | "ok" | "bad"; text: string } = !name
-    ? { tone: "idle", text: "Letters, numbers, _ and . — up to 20." }
+    ? { tone: "idle", text: t.rules }
     : localProblem
       ? { tone: "bad", text: localProblem }
       : unchanged
-        ? { tone: "idle", text: "That's your username now." }
+        ? { tone: "idle", text: t.current }
         : saveError
           ? { tone: "bad", text: saveError }
           : !result
-            ? { tone: "busy", text: "Checking…" }
+            ? { tone: "busy", text: t.checking }
             : result.available
-              ? { tone: "ok", text: `@${name} is yours to take` }
-              : { tone: "bad", text: result.problem ?? "That username is taken" };
+              ? { tone: "ok", text: format(t.available, { name }) }
+              : { tone: "bad", text: t.taken };
 
   const canSave = !!name && !localProblem && !unchanged && result?.available !== false && !saving;
 
@@ -141,14 +141,14 @@ function UsernameForm({
       onSaved(username);
       router.refresh();
     } catch (err) {
-      setSaveError(err instanceof ApiError ? err.message : "Couldn't save. Try again.");
+      setSaveError(err instanceof ApiError ? err.message : t.saveFailed);
       setSaving(false);
     }
   }
 
   return (
     <form onSubmit={save} noValidate data-testid="username-form">
-      <Label htmlFor={ids.input}>Username</Label>
+      <Label htmlFor={ids.input}>{t.label}</Label>
       <div className="relative">
         <AtSign
           size={18}
@@ -196,17 +196,17 @@ function UsernameForm({
         </p>
       )}
 
-      <NamePreview name={name && !localProblem ? name : "you"} />
+      <NamePreview name={name && !localProblem ? name : t.previewYou} />
 
       <div className="mt-6 flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
         {onCancel && (
           <Button variant="ghost" onClick={onCancel}>
-            Cancel
+            {common.cancel}
           </Button>
         )}
         <Button type="submit" aria-disabled={!canSave} className={cn(!canSave && "opacity-50")}>
           {saving && <Spinner size={18} />}
-          {welcome ? "Let's draw" : "Save username"}
+          {welcome ? t.letsDraw : t.save}
         </Button>
       </div>
     </form>
@@ -215,9 +215,10 @@ function UsernameForm({
 
 /** The name as it appears next to your cursor in a room. */
 function NamePreview({ name }: { name: string }) {
+  const t = useMessages().username;
   return (
     <div className="mt-5 rounded-panel bg-daylight p-4">
-      <p className="text-[13px] font-semibold text-dim">How friends see you</p>
+      <p className="text-[13px] font-semibold text-dim">{t.preview}</p>
       <div className="relative mt-3 h-12">
         <MousePointer2
           size={22}

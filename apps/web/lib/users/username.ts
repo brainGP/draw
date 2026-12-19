@@ -6,6 +6,9 @@
  * no "." at the end and no ".." or "__". Stored lowercase, so "Anna" and "anna" are the
  * same name. Uniqueness is enforced by a unique index on `users.username`.
  */
+import { format } from "@/lib/i18n/format";
+import { en } from "@/lib/i18n/messages/en";
+
 export const USERNAME_MIN = 3;
 export const USERNAME_MAX = 20;
 
@@ -47,15 +50,28 @@ export function normalizeUsername(raw: string): string {
 }
 
 /** Why `name` (already normalized) can't be a username, or null when it's fine. */
-export function usernameProblem(name: string): string | null {
-  if (name.length < USERNAME_MIN) return `At least ${USERNAME_MIN} characters`;
-  if (name.length > USERNAME_MAX) return `At most ${USERNAME_MAX} characters`;
-  if (!/^[a-z]/.test(name)) return "Start with a letter";
-  if (!PATTERN.test(name)) return "Use letters, numbers, _ and . only";
-  if (name.endsWith(".")) return "Can't end with a dot";
-  if (name.includes("..") || name.includes("__")) return "No double dots or underscores";
-  if (RESERVED.has(name)) return "That name is reserved";
+export type UsernameProblem =
+  "tooShort" | "tooLong" | "letterFirst" | "charset" | "trailingDot" | "doubled" | "reserved";
+
+/** What's wrong with a username, as a key pages translate (null when it's fine). */
+export function usernameProblemKey(name: string): UsernameProblem | null {
+  if (name.length < USERNAME_MIN) return "tooShort";
+  if (name.length > USERNAME_MAX) return "tooLong";
+  if (!/^[a-z]/.test(name)) return "letterFirst";
+  if (!PATTERN.test(name)) return "charset";
+  if (name.endsWith(".")) return "trailingDot";
+  if (name.includes("..") || name.includes("__")) return "doubled";
+  if (RESERVED.has(name)) return "reserved";
   return null;
+}
+
+/** The same in words, English by default (the server's API errors). */
+export function usernameProblem(
+  name: string,
+  problems: Record<UsernameProblem, string> = en.username.problems,
+): string | null {
+  const key = usernameProblemKey(name);
+  return key ? format(problems[key], { min: USERNAME_MIN, max: USERNAME_MAX }) : null;
 }
 
 /**

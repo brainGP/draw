@@ -33,7 +33,7 @@ describe("developer page proxy gate", () => {
     vi.stubEnv("DRAWTOGETHER_DEV_PAGES", "");
     const { NextRequest } = await import("next/server");
     const { proxy } = await import("@/proxy");
-    for (const path of ["/dev", "/dev/caps", "/dev/perf?x=1"]) {
+    for (const path of ["/dev", "/dev/caps", "/dev/perf?x=1", "/en/dev/caps", "/mn/dev"]) {
       const res = proxy(new NextRequest(`http://localhost${path}`));
       expect(res.status, path).toBe(404);
       expect(await res.text()).toBe("Not Found");
@@ -46,8 +46,13 @@ describe("developer page proxy gate", () => {
     const { NextRequest } = await import("next/server");
     const { proxy, isDevPath } = await import("@/proxy");
     expect(
-      proxy(new NextRequest("http://localhost/dev/caps")).headers.get("x-middleware-next"),
+      proxy(new NextRequest("http://localhost/en/dev/caps")).headers.get("x-middleware-next"),
     ).toBe("1");
+    // The old address still works: it goes to the same page in the visitor's language.
+    expect(
+      new URL(proxy(new NextRequest("http://localhost/dev/caps")).headers.get("location")!)
+        .pathname,
+    ).toBe("/en/dev/caps");
     expect(isDevPath("/devices")).toBe(false);
     expect(isDevPath("/developer")).toBe(false);
   });

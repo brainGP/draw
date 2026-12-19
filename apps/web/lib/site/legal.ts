@@ -21,12 +21,12 @@ export const LEGAL_ENTITY = {
 /**
  * The legal pages linked in footers and listed in the sitemap. /data-deletion still exists
  * (the URL given to Facebook and Apple, linked from the privacy policy and terms), it's just
- * not in these lists.
+ * not in these lists. `key` names the link's text in lib/i18n/messages (legalLinks).
  */
 export const LEGAL_LINKS = [
-  { href: "/privacy", label: "Privacy" },
-  { href: "/terms", label: "Terms" },
-  { href: "/refund", label: "Refunds" },
+  { href: "/privacy", key: "privacy", label: "Privacy" },
+  { href: "/terms", key: "terms", label: "Terms" },
+  { href: "/refund", key: "refund", label: "Refunds" },
 ] as const;
 
 /** Paddle's own pages for buyers (Paddle sells Pro as merchant of record). */

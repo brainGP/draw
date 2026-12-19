@@ -1,6 +1,6 @@
 "use client";
 
-import Link from "next/link";
+import Link from "@/components/i18n/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
 import { ArrowLeft, Hourglass, Lock, Users } from "lucide-react";
@@ -10,7 +10,9 @@ import { formatRoomCode } from "@/lib/rooms/codes";
 import { roomsApi } from "@/lib/rooms/client";
 import type { RoomPreviewDTO } from "@/lib/rooms/schemas";
 import { cn } from "@/lib/utils";
-import { ModeArt, MODE_COPY } from "./mode-art";
+import { ModeArt, MODE_TINT } from "./mode-art";
+import { useLocale, useMessages } from "@/lib/i18n/client";
+import { format, plural } from "@/lib/i18n/format";
 import { Spinner } from "@/components/ui/spinner";
 import { headingClasses } from "@/components/ui/typography";
 import { cardClasses } from "@/components/ui/card";
@@ -18,6 +20,8 @@ import { cardClasses } from "@/components/ui/card";
 /** Someone opened an invite link: what the room is, and a button to join it. */
 export function JoinRoomScreen({ preview }: { preview: RoomPreviewDTO }) {
   const router = useRouter();
+  const t = useMessages();
+  const locale = useLocale();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const waiting = preview.request === "pending";
@@ -29,7 +33,7 @@ export function JoinRoomScreen({ preview }: { preview: RoomPreviewDTO }) {
       await roomsApi.join(preview.code, opts);
       router.refresh();
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : "Couldn't join. Try again.");
+      setError(err instanceof ApiError ? err.message : t.join.failed);
       if (opts.passcode) setDigits(""); // wrong: ready for another try
     } finally {
       setBusy(false);
@@ -38,11 +42,12 @@ export function JoinRoomScreen({ preview }: { preview: RoomPreviewDTO }) {
   // Waiting for the host: look again every few seconds (the page swaps to the room once in).
   useEffect(() => {
     if (!waiting) return;
-    const t = setInterval(() => router.refresh(), 3_000);
-    return () => clearInterval(t);
+    const timer = setInterval(() => router.refresh(), 3_000);
+    return () => clearInterval(timer);
   }, [waiting, router]);
   const host = preview.hostName;
-  const copy = MODE_COPY[preview.mode];
+  const copy = t.modes[preview.mode];
+  const j = t.join;
   return (
     <main className="flex min-h-dvh items-center justify-center bg-daylight p-4">
       <div
@@ -51,18 +56,17 @@ export function JoinRoomScreen({ preview }: { preview: RoomPreviewDTO }) {
           className: "pop-in w-full max-w-md overflow-hidden",
         })}
       >
-        <div className={cn("px-8 pt-8 pb-4", copy.bg)}>
+        <div className={cn("px-8 pt-8 pb-4", MODE_TINT[preview.mode])}>
           <ModeArt mode={preview.mode} className="mx-auto max-w-[200px]" />
         </div>
         <div className="p-8">
           <p className="text-[13px] font-semibold text-dim">
-            {preview.hostName} invited you · {copy.title}
+            {format(j.invitedBy, { host, mode: copy.title })}
           </p>
           <h1 className={headingClasses("page", "mt-1")}>{preview.name}</h1>
           <p className="mt-2 text-[15px] text-dim">{copy.blurb}</p>
           <p className="mt-4 flex items-center gap-2 text-[14px] font-semibold">
-            <Users size={16} aria-hidden /> {preview.people}{" "}
-            {preview.people === 1 ? "person" : "people"} in the room ·{" "}
+            <Users size={16} aria-hidden /> {plural(locale, j.people, preview.people)} ·{" "}
             <span className="font-mono tracking-wider">{formatRoomCode(preview.code)}</span>
           </p>
           {preview.joinable && preview.locked ? (
@@ -77,7 +81,7 @@ export function JoinRoomScreen({ preview }: { preview: RoomPreviewDTO }) {
                   htmlFor="room-passcode"
                   className="flex items-center gap-2 text-[14px] font-bold"
                 >
-                  <Lock size={15} aria-hidden /> Enter the room&apos;s passcode
+                  <Lock size={15} aria-hidden /> {j.passcodeLabel}
                 </label>
                 <div className="mt-2 flex gap-2">
                   <input
@@ -99,7 +103,7 @@ export function JoinRoomScreen({ preview }: { preview: RoomPreviewDTO }) {
                   />
                   <Button type="submit" size="lg" disabled={busy || digits.length < 4}>
                     {busy && <Spinner size={18} />}
-                    Join
+                    {j.join}
                   </Button>
                 </div>
               </form>
@@ -111,18 +115,16 @@ export function JoinRoomScreen({ preview }: { preview: RoomPreviewDTO }) {
                 >
                   <Hourglass size={18} className="shrink-0 animate-pulse" aria-hidden />
                   <span>
-                    Asked! Waiting for {host} to let you in…
+                    {format(j.askedWaiting, { host })}
                     <span className="mt-0.5 block text-[12.5px] font-medium text-midnight/70">
-                      Keep this page open, or enter the passcode if you get it.
+                      {j.keepOpenOrPasscode}
                     </span>
                   </span>
                 </div>
               ) : (
                 <div className="mt-4 flex flex-wrap items-center justify-between gap-2 rounded-[20px] bg-daylight p-3 pl-4">
                   <span className="text-[13.5px] font-semibold text-dim">
-                    {preview.request === "declined"
-                      ? `${host} didn't let you in this time.`
-                      : "No passcode?"}
+                    {preview.request === "declined" ? format(j.declined, { host }) : j.noPasscode}
                   </span>
                   <Button
                     variant="secondary"
@@ -131,7 +133,7 @@ export function JoinRoomScreen({ preview }: { preview: RoomPreviewDTO }) {
                     disabled={busy}
                     onClick={() => void join({ ask: true })}
                   >
-                    {preview.request === "declined" ? "Ask again" : `Ask ${host} to let you in`}
+                    {preview.request === "declined" ? j.askAgain : format(j.askHost, { host })}
                   </Button>
                 </div>
               )}
@@ -145,18 +147,18 @@ export function JoinRoomScreen({ preview }: { preview: RoomPreviewDTO }) {
               >
                 <Hourglass size={18} className="shrink-0 animate-pulse" aria-hidden />
                 <span>
-                  Asked! Waiting for {host} to let you in…
+                  {format(j.askedWaiting, { host })}
                   <span className="mt-0.5 block text-[12.5px] font-medium text-midnight/70">
-                    Keep this page open: you&apos;ll go straight in.
+                    {j.keepOpen}
                   </span>
                 </span>
               </div>
             ) : (
               <>
                 <p className="mt-6 rounded-[20px] bg-daylight p-4 text-[14px] font-semibold">
-                  {preview.request === "declined"
-                    ? `${host} didn't let you in this time. You can ask again.`
-                    : `They've already started. Ask ${host} to let you in.`}
+                  {format(preview.request === "declined" ? j.declinedAskAgain : j.started, {
+                    host,
+                  })}
                 </p>
                 <Button
                   size="lg"
@@ -165,23 +167,21 @@ export function JoinRoomScreen({ preview }: { preview: RoomPreviewDTO }) {
                   disabled={busy}
                 >
                   {busy && <Spinner size={18} />}
-                  {preview.request === "declined" ? "Ask again" : "Ask to join"}
+                  {preview.request === "declined" ? j.askAgain : j.askToJoin}
                 </Button>
               </>
             )
           ) : preview.joinable ? (
             <Button size="lg" className="mt-6 w-full" onClick={() => void join()} disabled={busy}>
               {busy && <Spinner size={18} />}
-              Join the room
+              {j.joinRoom}
             </Button>
           ) : (
             <p
               role="status"
               className="mt-6 rounded-[20px] bg-daylight p-4 text-[14px] font-semibold"
             >
-              {preview.status === "ended"
-                ? "This room has ended."
-                : "This room can't take anyone new right now. Ask the host for a new room."}
+              {preview.status === "ended" ? j.ended : j.closed}
             </p>
           )}
           {error && (
@@ -193,7 +193,7 @@ export function JoinRoomScreen({ preview }: { preview: RoomPreviewDTO }) {
             href="/canvas"
             className="mt-6 inline-flex items-center gap-1.5 text-[14px] font-semibold text-dim hover:text-fg"
           >
-            <ArrowLeft size={16} aria-hidden /> Back to your canvases
+            <ArrowLeft size={16} aria-hidden /> {t.common.backToCanvases}
           </Link>
         </div>
       </div>

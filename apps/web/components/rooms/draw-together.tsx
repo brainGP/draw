@@ -1,7 +1,7 @@
 "use client";
 
-import Link from "next/link";
-import { useRouter } from "next/navigation";
+import Link from "@/components/i18n/link";
+import { useRouter } from "@/lib/i18n/navigation";
 import { useId, useLayoutEffect, useState } from "react";
 import { ArrowRight, Check, Clock, Link2, Minus, PencilLine, Plus, Users } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -22,7 +22,6 @@ import {
   ROOM_MODES,
   ROUND_SECONDS_DEFAULT,
   ROUND_SECONDS_STEPS,
-  formatTurn,
   type RoomMode,
 } from "@/lib/rooms/constants";
 import { roomsApi, useMyRooms } from "@/lib/rooms/client";
@@ -37,7 +36,10 @@ import {
   roomCanvasSize,
   type RoomCanvasSizeId,
 } from "@/lib/rooms/canvas-sizes";
-import { ModeArt, MODE_COPY } from "./mode-art";
+import { ModeArt, MODE_TINT } from "./mode-art";
+import { useLocale, useMessages } from "@/lib/i18n/client";
+import { format, plural } from "@/lib/i18n/format";
+import type { Messages } from "@/lib/i18n/messages";
 import { RoomContextMenu, RoomMenuButton, useRoomActions } from "./room-card-menu";
 import { Sparkles, type Sparkle } from "@/components/sparkles";
 import { iconButtonClasses } from "@/components/ui/icon-button";
@@ -58,6 +60,8 @@ const TOGETHER_STARS: Sparkle[] = [
  */
 export function CanvasTogether({ me = null }: { me?: string | null }) {
   const [open, setOpen] = useState<RoomMode | null>(null);
+  const m_ = useMessages();
+  const t = m_.together;
   // Next keeps this page mounted but hidden while you're in a room (cacheComponents uses
   // <Activity>), so close the "Start a room" dialog on the way out: coming back shows the
   // page fresh, not the dialog still spinning on "Create room".
@@ -75,14 +79,12 @@ export function CanvasTogether({ me = null }: { me?: string | null }) {
       <div className="relative flex flex-wrap items-start justify-between gap-4">
         <div className="max-w-xl">
           <p className="inline-flex items-center gap-1.5 rounded-full bg-sunshine px-3 py-1 text-[13px] font-semibold">
-            <Users size={14} aria-hidden /> With friends
+            <Users size={14} aria-hidden /> {t.badge}
           </p>
           <h2 id="together-h" className={headingClasses("title", "mt-3 sm:text-3xl")}>
-            Draw together
+            {t.heading}
           </h2>
-          <p className="mt-1 text-[15px] text-dim">
-            Start a room, share its code, and draw live with up to 16 people.
-          </p>
+          <p className="mt-1 text-[15px] text-dim">{t.lead}</p>
         </div>
         <JoinByCode />
       </div>
@@ -90,7 +92,7 @@ export function CanvasTogether({ me = null }: { me?: string | null }) {
       {(
         [
           [null, DRAW_MODES],
-          ["Party games", GAME_MODES],
+          [t.partyGames, GAME_MODES],
         ] as const
       ).map(([group, modes]) => (
         <div key={group ?? "draw"}>
@@ -98,7 +100,7 @@ export function CanvasTogether({ me = null }: { me?: string | null }) {
             <p className="mt-6 flex items-center gap-2 text-[15px] font-bold">
               {group}
               <span className="rounded-full bg-bubblegum px-2 py-0.5 text-[11px] font-bold text-midnight">
-                New
+                {t.new}
               </span>
             </p>
           )}
@@ -114,7 +116,7 @@ export function CanvasTogether({ me = null }: { me?: string | null }) {
                 <span
                   className={cn(
                     "flex w-28 shrink-0 items-center justify-center rounded-[22px] px-2 py-1.5 sm:w-full sm:py-4",
-                    MODE_COPY[m].bg,
+                    MODE_TINT[m],
                   )}
                 >
                   <ModeArt
@@ -124,7 +126,7 @@ export function CanvasTogether({ me = null }: { me?: string | null }) {
                 </span>
                 <span className="min-w-0 sm:px-2 sm:pb-2">
                   <span className="flex items-center gap-1.5 text-[17px] font-bold">
-                    {MODE_COPY[m].title}
+                    {m_.modes[m].title}
                     <ArrowRight
                       size={16}
                       aria-hidden
@@ -132,7 +134,7 @@ export function CanvasTogether({ me = null }: { me?: string | null }) {
                     />
                   </span>
                   <span className="mt-0.5 block text-[13px] leading-snug text-dim">
-                    {MODE_COPY[m].blurb}
+                    {m_.modes[m].blurb}
                   </span>
                 </span>
               </button>
@@ -150,6 +152,7 @@ export function CanvasTogether({ me = null }: { me?: string | null }) {
 function JoinByCode() {
   const id = useId();
   const router = useRouter();
+  const t = useMessages().together;
   const [code, setCode] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -167,7 +170,7 @@ function JoinByCode() {
     e.preventDefault();
     const normal = normalizeRoomCode(code);
     if (!normal) {
-      setError("Codes are 8 letters and numbers, like K7MQ-2XDP");
+      setError(t.badCode);
       return;
     }
     setBusy(true);
@@ -177,14 +180,14 @@ function JoinByCode() {
       // Started rooms: the room page shows "waiting for the host".
       router.push(`/room/${"room" in res ? res.room.code : res.code}`);
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : "Couldn't join. Try again.");
+      setError(err instanceof ApiError ? err.message : t.joinFailed);
       setBusy(false);
     }
   };
   return (
     <form onSubmit={submit} className="w-full sm:w-auto" noValidate>
       <label htmlFor={id} className="mb-1.5 block px-1 text-[13px] font-semibold">
-        Have a code?
+        {t.haveCode}
       </label>
       <div className="flex gap-2">
         <input
@@ -205,7 +208,7 @@ function JoinByCode() {
         />
         <Button type="submit" disabled={busy || !codeInputComplete(code)}>
           {busy ? <Spinner size={16} /> : null}
-          Join
+          {t.join}
         </Button>
       </div>
       {error && (
@@ -221,30 +224,39 @@ function JoinByCode() {
   );
 }
 
-function roomStatus(r: RoomDTO): { label: string; live: boolean; dot: string } {
-  if (r.status === "lobby")
-    return { label: "Waiting for friends", live: false, dot: "bg-sunshine" };
-  if (r.status === "paused") return { label: "Paused", live: false, dot: "bg-dim" };
+function roomStatus(
+  r: RoomDTO,
+  t: Messages["together"],
+): { label: string; live: boolean; dot: string } {
+  if (r.status === "lobby") return { label: t.status.lobby, live: false, dot: "bg-sunshine" };
+  if (r.status === "paused") return { label: t.status.paused, live: false, dot: "bg-dim" };
   if (r.mode === "relay")
     return {
-      label: `Live · round ${r.round + 1} of ${r.totalRounds}`,
+      label: format(t.status.relay, { round: r.round + 1, total: r.totalRounds }),
       live: true,
       dot: "bg-success",
     };
-  if (r.game) return { label: `Playing · ${phaseLabel(r)}`, live: true, dot: "bg-success" };
-  return { label: "Live now", live: true, dot: "bg-success" };
+  if (r.game)
+    return {
+      label: format(t.status.playing, { phase: phaseLabel(r) }),
+      live: true,
+      dot: "bg-success",
+    };
+  return { label: t.status.live, live: true, dot: "bg-success" };
 }
 
 function MyRooms({ me }: { me: string | null }) {
   const rooms = useMyRooms();
+  const locale = useLocale();
+  const t = useMessages().together;
   const list = rooms.data ?? [];
   if (list.length === 0) return null;
   return (
     <div className="mt-7" data-testid="my-rooms">
       <div className="mb-3 flex items-baseline justify-between px-1">
-        <h3 className={headingClasses("section")}>Your rooms</h3>
+        <h3 className={headingClasses("section")}>{t.yourRooms}</h3>
         <span className="rounded-full bg-daylight px-2.5 py-0.5 text-[12px] font-semibold text-dim">
-          {list.length} open {list.length === 1 ? "room" : "rooms"}
+          {plural(locale, t.openRooms, list.length)}
         </span>
       </div>
       <ul className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
@@ -268,6 +280,7 @@ function MyRooms({ me }: { me: string | null }) {
  * or an empty sheet before anything is drawn.
  */
 function RoomStage({ room: r }: { room: RoomDTO }) {
+  const t = useMessages().together;
   const paper = r.settings.backgroundColor;
   const shots = r.previews;
   if (shots.length === 0) {
@@ -285,7 +298,7 @@ function RoomStage({ room: r }: { room: RoomDTO }) {
           )}
         >
           <PencilLine size={14} aria-hidden />
-          {r.status === "lobby" ? "Not started yet" : "Nothing drawn yet"}
+          {r.status === "lobby" ? t.notStarted : t.nothingDrawn}
         </span>
       </div>
     );
@@ -321,7 +334,10 @@ function RoomStage({ room: r }: { room: RoomDTO }) {
 
 function RoomCard({ room: r, me }: { room: RoomDTO; me: string | null }) {
   const actions = useRoomActions(r, me);
-  const st = roomStatus(r);
+  const locale = useLocale();
+  const m_ = useMessages();
+  const t = m_.together;
+  const st = roomStatus(r, t);
   const host = r.participants.find((p) => p.userId === r.hostId);
   // Up to 4 faces on a roomy card, 3 on a narrow one (the card measures itself, so the
   // Open / Rejoin button always fits), then "+N".
@@ -356,7 +372,7 @@ function RoomCard({ room: r, me }: { room: RoomDTO; me: string | null }) {
           <div
             className={cn(
               "relative flex h-44 items-end justify-center overflow-hidden rounded-[22px] pb-3",
-              MODE_COPY[r.mode].bg,
+              MODE_TINT[r.mode],
             )}
           >
             <Link href={href} tabIndex={-1} aria-hidden className="absolute inset-0" />
@@ -378,11 +394,13 @@ function RoomCard({ room: r, me }: { room: RoomDTO; me: string | null }) {
             <button
               type="button"
               onClick={() => void copy()}
-              aria-label={copied ? "Code copied" : `Copy room code ${formatRoomCode(r.code)}`}
-              title={copied ? "Copied!" : "Copy code"}
+              aria-label={
+                copied ? t.codeCopied : format(t.copyRoomCode, { code: formatRoomCode(r.code) })
+              }
+              title={copied ? t.copiedBang : t.copyCode}
               className="absolute top-2.5 right-2.5 flex h-7 items-center gap-1.5 rounded-full border-2 border-dashed border-midnight/25 bg-paper px-2.5 font-mono text-[11.5px] font-bold tracking-wider transition-[transform,border-color] hover:border-midnight/50 active:scale-95"
             >
-              {copied ? "Copied!" : formatRoomCode(r.code)}
+              {copied ? t.copiedBang : formatRoomCode(r.code)}
               {copied ? <Check size={12} aria-hidden /> : <Link2 size={12} aria-hidden />}
             </button>
           </div>
@@ -395,8 +413,12 @@ function RoomCard({ room: r, me }: { room: RoomDTO; me: string | null }) {
               {r.name}
             </Link>
             <p className="truncate text-[12.5px] text-dim">
-              {MODE_COPY[r.mode].title}
-              {host ? ` · hosted by ${host.name.split(/\s+/)[0]}` : ""}
+              {host
+                ? format(t.hostedBy, {
+                    mode: m_.modes[r.mode].title,
+                    name: host.name.split(/\s+/)[0] ?? host.name,
+                  })
+                : m_.modes[r.mode].title}
             </p>
             {nudge && (
               <p
@@ -418,7 +440,7 @@ function RoomCard({ room: r, me }: { room: RoomDTO; me: string | null }) {
                     onClick={actions.askClose}
                     className="ml-auto shrink-0 rounded-full px-1.5 text-dim underline-offset-2 hover:text-fg hover:underline"
                   >
-                    Close
+                    {m_.common.close}
                   </button>
                 )}
               </p>
@@ -426,7 +448,10 @@ function RoomCard({ room: r, me }: { room: RoomDTO; me: string | null }) {
 
             <div className="mt-auto flex items-center justify-between gap-2 pt-4">
               <span className="flex min-w-0 items-center gap-2">
-                <span className="flex shrink-0 -space-x-2" aria-label={`${count} people`}>
+                <span
+                  className="flex shrink-0 -space-x-2"
+                  aria-label={plural(locale, m_.join.people, count)}
+                >
                   {shown.map((p, i) => (
                     <span
                       key={p.userId}
@@ -465,7 +490,7 @@ function RoomCard({ room: r, me }: { room: RoomDTO; me: string | null }) {
                   className="hidden truncate text-[12px] font-semibold whitespace-nowrap text-dim @[24rem]:inline"
                   aria-hidden
                 >
-                  {count} {count === 1 ? "artist" : "artists"}
+                  {plural(locale, t.artists, count)}
                 </span>
               </span>
               <span className="flex shrink-0 items-center gap-1">
@@ -477,7 +502,7 @@ function RoomCard({ room: r, me }: { room: RoomDTO; me: string | null }) {
                     st.live ? "bg-midnight text-paper" : "bg-sunshine text-midnight",
                   )}
                 >
-                  {r.status === "lobby" ? "Open" : "Rejoin"}
+                  {r.status === "lobby" ? t.open : t.rejoin}
                   <ArrowRight
                     size={15}
                     aria-hidden
@@ -503,13 +528,10 @@ export function CreateRoomDialog({
   mode: RoomMode | null;
   onOpenChange: (open: boolean) => void;
 }) {
+  const t = useMessages().together;
   return (
     <Dialog open={mode !== null} onOpenChange={onOpenChange}>
-      <DialogContent
-        title="Start a room"
-        description="Pick how you'll draw. You'll get a code to share."
-        className="sm:max-w-xl"
-      >
+      <DialogContent title={t.startTitle} description={t.startText} className="sm:max-w-xl">
         {mode && <CreateRoomForm initial={mode} />}
       </DialogContent>
     </Dialog>
@@ -519,6 +541,9 @@ export function CreateRoomDialog({
 function CreateRoomForm({ initial }: { initial: RoomMode }) {
   const ids = { name: useId(), err: useId() };
   const router = useRouter();
+  const m_ = useMessages();
+  const t = m_.together;
+  const turnLabel = (seconds: number) => formatTurnFor(t, seconds);
   const [mode, setMode] = useState<RoomMode>(initial);
   const [name, setName] = useState("");
   // The mode's recommended size, until the person picks one themselves.
@@ -547,7 +572,7 @@ function CreateRoomForm({ initial }: { initial: RoomMode }) {
       });
       router.push(`/room/${room.code}`);
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : "Couldn't start a room. Try again.");
+      setError(err instanceof ApiError ? err.message : t.startFailed);
       setBusy(false);
     }
   };
@@ -555,7 +580,7 @@ function CreateRoomForm({ initial }: { initial: RoomMode }) {
   return (
     <form onSubmit={submit} className="space-y-5" noValidate>
       <fieldset>
-        <legend className="mb-2 text-[13px] font-semibold">Mode</legend>
+        <legend className="mb-2 text-[13px] font-semibold">{t.mode}</legend>
         <div className="grid grid-cols-3 gap-2" role="radiogroup">
           {ROOM_MODES.map((m) => (
             <button
@@ -569,35 +594,32 @@ function CreateRoomForm({ initial }: { initial: RoomMode }) {
                 mode === m ? "border-midnight" : "border-transparent hover:bg-elev",
               )}
             >
-              <span
-                className={cn("flex w-full justify-center rounded-[14px] py-1", MODE_COPY[m].bg)}
-              >
+              <span className={cn("flex w-full justify-center rounded-[14px] py-1", MODE_TINT[m])}>
                 <ModeArt mode={m} className="max-w-[96px]" />
               </span>
-              {MODE_COPY[m].title}
+              {m_.modes[m].title}
             </button>
           ))}
         </div>
         <p className="mt-2 text-[13px] text-dim">
-          {MODE_COPY[mode].blurb}
-          {isGameMode(mode) &&
-            ` At least ${MIN_PLAYERS[mode]} players; set the timer in the waiting room.`}
+          {m_.modes[mode].blurb}
+          {isGameMode(mode) && ` ${format(t.minPlayers, { count: MIN_PLAYERS[mode] })}`}
         </p>
       </fieldset>
 
       <div>
-        <Label htmlFor={ids.name}>Room name</Label>
+        <Label htmlFor={ids.name}>{t.roomName}</Label>
         <Input
           id={ids.name}
           value={name}
           onChange={(e) => setName(e.target.value)}
-          placeholder="Optional, e.g. Friday doodles"
+          placeholder={t.roomNamePlaceholder}
           maxLength={60}
         />
       </div>
 
       <fieldset>
-        <legend className="mb-2 text-[13px] font-semibold">Canvas</legend>
+        <legend className="mb-2 text-[13px] font-semibold">{t.canvas}</legend>
         <div className="flex flex-wrap gap-x-2 gap-y-3 pt-1">
           {ROOM_CANVAS_SIZES.map((s) => {
             const recommended = RECOMMENDED_SIZE[mode].id === s.id;
@@ -612,13 +634,13 @@ function CreateRoomForm({ initial }: { initial: RoomMode }) {
                   size === s.id ? "bg-midnight text-paper" : "bg-daylight hover:bg-elev",
                 )}
               >
-                {s.label}
+                {t.sizes[s.id]}
                 <span className="ml-1.5 font-normal tabular-nums opacity-70">
                   {s.w}×{s.h}
                 </span>
                 {recommended && (
                   <span className="absolute -top-2 -right-1 rounded-full bg-sunshine px-1.5 py-px text-[10px] font-bold text-midnight">
-                    Best
+                    {t.best}
                   </span>
                 )}
               </button>
@@ -627,17 +649,25 @@ function CreateRoomForm({ initial }: { initial: RoomMode }) {
         </div>
         <p className="mt-2 text-[13px] text-dim" data-testid="size-hint">
           {size === RECOMMENDED_SIZE[mode].id
-            ? `Recommended for ${MODE_COPY[mode].title.toLowerCase()}: ${RECOMMENDED_SIZE[mode].why}`
-            : `${MODE_COPY[mode].title} works best on ${roomCanvasSize(RECOMMENDED_SIZE[mode].id).label.toLowerCase()} (${roomCanvasSize(RECOMMENDED_SIZE[mode].id).w}×${roomCanvasSize(RECOMMENDED_SIZE[mode].id).h}).`}
+            ? format(t.recommended, {
+                mode: m_.modes[mode].title.toLowerCase(),
+                why: t.why[mode],
+              })
+            : format(t.worksBest, {
+                mode: m_.modes[mode].title,
+                size: t.sizes[RECOMMENDED_SIZE[mode].id].toLowerCase(),
+                w: roomCanvasSize(RECOMMENDED_SIZE[mode].id).w,
+                h: roomCanvasSize(RECOMMENDED_SIZE[mode].id).h,
+              })}
         </p>
-        <div className="mt-3 flex items-center gap-2" role="radiogroup" aria-label="Background">
+        <div className="mt-3 flex items-center gap-2" role="radiogroup" aria-label={t.background}>
           {BACKGROUND_SWATCHES.map((c) => (
             <button
               key={c}
               type="button"
               role="radio"
               aria-checked={bg === c}
-              aria-label={`Background ${c}`}
+              aria-label={format(t.backgroundColor, { color: c })}
               onClick={() => setBg(c)}
               className={cn(
                 "size-8 rounded-full border border-midnight/15",
@@ -651,37 +681,33 @@ function CreateRoomForm({ initial }: { initial: RoomMode }) {
 
       {mode === "relay" && (
         <fieldset className={cardClasses({ tone: "daylight", radius: "panel", padding: "md" })}>
-          <legend className="sr-only">Relay settings</legend>
+          <legend className="sr-only">{t.relaySettings}</legend>
           <div className="flex flex-wrap items-center justify-between gap-3">
             <span>
-              <span className="block text-[14px] font-bold">Time per turn</span>
-              <span className="block text-[12px] text-dim">
-                Then everyone moves to the next canvas
-              </span>
+              <span className="block text-[14px] font-bold">{t.turnTime}</span>
+              <span className="block text-[12px] text-dim">{t.turnTimeText}</span>
             </span>
             <Stepper
-              label="Time per turn"
+              label={t.turnTime}
               value={turn}
               min={0}
               max={ROUND_SECONDS_STEPS.length - 1}
               onChange={setTurn}
-              format={(i) => formatTurn(ROUND_SECONDS_STEPS[i])}
+              format={(i) => turnLabel(ROUND_SECONDS_STEPS[i])}
             />
           </div>
           <div className="mt-4 flex flex-wrap items-center justify-between gap-3">
             <span>
-              <span className="block text-[14px] font-bold">Rounds</span>
-              <span className="block text-[12px] text-dim">
-                “Everyone” = each person draws on every canvas once
-              </span>
+              <span className="block text-[14px] font-bold">{t.rounds}</span>
+              <span className="block text-[12px] text-dim">{t.roundsText}</span>
             </span>
             <Stepper
-              label="Rounds"
+              label={t.rounds}
               value={rounds}
               min={0}
               max={12}
               onChange={setRounds}
-              format={(v) => (v === 0 ? "Everyone" : String(v))}
+              format={(v) => (v === 0 ? t.everyone : String(v))}
             />
           </div>
         </fieldset>
@@ -691,7 +717,7 @@ function CreateRoomForm({ initial }: { initial: RoomMode }) {
       <div className="flex justify-end">
         <Button type="submit" size="lg" disabled={busy}>
           {busy ? <Spinner size={18} /> : null}
-          Create room
+          {t.create}
         </Button>
       </div>
     </form>
@@ -704,7 +730,7 @@ function Stepper({
   min,
   max,
   onChange,
-  format,
+  format: show,
 }: {
   label: string;
   value: number;
@@ -713,6 +739,7 @@ function Stepper({
   onChange: (v: number) => void;
   format: (v: number) => string;
 }) {
+  const t = useMessages().together;
   return (
     <div
       className="flex items-center gap-1 rounded-full bg-paper p-1"
@@ -721,7 +748,7 @@ function Stepper({
     >
       <button
         type="button"
-        aria-label={`Fewer ${label.toLowerCase()}`}
+        aria-label={format(t.fewer, { label: label.toLowerCase() })}
         disabled={value <= min}
         onClick={() => onChange(Math.max(min, value - 1))}
         className={iconButtonClasses()}
@@ -732,11 +759,11 @@ function Stepper({
         aria-live="polite"
         className="min-w-[78px] text-center text-[14px] font-bold tabular-nums"
       >
-        {format(value)}
+        {show(value)}
       </output>
       <button
         type="button"
-        aria-label={`More ${label.toLowerCase()}`}
+        aria-label={format(t.more, { label: label.toLowerCase() })}
         disabled={value >= max}
         onClick={() => onChange(Math.min(max, value + 1))}
         className={iconButtonClasses()}
@@ -745,4 +772,12 @@ function Stepper({
       </button>
     </div>
   );
+}
+
+/** A turn length in the reader's language, like "5 min" or "1 min 30 s". */
+function formatTurnFor(t: Messages["together"], seconds: number): string {
+  const m = Math.floor(seconds / 60);
+  const sec = seconds % 60;
+  if (m === 0) return format(t.turn.seconds, { s: sec });
+  return format(sec ? t.turn.both : t.turn.minutes, { m, s: sec });
 }

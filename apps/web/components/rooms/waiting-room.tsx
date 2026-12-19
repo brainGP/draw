@@ -1,7 +1,7 @@
 "use client";
 
-import Link from "next/link";
-import { useRouter } from "next/navigation";
+import Link from "@/components/i18n/link";
+import { useRouter } from "@/lib/i18n/navigation";
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { ArrowLeft, Check, Copy, Crown, Lock, Minus, Plus, Share2, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -35,7 +35,8 @@ import {
   IMPOSTOR_STROKES_MAX,
 } from "@/lib/games/game";
 import { RECOMMENDED_SIZE, ROOM_CANVAS_SIZES } from "@/lib/rooms/canvas-sizes";
-import { ModeArt, MODE_COPY } from "./mode-art";
+import { ModeArt, MODE_TINT } from "./mode-art";
+import { useMessages } from "@/lib/i18n/client";
 import { AskingList, PasscodeControl } from "./passcode";
 import type { Me } from "./room-view";
 import { iconButtonClasses } from "@/components/ui/icon-button";
@@ -58,6 +59,7 @@ export function WaitingRoom({
 }) {
   const { room, online } = snap;
   const router = useRouter();
+  const modeCopy = useMessages().modes;
   const toast = useToast();
   const isHost = room.hostId === me.id;
   const [busy, setBusy] = useState<string | null>(null);
@@ -173,9 +175,9 @@ export function WaitingRoom({
           {/* Invite */}
           <section
             aria-labelledby="invite-h"
-            className={cn("relative overflow-hidden rounded-slab p-6 sm:p-8", MODE_COPY[mode].bg)}
+            className={cn("relative overflow-hidden rounded-slab p-6 sm:p-8", MODE_TINT[mode])}
           >
-            <p className="text-[13px] font-semibold">{MODE_COPY[mode].title}</p>
+            <p className="text-[13px] font-semibold">{modeCopy[mode].title}</p>
             <h1 id="invite-h" className={headingClasses("page", "mt-1")}>
               {room.name}
             </h1>
@@ -363,20 +365,17 @@ export function WaitingRoom({
                     )}
                   >
                     <span
-                      className={cn(
-                        "flex w-full justify-center rounded-[14px] py-1",
-                        MODE_COPY[m].bg,
-                      )}
+                      className={cn("flex w-full justify-center rounded-[14px] py-1", MODE_TINT[m])}
                     >
                       <ModeArt mode={m} className="max-w-[110px]" />
                     </span>
-                    {MODE_COPY[m].title}
+                    {modeCopy[m].title}
                   </button>
                 ))}
               </div>
             </div>
           ))}
-          <p className="mt-3 text-[14px]">{MODE_COPY[mode].blurb}</p>
+          <p className="mt-3 text-[14px]">{modeCopy[mode].blurb}</p>
 
           <div className="mt-4 rounded-[20px] bg-daylight p-3" data-testid="room-canvas-size">
             <p className="px-1 text-[14px] font-bold">Canvas</p>

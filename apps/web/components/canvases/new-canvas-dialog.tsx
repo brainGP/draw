@@ -1,6 +1,6 @@
 "use client";
 
-import { useRouter } from "next/navigation";
+import { useRouter } from "@/lib/i18n/navigation";
 import { useId, useMemo, useState } from "react";
 import { ArrowLeftRight } from "lucide-react";
 import { Switch } from "radix-ui";
@@ -24,14 +24,12 @@ import {
 import { CreateProjectInput } from "@/lib/projects/schemas";
 import { cn } from "@/lib/utils";
 import { Spinner } from "@/components/ui/spinner";
+import { useCopy, useMessages } from "@/lib/i18n/client";
+import { format } from "@/lib/i18n/format";
+import { nameError } from "./project-dialogs";
 
 type Group = CanvasPreset["group"] | "custom";
-const GROUPS: { id: Group; label: string }[] = [
-  { id: "square", label: "Square" },
-  { id: "portrait", label: "Portrait" },
-  { id: "landscape", label: "Landscape" },
-  { id: "custom", label: "Custom" },
-];
+const GROUPS: Group[] = ["square", "portrait", "landscape", "custom"];
 
 export function NewCanvasDialog({
   open,
@@ -42,13 +40,10 @@ export function NewCanvasDialog({
   onOpenChange: (open: boolean) => void;
   atLimit: boolean;
 }) {
+  const t = useMessages().newCanvas;
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent
-        title="New canvas"
-        description="Choose a size and background. You can rename it any time."
-        className="sm:max-w-lg"
-      >
+      <DialogContent title={t.title} description={t.description} className="sm:max-w-lg">
         {/* Remount on open so each dialog starts fresh. */}
         {open && <NewCanvasForm atLimit={atLimit} onDone={() => onOpenChange(false)} />}
       </DialogContent>
@@ -62,9 +57,11 @@ function NewCanvasForm({ atLimit, onDone }: { atLimit: boolean; onDone: () => vo
   const toast = useToast();
   const create = useCreateProject();
   const quota = useQuota();
-  const limitHint = quota.data ? canvasLimitHint(quota.data.used, quota.data.limit) : null;
+  const copy = useCopy();
+  const t = copy.t.newCanvas;
+  const limitHint = quota.data ? canvasLimitHint(quota.data.used, quota.data.limit, copy) : null;
 
-  const [name, setName] = useState("Untitled canvas");
+  const [name, setName] = useState(t.defaultName);
   const [group, setGroup] = useState<Group>("square");
   const [presetId, setPresetId] = useState<string | null>("square-2048");
   const [width, setWidth] = useState("2048");
@@ -83,9 +80,19 @@ function NewCanvasForm({ atLimit, onDone }: { atLimit: boolean; onDone: () => vo
   const parsed = CreateProjectInput.safeParse(input);
   const fieldErrors = useMemo(() => {
     const out: Record<string, string> = {};
-    if (!parsed.success) for (const i of parsed.error.issues) out[String(i.path[0])] ??= i.message;
+    if (parsed.success) return out;
+    // The schema's messages are English; say the same in the reader's language.
+    for (const i of parsed.error.issues) {
+      const field = String(i.path[0]);
+      if (out[field]) continue;
+      if (field === "name") out.name = nameError(input.name, copy.t.projects) ?? i.message;
+      else if (field === "backgroundColor") out.backgroundColor = t.colorError;
+      else if (i.code === "custom")
+        out[field] = format(t.tooLarge, { maxMp: CANVAS_MAX_PIXELS / 1_000_000 });
+      else out[field] = format(t.sideError, { min: CANVAS_MIN_SIDE, max: CANVAS_MAX_SIDE });
+    }
     return out;
-  }, [parsed]);
+  }, [parsed, input.name, copy.t.projects, t]);
 
   const choosePreset = (p: CanvasPreset) => {
     setPresetId(p.id);
@@ -111,13 +118,11 @@ function NewCanvasForm({ atLimit, onDone }: { atLimit: boolean; onDone: () => vo
     setServerError(null);
     try {
       const { project } = await create.mutateAsync(parsed.data);
-      toast.success(`Created "${project.name}"`);
+      toast.success(format(t.created, { name: project.name }));
       onDone();
       router.push(`/canvas/${project.id}`);
     } catch (err) {
-      setServerError(
-        err instanceof ApiError ? err.message : "Could not create the canvas. Try again.",
-      );
+      setServerError(err instanceof ApiError ? err.message : t.createFailed);
     }
   }
 
@@ -131,7 +136,7 @@ function NewCanvasForm({ atLimit, onDone }: { atLimit: boolean; onDone: () => vo
   return (
     <form onSubmit={submit} noValidate className="space-y-5">
       <div>
-        <Label htmlFor={ids.name}>Name</Label>
+        <Label htmlFor={ids.name}>{copy.t.projects.name}</Label>
         <Input
           id={ids.name}
           value={name}
@@ -146,25 +151,25 @@ function NewCanvasForm({ atLimit, onDone }: { atLimit: boolean; onDone: () => vo
       </div>
 
       <fieldset>
-        <legend className="mb-2 text-sm font-semibold">Size</legend>
+        <legend className="mb-2 text-sm font-semibold">{t.size}</legend>
         <div
           role="tablist"
-          aria-label="Canvas shape"
+          aria-label={t.shape}
           className="grid grid-cols-4 gap-1 rounded-full bg-elev p-1"
         >
           {GROUPS.map((g) => (
             <button
-              key={g.id}
+              key={g}
               type="button"
               role="tab"
-              aria-selected={group === g.id}
-              onClick={() => chooseGroup(g.id)}
+              aria-selected={group === g}
+              onClick={() => chooseGroup(g)}
               className={cn(
                 "h-10 rounded-full text-[13px] font-semibold transition-colors",
-                group === g.id ? "bg-midnight text-paper" : "text-dim hover:text-fg",
+                group === g ? "bg-midnight text-paper" : "text-dim hover:text-fg",
               )}
             >
-              {g.label}
+              {t.groups[g]}
             </button>
           ))}
         </div>
@@ -182,7 +187,9 @@ function NewCanvasForm({ atLimit, onDone }: { atLimit: boolean; onDone: () => vo
                   presetId === p.id ? "bg-sunshine" : "bg-daylight hover:bg-elev",
                 )}
               >
-                <span className="block text-sm font-semibold">{p.label}</span>
+                <span className="block text-sm font-semibold">
+                  {t.presets[p.id as keyof typeof t.presets] ?? p.label}
+                </span>
                 <span className="block text-[12px] text-fg/70 tabular-nums">
                   {p.width} × {p.height}
                 </span>
@@ -193,7 +200,7 @@ function NewCanvasForm({ atLimit, onDone }: { atLimit: boolean; onDone: () => vo
 
         <div className="mt-3 flex items-end gap-2">
           <div className="flex-1">
-            <Label htmlFor={ids.w}>Width (px)</Label>
+            <Label htmlFor={ids.w}>{t.width}</Label>
             <Input
               id={ids.w}
               inputMode="numeric"
@@ -213,14 +220,14 @@ function NewCanvasForm({ atLimit, onDone }: { atLimit: boolean; onDone: () => vo
             type="button"
             variant="ghost"
             size="md"
-            aria-label="Swap width and height"
+            aria-label={t.swap}
             onClick={swap}
             className="px-2.5"
           >
             <ArrowLeftRight size={16} />
           </Button>
           <div className="flex-1">
-            <Label htmlFor={ids.h}>Height (px)</Label>
+            <Label htmlFor={ids.h}>{t.height}</Label>
             <Input
               id={ids.h}
               inputMode="numeric"
@@ -241,13 +248,17 @@ function NewCanvasForm({ atLimit, onDone }: { atLimit: boolean; onDone: () => vo
           {fieldErrors.canvasWidth ?? fieldErrors.canvasHeight}
         </FieldError>
         <p className="mt-1.5 text-[12px] text-dim">
-          {CANVAS_MIN_SIDE}–{CANVAS_MAX_SIDE} px per side, up to {CANVAS_MAX_PIXELS / 1_000_000} MP
-          · this canvas is {megapixels.toFixed(1)} MP
+          {format(t.sizeHint, {
+            min: CANVAS_MIN_SIDE,
+            max: CANVAS_MAX_SIDE,
+            maxMp: CANVAS_MAX_PIXELS / 1_000_000,
+            mp: megapixels.toFixed(1),
+          })}
         </p>
       </fieldset>
 
       <fieldset>
-        <legend className="mb-1.5 text-[13px] font-medium text-dim">Background</legend>
+        <legend className="mb-1.5 text-[13px] font-medium text-dim">{t.background}</legend>
         <div className="flex gap-4">
           <div
             aria-hidden
@@ -266,7 +277,7 @@ function NewCanvasForm({ atLimit, onDone }: { atLimit: boolean; onDone: () => vo
             <div
               className="flex flex-wrap items-center gap-2"
               role="radiogroup"
-              aria-label="Background color"
+              aria-label={t.backgroundColor}
             >
               {BACKGROUND_SWATCHES.map((c) => (
                 <button
@@ -287,7 +298,7 @@ function NewCanvasForm({ atLimit, onDone }: { atLimit: boolean; onDone: () => vo
                 />
               ))}
               <label className="relative size-8 cursor-pointer overflow-hidden rounded-full bg-[conic-gradient(red,yellow,lime,cyan,blue,magenta,red)] ring-2 ring-midnight/10">
-                <span className="sr-only">Custom color</span>
+                <span className="sr-only">{t.customColor}</span>
                 <input
                   type="color"
                   value={color}
@@ -299,7 +310,7 @@ function NewCanvasForm({ atLimit, onDone }: { atLimit: boolean; onDone: () => vo
             </div>
             <div className="flex items-center gap-2">
               <Label htmlFor={ids.color} className="mb-0 shrink-0">
-                Hex
+                {t.hex}
               </Label>
               <Input
                 id={ids.color}
@@ -313,7 +324,7 @@ function NewCanvasForm({ atLimit, onDone }: { atLimit: boolean; onDone: () => vo
             </div>
             <FieldError id={`${ids.color}-e`}>{fieldErrors.backgroundColor}</FieldError>
             <label className="flex cursor-pointer items-center justify-between gap-3 text-sm font-semibold">
-              <span>Transparent background</span>
+              <span>{t.transparent}</span>
               <Switch.Root
                 checked={transparent}
                 onCheckedChange={setTransparent}
@@ -332,17 +343,17 @@ function NewCanvasForm({ atLimit, onDone }: { atLimit: boolean; onDone: () => vo
           id={ids.err}
           className="rounded-2xl bg-tangerine/20 p-4 text-sm font-medium"
         >
-          {serverError ?? limitHint ?? "You've reached your canvas limit."}
+          {serverError ?? limitHint ?? t.atLimit}
         </p>
       )}
 
       <div className="flex flex-col-reverse gap-2 pt-1 sm:flex-row sm:justify-end">
         <Button type="button" variant="ghost" onClick={onDone}>
-          Cancel
+          {copy.t.common.cancel}
         </Button>
         <Button type="submit" disabled={!parsed.success || atLimit || create.isPending}>
           {create.isPending && <Spinner size={16} />}
-          Create canvas
+          {t.create}
         </Button>
       </div>
     </form>

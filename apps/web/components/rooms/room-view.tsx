@@ -1,7 +1,7 @@
 "use client";
 
 import { PlayAgain } from "@/components/games/game-room";
-import Link from "next/link";
+import Link from "@/components/i18n/link";
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { DropdownMenu } from "radix-ui";
@@ -38,7 +38,7 @@ import { assignedCanvas, canvasIndexFor } from "@/lib/rooms/schedule";
 import type { RoomDTO, RoomParticipantDTO } from "@/lib/rooms/schemas";
 import { cn } from "@/lib/utils";
 import { LostArt } from "@/components/lost-art";
-import { MODE_COPY } from "./mode-art";
+import { MODE_TINT } from "./mode-art";
 import { WaitingRoom } from "./waiting-room";
 import { GameRoom } from "@/components/games/game-room";
 import { isGameMode } from "@/lib/rooms/constants";
@@ -1428,7 +1428,7 @@ function RoomGallery({
         >
           <ArrowLeft size={16} aria-hidden /> Your canvases
         </Link>
-        <div className={cn("mt-4 rounded-slab px-6 py-8 sm:px-10", MODE_COPY[room.mode].bg)}>
+        <div className={cn("mt-4 rounded-slab px-6 py-8 sm:px-10", MODE_TINT[room.mode])}>
           <p className="text-[13px] font-semibold">{room.name}</p>
           <h1 className={headingClasses("page", "mt-1")}>
             {room.mode === "relay" ? "That's a wrap!" : "Room ended"}

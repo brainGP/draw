@@ -1,19 +1,25 @@
-import Link from "next/link";
+import Link from "@/components/i18n/link";
 import type { ReactNode } from "react";
 import { BackHome } from "@/components/back-home";
+import { LanguageSwitcher } from "@/components/i18n/language-switcher";
 import { Brand } from "@/components/brand";
 import { PageTransition } from "@/components/page-transition";
 import { cardClasses } from "@/components/ui/card";
 import { Eyebrow, headingClasses, textClasses } from "@/components/ui/typography";
 import { contactEmail, LEGAL_LINKS, LEGAL_UPDATED } from "@/lib/site/legal";
 import { cn } from "@/lib/utils";
+import { getLocale, getMessages } from "@/lib/i18n/server";
 
 /**
  * The privacy policy, terms, refund policy and data-deletion pages: one readable column on
  * a card, the brand on top and links between them at the bottom. Text styles come from the shared
  * typography; `prose` rules below only space out headings, paragraphs and lists.
+ *
+ * The policies themselves are English only (a translation would need the owner's legal
+ * review first): on other languages' pages the frame is translated, a notice says the text is
+ * in English, and the article is marked lang="en" for screen readers and search engines.
  */
-export function LegalPage({
+export async function LegalPage({
   eyebrow,
   title,
   intro,
@@ -24,6 +30,7 @@ export function LegalPage({
   intro: ReactNode;
   children: ReactNode;
 }) {
+  const [locale, t] = await Promise.all([getLocale(), getMessages()]);
   return (
     <PageTransition>
       <div className="flex min-h-dvh flex-col bg-daylight">
@@ -32,7 +39,16 @@ export function LegalPage({
           <BackHome />
         </header>
         <main className="mx-auto w-full max-w-3xl flex-1 px-3 pb-12 sm:px-5">
-          <article className={cardClasses({ className: "settle-in p-6 sm:p-10" })}>
+          {locale !== "en" && (
+            <p
+              role="note"
+              className="mb-3 rounded-panel bg-sunshine/40 px-5 py-3 text-[15px] font-medium"
+              data-testid="legal-english-only"
+            >
+              {t.legal.englishOnly}
+            </p>
+          )}
+          <article lang="en" className={cardClasses({ className: "settle-in p-6 sm:p-10" })}>
             <Eyebrow>{eyebrow}</Eyebrow>
             <h1 className={headingClasses("page", "mt-2")}>{title}</h1>
             <p className={textClasses({ size: "sm", className: "mt-2" })}>
@@ -60,21 +76,34 @@ export function LegalPage({
   );
 }
 
-export function LegalFooter({ className, home = true }: { className?: string; home?: boolean }) {
+export async function LegalFooter({
+  className,
+  home = true,
+}: {
+  className?: string;
+  home?: boolean;
+}) {
+  const t = await getMessages();
   return (
-    <footer className={cn("mx-auto w-full max-w-3xl px-5 py-8 text-sm text-dim", className)}>
-      <nav aria-label="Legal" className="flex flex-wrap gap-x-5 gap-y-2">
+    <footer
+      className={cn(
+        "mx-auto flex w-full max-w-3xl flex-wrap items-center justify-between gap-4 px-5 py-8 text-sm text-dim",
+        className,
+      )}
+    >
+      <nav aria-label={t.common.legalNav} className="flex flex-wrap gap-x-5 gap-y-2">
         {home && (
           <Link href="/" className="font-semibold hover:text-fg">
-            Home
+            {t.common.home}
           </Link>
         )}
         {LEGAL_LINKS.map((l) => (
           <Link key={l.href} href={l.href} className="font-semibold hover:text-fg">
-            {l.label}
+            {t.legalLinks[l.key]}
           </Link>
         ))}
       </nav>
+      <LanguageSwitcher />
     </footer>
   );
 }

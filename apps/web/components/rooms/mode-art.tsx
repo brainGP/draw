@@ -614,44 +614,15 @@ export function ModeArt({ mode, className }: { mode: RoomMode; className?: strin
   );
 }
 
-export const MODE_COPY: Record<
-  RoomMode,
-  {
-    title: string;
-    blurb: string;
-    /** A soft tint for surfaces about this mode (illustration tiles, headers). */
-    bg: string;
-  }
-> = {
-  shared: {
-    title: "Together",
-    blurb: "One canvas. Everyone draws on it at the same time.",
-    bg: "bg-sky/20",
-  },
-  "side-by-side": {
-    title: "Side by side",
-    blurb: "Everyone gets their own canvas and watches the others draw live.",
-    bg: "bg-grass/20",
-  },
-  relay: {
-    title: "Relay game",
-    blurb: "One canvas each. When the timer rings, canvases swap and you add to a friend's.",
-    bg: "bg-bubblegum/20",
-  },
-  battle: {
-    title: "Draw Battle",
-    blurb: "Everyone draws the same theme against the clock, then rates each other's drawings.",
-    bg: "bg-sunshine/25",
-  },
-  impostor: {
-    title: "Impostor",
-    blurb: "One stroke each on a shared drawing. One of you doesn't know the word. Find them!",
-    bg: "bg-tangerine/20",
-  },
-  telephone: {
-    title: "Telephone",
-    blurb:
-      "Write a sentence, draw a friend's, guess another's drawing. Then watch it all go wrong.",
-    bg: "bg-sky/25",
-  },
+/**
+ * A soft tint for surfaces about each mode (illustration tiles, headers). The modes' names and
+ * blurbs are translated: `useMessages().modes[mode]`.
+ */
+export const MODE_TINT: Record<RoomMode, string> = {
+  shared: "bg-sky/20",
+  "side-by-side": "bg-grass/20",
+  relay: "bg-bubblegum/20",
+  battle: "bg-sunshine/25",
+  impostor: "bg-tangerine/20",
+  telephone: "bg-sky/25",
 };

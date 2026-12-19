@@ -1,4 +1,4 @@
-import Link from "next/link";
+import Link from "@/components/i18n/link";
 import { SignInButtons } from "@/components/sign-in-buttons";
 import { enabledProviders } from "@/lib/auth/providers";
 import { BackHome } from "@/components/back-home";
@@ -8,12 +8,16 @@ import { headingClasses } from "@/components/ui/typography";
 import { cardClasses } from "@/components/ui/card";
 import { previewRoomCode } from "@/lib/site/invite";
 import { formatRoomCode } from "@/lib/rooms/codes";
+import { rich } from "@/lib/i18n/rich";
+import { localizePath } from "@/lib/i18n/paths";
+import { getLocale, getMessages } from "@/lib/i18n/server";
 
 /**
  * /room/CODE for someone who isn't signed in (a friend opening the invite, or a link
  * preview bot). Only the URL code is shown; the room is looked up only after sign-in.
  */
-export function InviteSignIn({ code }: { code: string }) {
+export async function InviteSignIn({ code }: { code: string }) {
+  const t = await getMessages();
   const inviteCode = previewRoomCode(code);
   return (
     <main className="flex min-h-dvh flex-col bg-daylight">
@@ -35,16 +39,15 @@ export function InviteSignIn({ code }: { code: string }) {
           </div>
           <div className="p-8" data-testid="invite-sign-in">
             <p className="inline-flex rounded-full bg-sunshine px-3 py-1 text-[13px] font-semibold">
-              You&apos;re invited
+              {t.invite.badge}
             </p>
-            <h1 className={headingClasses("page", "mt-3")}>Come draw together!</h1>
-            <p className="mt-2 text-[15px] text-dim">
-              Open this invitation with your account. Room availability and any joining requirements
-              are checked after sign-in.
-            </p>
+            <h1 className={headingClasses("page", "mt-3")}>{t.invite.heading}</h1>
+            <p className="mt-2 text-[15px] text-dim">{t.invite.lead}</p>
             {inviteCode && (
               <div className="mt-5 rounded-panel bg-daylight p-4 text-center">
-                <p className="text-xs font-semibold tracking-wider text-dim uppercase">Room code</p>
+                <p className="text-xs font-semibold tracking-wider text-dim uppercase">
+                  {t.invite.roomCode}
+                </p>
                 <p
                   className="mt-1 font-mono text-2xl font-bold tracking-widest text-midnight"
                   data-testid="invite-code"
@@ -57,18 +60,20 @@ export function InviteSignIn({ code }: { code: string }) {
               href="/draw-together"
               className="mt-4 inline-block text-sm font-semibold underline underline-offset-4"
             >
-              How invitations work
+              {t.invite.howItWorks}
             </Link>
             <SignInButtons
               providers={enabledProviders()}
-              callbackUrl={`/room/${encodeURIComponent(code)}`}
+              callbackUrl={localizePath(`/room/${encodeURIComponent(code)}`, await getLocale())}
             />
             <p className="mt-5 text-[13px] text-dim">
-              We use your name, email and picture only to show who&apos;s drawing (
-              <Link href="/privacy" className="font-semibold underline underline-offset-2">
-                Privacy
-              </Link>
-              ).
+              {rich(t.invite.privacy, {
+                privacy: (c) => (
+                  <Link href="/privacy" className="font-semibold underline underline-offset-2">
+                    {c}
+                  </Link>
+                ),
+              })}
             </p>
           </div>
         </div>

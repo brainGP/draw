@@ -1,7 +1,7 @@
 "use client";
 
-import { BANNER_BADGES } from "@/lib/site/badges";
-import { usePathname, useRouter, useSearchParams } from "next/navigation";
+import { usePathname, useSearchParams } from "next/navigation";
+import { useRouter } from "@/lib/i18n/navigation";
 import { useEffect, useRef, useState } from "react";
 import {
   FolderOpen,
@@ -36,6 +36,9 @@ import { CanvasTogether } from "@/components/rooms/draw-together";
 import { useDebounced } from "@/lib/use-debounced";
 import { useHydrated } from "@/lib/use-hydrated";
 import { usePref } from "@/lib/use-pref";
+import { useLocale, useMessages } from "@/lib/i18n/client";
+import { INTL_LOCALES } from "@/lib/i18n/config";
+import { format } from "@/lib/i18n/format";
 import { PageBanner } from "@/components/page-banner";
 
 import { PROJECT_GRID, ProjectGridSkeleton } from "./canvases-skeleton";
@@ -50,10 +53,13 @@ import { headingClasses } from "@/components/ui/typography";
 type View = "home" | "shared" | "trash";
 type Layout = "grid" | "list";
 
-const VIEW_META: Record<View, { title: string; scope: ProjectScope }> = {
-  home: { title: "All canvases", scope: "all" },
-  shared: { title: "Shared with me", scope: "shared" },
-  trash: { title: "Recently deleted", scope: "trash" },
+const VIEW_META: Record<
+  View,
+  { title: "allCanvases" | "sharedWithMe" | "recentlyDeleted"; scope: ProjectScope }
+> = {
+  home: { title: "allCanvases", scope: "all" },
+  shared: { title: "sharedWithMe", scope: "shared" },
+  trash: { title: "recentlyDeleted", scope: "trash" },
 };
 
 /* -------------------------------------------------------------- the view */
@@ -71,6 +77,10 @@ export function CanvasesView({
   const pathname = usePathname();
   const params = useSearchParams();
   const toast = useToast();
+  const locale = useLocale();
+  const m_ = useMessages();
+  const t = m_.canvases;
+  const copy = { locale, t: m_ };
 
   const viewParam = params.get("view");
   const view: View = viewParam === "shared" || viewParam === "trash" ? viewParam : "home";
@@ -128,11 +138,15 @@ export function CanvasesView({
       const until = d.keptUntil ? new Date(d.keptUntil) : null;
       const day =
         until && Number.isFinite(until.getTime())
-          ? until.toLocaleDateString(undefined, { day: "numeric", month: "long", year: "numeric" })
+          ? until.toLocaleDateString(INTL_LOCALES[locale], {
+              day: "numeric",
+              month: "long",
+              year: "numeric",
+            })
           : undefined;
-      return toast.error(restoreBlockedMessage(d.used, d.limit, day));
+      return toast.error(restoreBlockedMessage(d.used, d.limit, day, copy));
     }
-    return fail(err, "Could not restore the canvas");
+    return fail(err, t.restoreFailed);
   };
 
   const setNewOpen = (open: boolean) => {
@@ -154,19 +168,19 @@ export function CanvasesView({
         return setConfirm({ kind: action, project });
       case "duplicate":
         try {
-          const { project: copy } = await duplicateM.mutateAsync(project.id);
-          toast.success(`Duplicated as "${copy.name}"`, {
-            label: "Open",
-            onClick: () => router.push(`/canvas/${copy.id}`),
+          const { project: dup } = await duplicateM.mutateAsync(project.id);
+          toast.success(format(t.duplicated, { name: dup.name }), {
+            label: t.open,
+            onClick: () => router.push(`/canvas/${dup.id}`),
           });
         } catch (err) {
-          fail(err, "Could not duplicate the canvas");
+          fail(err, t.duplicateFailed);
         }
         return;
       case "restore":
         try {
           await restoreM.mutateAsync(project.id);
-          toast.success(`Restored "${project.name}"`);
+          toast.success(format(t.restored, { name: project.name }));
         } catch (err) {
           failRestore(err);
         }
@@ -180,17 +194,17 @@ export function CanvasesView({
     try {
       if (kind === "delete") {
         await deleteM.mutateAsync(project.id);
-        toast.success(`Moved "${project.name}" to Recently deleted`, {
-          label: "Undo",
+        toast.success(format(t.movedToTrash, { name: project.name }), {
+          label: t.undo,
           onClick: () => restoreM.mutateAsync(project.id).catch(failRestore),
         });
       } else {
         await purgeM.mutateAsync(project.id);
-        toast.success(`Deleted "${project.name}" forever`);
+        toast.success(format(t.deletedForever, { name: project.name }));
       }
       setConfirm(null);
     } catch (err) {
-      fail(err, "Could not delete the canvas");
+      fail(err, t.deleteFailed);
     }
   }
 
@@ -215,10 +229,12 @@ export function CanvasesView({
         <PageBanner
           color="bg-grass"
           motif="ribbon"
-          badge={BANNER_BADGES.home}
-          title={firstName ? `Welcome back, ${firstName}` : "Welcome back"}
+          badge={m_.badges.home}
+          title={firstName ? format(t.welcomeBackName, { name: firstName }) : t.welcomeBack}
           subtitle={
-            hydrated && quota.data ? `${quota.data.used} of ${quota.data.limit} canvases used` : " "
+            hydrated && quota.data
+              ? format(t.used, { used: quota.data.used, limit: quota.data.limit })
+              : " "
           }
           subtitleTestId="quota-summary"
           action={
@@ -228,12 +244,12 @@ export function CanvasesView({
               disabled={atLimit}
               title={
                 atLimit && quota.data
-                  ? (canvasLimitHint(quota.data.used, quota.data.limit) ?? undefined)
+                  ? (canvasLimitHint(quota.data.used, quota.data.limit, copy) ?? undefined)
                   : undefined
               }
               className="relative hidden sm:inline-flex lg:hidden"
             >
-              <Plus size={18} aria-hidden /> New canvas
+              <Plus size={18} aria-hidden /> {t.newCanvas}
             </Button>
           }
         />
@@ -241,14 +257,18 @@ export function CanvasesView({
         <PageBanner
           color={view === "shared" ? "bg-sky" : "bg-bubblegum"}
           motif={view === "shared" ? "loop" : "zigzag"}
-          badge={view === "shared" ? BANNER_BADGES.shared : BANNER_BADGES.trash}
-          title={VIEW_META[view].title}
+          badge={view === "shared" ? m_.badges.shared : m_.badges.trash}
+          title={t[VIEW_META[view].title]}
           subtitle={
             view === "shared"
-              ? "Canvases people shared with you, and your friends' drawings from rooms you joined: one card per room."
+              ? t.sharedLead
               : atLimit && quota.data
-                ? `Deleted canvases stay here for at least ${TRASH_KEEP_DAYS} days, then they are deleted for good. Restoring one needs a free canvas slot, and you're using ${quota.data.used} of ${quota.data.limit}.`
-                : `Deleted canvases stay here for ${TRASH_KEEP_DAYS} days, then they are deleted for good. Restore one to keep it.`
+                ? format(t.trashLeadFull, {
+                    days: TRASH_KEEP_DAYS,
+                    used: quota.data.used,
+                    limit: quota.data.limit,
+                  })
+                : format(t.trashLead, { days: TRASH_KEEP_DAYS })
           }
         />
       )}
@@ -259,7 +279,7 @@ export function CanvasesView({
       {showRecent && recentItems.length > 0 && items.length > 4 && (
         <section aria-labelledby="recent-h" className="mt-8">
           <h2 id="recent-h" className={headingClasses("title", "mb-4 px-2")}>
-            Recently opened
+            {t.recentlyOpened}
           </h2>
           <div className="grid grid-cols-2 gap-3 md:grid-cols-4 lg:gap-4">
             {recentItems.map((p, i) => (
@@ -273,7 +293,7 @@ export function CanvasesView({
       <section aria-labelledby="all-h" className="mt-8">
         <div className="mb-4 flex flex-wrap items-center gap-2">
           <h2 id="all-h" className={headingClasses("title", "mr-auto px-2")}>
-            {view === "home" ? "All canvases" : "Canvases"}
+            {view === "home" ? t.allCanvases : t.canvasesHeading}
           </h2>
           <div className="relative order-last w-full sm:order-none sm:w-64">
             <Search
@@ -286,15 +306,15 @@ export function CanvasesView({
               type="search"
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              placeholder="Search canvases"
-              aria-label="Search canvases"
+              placeholder={t.search}
+              aria-label={t.search}
               maxLength={100}
               className="h-11 w-full rounded-full border-2 border-transparent bg-paper pr-9 pl-10 text-sm placeholder:text-dim focus:border-midnight focus:outline-none [&::-webkit-search-cancel-button]:hidden"
             />
             {search && (
               <button
                 type="button"
-                aria-label="Clear search"
+                aria-label={t.clearSearch}
                 onClick={() => setSearch("")}
                 className="absolute top-1/2 right-2 -translate-y-1/2 rounded p-0.5 text-dim hover:text-fg"
               >
@@ -303,11 +323,11 @@ export function CanvasesView({
             )}
           </div>
           <SortMenu value={sort} onChange={setSort} />
-          <div role="group" aria-label="Layout" className="flex rounded-full bg-paper p-1">
+          <div role="group" aria-label={t.layout} className="flex rounded-full bg-paper p-1">
             {(
               [
-                ["grid", LayoutGrid, "Grid view"],
-                ["list", List, "List view"],
+                ["grid", LayoutGrid, t.gridView],
+                ["list", List, t.listView],
               ] as const
             ).map(([value, Icon, label]) => (
               <button
@@ -333,15 +353,11 @@ export function CanvasesView({
         ) : list.isError ? (
           <StateBox
             icon={<RefreshCw size={22} />}
-            title="Couldn't load your canvases"
-            body={
-              list.error instanceof ApiError
-                ? list.error.message
-                : "Check your connection and try again."
-            }
+            title={t.loadFailed}
+            body={list.error instanceof ApiError ? list.error.message : t.checkConnection}
             action={
               <Button variant="secondary" onClick={() => list.refetch()}>
-                Try again
+                {m_.common.tryAgain}
               </Button>
             }
           />
@@ -357,11 +373,11 @@ export function CanvasesView({
           <div className={cardClasses({ padding: "sm", className: "settle-in overflow-hidden" })}>
             <div className="hidden items-center gap-4 px-3 py-3 text-[12px] font-medium text-dim sm:flex">
               <span className="w-20 shrink-0" />
-              <span className="flex-1">Name</span>
-              <span className="hidden w-36 md:block">Owner</span>
-              <span className="w-40">Last modified</span>
-              <span className="hidden w-28 lg:block">Created</span>
-              <span className="hidden w-24 xl:block">Size</span>
+              <span className="flex-1">{t.columns.name}</span>
+              <span className="hidden w-36 md:block">{t.columns.owner}</span>
+              <span className="w-40">{t.columns.modified}</span>
+              <span className="hidden w-28 lg:block">{t.columns.created}</span>
+              <span className="hidden w-24 xl:block">{t.columns.size}</span>
               <span className="w-8" />
             </div>
             <ul data-testid="project-list">
@@ -380,7 +396,7 @@ export function CanvasesView({
               disabled={list.isFetchingNextPage}
             >
               {list.isFetchingNextPage && <Spinner size={16} />}
-              Load more
+              {t.loadMore}
             </Button>
           </div>
         )}
@@ -392,7 +408,7 @@ export function CanvasesView({
           type="button"
           onClick={() => setNewOpen(true)}
           disabled={atLimit}
-          aria-label="New canvas"
+          aria-label={t.newCanvas}
           className="fixed right-5 bottom-[max(1.25rem,env(safe-area-inset-bottom))] z-20 flex size-16 items-center justify-center rounded-full bg-sunshine text-midnight ring-4 ring-paper transition-transform active:scale-95 disabled:opacity-50 sm:hidden"
         >
           <Plus size={24} />
@@ -406,22 +422,22 @@ export function CanvasesView({
         onRename={async (id, name) => {
           try {
             await renameM.mutateAsync({ id, name });
-            toast.success("Renamed");
+            toast.success(t.renamed);
           } catch (err) {
-            fail(err, "Could not rename the canvas");
+            fail(err, t.renameFailed);
             throw err;
           }
         }}
       />
       <ConfirmDialog
         open={Boolean(confirm)}
-        title={confirm?.kind === "purge" ? "Delete forever?" : "Delete canvas?"}
+        title={confirm?.kind === "purge" ? t.purgeTitle : t.deleteTitle}
         description={
           confirm?.kind === "purge"
-            ? `"${confirm.project.name}" will be permanently deleted, with its artwork (online and on this device). This can't be undone.`
-            : `"${confirm?.project.name}" will move to Recently deleted. You can restore it from there.`
+            ? format(t.purgeText, { name: confirm.project.name })
+            : format(t.deleteText, { name: confirm?.project.name ?? "" })
         }
-        confirmLabel={confirm?.kind === "purge" ? "Delete forever" : "Delete"}
+        confirmLabel={confirm?.kind === "purge" ? t.purge : m_.common.delete}
         danger
         busy={deleteM.isPending || purgeM.isPending}
         onConfirm={runConfirm}
@@ -475,41 +491,30 @@ function EmptyState({
   onCreate: () => void;
   atLimit: boolean;
 }) {
+  const t = useMessages().canvases;
   if (query) {
     return (
       <StateBox
         icon={<Search size={22} />}
-        title={`No canvases match "${query}"`}
-        body="Try a different name or clear the search."
+        title={format(t.noMatch, { query })}
+        body={t.noMatchText}
       />
     );
   }
   if (view === "shared") {
-    return (
-      <StateBox
-        icon={<Users size={22} />}
-        title="Nothing shared with you yet"
-        body="Canvases people invite you to, and your friends' drawings from rooms you join, appear here."
-      />
-    );
+    return <StateBox icon={<Users size={22} />} title={t.sharedEmpty} body={t.sharedEmptyText} />;
   }
   if (view === "trash") {
-    return (
-      <StateBox
-        icon={<Trash2 size={22} />}
-        title="Nothing here"
-        body="Deleted canvases appear here."
-      />
-    );
+    return <StateBox icon={<Trash2 size={22} />} title={t.trashEmpty} body={t.trashEmptyText} />;
   }
   return (
     <StateBox
       icon={<FolderOpen size={22} />}
-      title="Start your first canvas"
-      body="Pick a size and background, and you're ready to paint."
+      title={t.firstCanvas}
+      body={t.firstCanvasText}
       action={
         <Button onClick={onCreate} disabled={atLimit}>
-          <Plus size={16} aria-hidden /> New canvas
+          <Plus size={16} aria-hidden /> {t.newCanvas}
         </Button>
       }
     />

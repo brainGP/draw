@@ -1,4 +1,4 @@
-import Link from "next/link";
+import Link from "@/components/i18n/link";
 import { SITE_NAME } from "@/lib/site/url";
 import { BrandMark } from "@/components/brand-mark";
 

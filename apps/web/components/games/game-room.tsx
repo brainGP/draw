@@ -1,7 +1,7 @@
 "use client";
 
 import { TimelapseButton, timelapseArtists } from "@/components/rooms/timelapse";
-import Link from "next/link";
+import Link from "@/components/i18n/link";
 import { useCallback, useEffect, useState } from "react";
 import { Check, Handshake, RotateCcw, Star, Timer, Trophy, X } from "lucide-react";
 import { buttonClasses } from "@/components/ui/button";
@@ -12,7 +12,8 @@ import type { RoomConnection, RoomSnapshot } from "@/lib/rooms/connection";
 import type { RoomDTO, RoomParticipantDTO } from "@/lib/rooms/schemas";
 import { cn } from "@/lib/utils";
 import type { Tone } from "@/lib/games/outcome";
-import { MODE_COPY, ModeArt } from "@/components/rooms/mode-art";
+import { MODE_TINT, ModeArt } from "@/components/rooms/mode-art";
+import { useMessages } from "@/lib/i18n/client";
 import { fmtClock, MiniCanvas, RoomBar, useNow, type Me } from "@/components/rooms/room-view";
 import { BattleRoom } from "./battle-room";
 import { ImpostorRoom } from "./impostor-room";
@@ -156,17 +157,18 @@ export function GameScreen({
 
 /** The game's name and sticker, small, for the top of a game card. */
 export function GameTag({ room }: { room: RoomDTO }) {
+  const modes = useMessages().modes;
   return (
     <p
       className={cn(
         "inline-flex items-center gap-2 rounded-full py-1 pr-3 pl-1 text-[13px] font-bold",
-        MODE_COPY[room.mode].bg,
+        MODE_TINT[room.mode],
       )}
     >
       <span className="w-9">
         <ModeArt mode={room.mode} />
       </span>
-      {MODE_COPY[room.mode].title}
+      {modes[room.mode].title}
     </p>
   );
 }

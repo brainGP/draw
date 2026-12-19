@@ -1,6 +1,10 @@
 import type { NextConfig } from "next";
 import { realtimeOrigin, securityHeaders } from "./lib/security/headers";
 import { NOINDEX_PATHS } from "./lib/site/crawl";
+import { LOCALE_PATTERN } from "./lib/i18n/config";
+
+// Pages live under /<locale>/… (app/[locale]); unprefixed addresses only redirect (proxy.ts).
+const localized = (path: string) => `/:locale(${LOCALE_PATTERN})${path}`;
 
 // Helmet-style security headers, CSP included (lib/security/headers.ts). The realtime
 // service (REALTIME_URL, set at build time) is the one other host the page may connect to.
@@ -40,15 +44,21 @@ const nextConfig: NextConfig = {
     },
   },
   // The canvases home moved from /lobby to /canvas: old links and bookmarks keep working.
+  // (Unprefixed /canvas then gets the visitor's language from proxy.ts.)
   async redirects() {
-    return [{ source: "/lobby", destination: "/canvas", permanent: true }];
+    return [
+      { source: "/lobby", destination: "/canvas", permanent: true },
+      { source: localized("/lobby"), destination: "/:locale/canvas", permanent: true },
+    ];
   },
   async headers() {
     return [
       { source: "/:path*", headers },
       { source: "/pay", headers: checkoutHeaders },
-      // Kept out of search results even when a crawler only sees a redirect (lib/site/url.ts).
-      ...NOINDEX_PATHS.map((p) => ({
+      { source: localized("/pay"), headers: checkoutHeaders },
+      // Kept out of search results even when a crawler only sees a redirect (lib/site/url.ts),
+      // at the old address and in every language.
+      ...NOINDEX_PATHS.flatMap((p) => [p, localized(p)]).map((p) => ({
         source: `${p}/:path*`,
         headers: [{ key: "X-Robots-Tag", value: "noindex, nofollow" }],
       })),

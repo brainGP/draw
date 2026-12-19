@@ -1,7 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import Link from "next/link";
+import Link from "@/components/i18n/link";
 import { usePlanFeatures } from "@/lib/billing/use-features";
 import { exportScale } from "@/lib/billing/export-policy";
 import { Check, Download } from "lucide-react";

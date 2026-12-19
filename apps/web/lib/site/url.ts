@@ -1,3 +1,5 @@
+import { LOCALES } from "@/lib/i18n/config";
+
 /**
  * The site's public address, for canonical links, sitemaps and link previews.
  * Production uses the canonical public brand domain, even on a legacy Vercel alias.
@@ -30,5 +32,8 @@ export function siteUrl(env: Record<string, string | undefined> = process.env): 
 export const SITE_NAME = "CanvasTogether";
 export { SEO_DESCRIPTION as SITE_DESCRIPTION } from "./seo";
 
-/** Paths crawlers have no reason to fetch at all: the API and developer pages. */
-export const PRIVATE_PATHS = ["/api/", "/dev/"];
+/**
+ * Paths crawlers have no reason to fetch at all: the API and developer pages (in every
+ * language too: /en/dev/…).
+ */
+export const PRIVATE_PATHS = ["/api/", "/dev/", ...LOCALES.map((l) => `/${l}/dev/`)];

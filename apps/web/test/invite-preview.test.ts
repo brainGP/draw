@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { inviteMetadata, previewRoomCode } from "@/lib/site/invite";
 import sitemap from "@/app/sitemap";
+import { LOCALES } from "@/lib/i18n/config";
 import { GET } from "@/app/og/invite/route";
 
 const image = vi.hoisted(() => ({ render: vi.fn() }));
@@ -38,13 +39,22 @@ describe("private room invitation previews", () => {
       referrer: "no-referrer",
       openGraph: {
         title: "Room K7MQ-2XDP · CanvasTogether",
-        url: "https://canvastogether.com/room/K7MQ2XDP",
+        url: "https://canvastogether.com/en/room/K7MQ2XDP",
         images: [{ url: "/og/invite?code=K7MQ2XDP" }],
       },
       twitter: { images: ["/og/invite?code=K7MQ2XDP"] },
     });
     expect(JSON.stringify(metadata)).not.toMatch(/hostId|participants|passcode/);
     expect(JSON.stringify(inviteMetadata("ABCD2345"))).not.toContain("K7MQ2XDP");
+  });
+  it("speaks the reader's language and links the invitation in it", () => {
+    vi.stubEnv("VERCEL_ENV", "production");
+    const metadata = inviteMetadata("k7mq-2xdp", "mn");
+    expect(metadata.title).toEqual({ absolute: "Өрөө K7MQ-2XDP · CanvasTogether" });
+    expect(metadata.openGraph).toMatchObject({
+      url: "https://canvastogether.com/mn/room/K7MQ2XDP",
+      locale: "mn_MN",
+    });
   });
   it("falls back without reflecting invalid input or implying an existing open room", () => {
     const metadata = inviteMetadata("<private-title>");
@@ -77,12 +87,13 @@ describe("public sitemap", () => {
     vi.stubEnv("VERCEL_ENV", "production");
     const urls = sitemap().map((entry) => entry.url);
     expect(urls).toEqual([
-      "https://canvastogether.com/",
-      "https://canvastogether.com/draw-together",
-      "https://canvastogether.com/data-deletion",
-      "https://canvastogether.com/privacy",
-      "https://canvastogether.com/terms",
-      "https://canvastogether.com/refund",
+      ...LOCALES.map((l) => `https://canvastogether.com/${l}`),
+      ...LOCALES.map((l) => `https://canvastogether.com/${l}/draw-together`),
+      // English only (legal text): one address each.
+      "https://canvastogether.com/en/data-deletion",
+      "https://canvastogether.com/en/privacy",
+      "https://canvastogether.com/en/terms",
+      "https://canvastogether.com/en/refund",
     ]);
     expect(urls.map((url) => new URL(url).pathname).join(" ")).not.toMatch(
       /\/room\/|\/api\/|\/canvas|\/login|\/settings/,

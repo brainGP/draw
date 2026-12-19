@@ -1,0 +1,66 @@
+import { expect, test } from "./fixtures";
+
+/** English and Mongolian: addresses, the language switch, and pages that follow it. */
+
+test("old addresses go to the browser's language, and the choice is remembered", async ({
+  browser,
+}) => {
+  const ctx = await browser.newContext({ locale: "mn-MN" });
+  const page = await ctx.newPage();
+  await page.goto("/");
+  await expect(page).toHaveURL((u) => u.pathname === "/mn");
+  await expect(page.locator("html")).toHaveAttribute("lang", "mn");
+  await expect(page.getByRole("heading", { level: 1 })).toHaveText("Хамтдаа онлайнаар зурцгаая.");
+  await expect(page.locator('link[rel="alternate"][hreflang="en"]')).toHaveAttribute(
+    "href",
+    /\/en$/,
+  );
+
+  // Switch to English: the same page, and the next unprefixed visit stays English.
+  await page.getByTestId("switch-locale-en").click();
+  await expect(page).toHaveURL((u) => u.pathname === "/en");
+  await expect(page.locator("html")).toHaveAttribute("lang", "en");
+  await page.goto("/login");
+  await expect(page).toHaveURL((u) => u.pathname === "/en/login");
+  await ctx.close();
+});
+
+test("signed-out visitors land on sign-in in their language and come back after", async ({
+  page,
+}) => {
+  await page.goto("/mn/canvas?view=trash");
+  await expect(page).toHaveURL(
+    (u) =>
+      u.pathname === "/mn/login" && u.searchParams.get("callbackUrl") === "/mn/canvas?view=trash",
+  );
+  await expect(page.getByRole("heading", { name: "Сайн байна уу!" })).toBeVisible();
+});
+
+test("the canvases page and its dialogs follow the language", async ({
+  page,
+  makeUser,
+  signIn,
+}) => {
+  const user = await makeUser("Mongolian Reader");
+  await signIn(page, user);
+  await page.goto("/mn/canvas");
+  await expect(page.getByRole("heading", { name: "Бүх канвас" })).toBeVisible();
+  await page.getByRole("button", { name: "Шинэ канвас" }).first().click();
+  const dialog = page.getByRole("dialog", { name: "Шинэ канвас" });
+  await expect(dialog).toBeVisible();
+  await expect(dialog.getByRole("button", { name: "Канвас үүсгэх" })).toBeVisible();
+  await dialog.getByRole("button", { name: "Болих" }).click();
+  await expect(dialog).toBeHidden();
+
+  // Links inside the app keep the language.
+  await page.getByRole("link", { name: "Профайл" }).first().click();
+  await expect(page).toHaveURL((u) => u.pathname === "/mn/settings");
+});
+
+test("legal pages say they are in English only on the Mongolian site", async ({ page }) => {
+  await page.goto("/mn/privacy");
+  await expect(page.getByTestId("legal-english-only")).toBeVisible();
+  await expect(page.locator('link[rel="canonical"]')).toHaveAttribute("href", /\/en\/privacy$/);
+  await page.goto("/en/privacy");
+  await expect(page.getByTestId("legal-english-only")).toHaveCount(0);
+});

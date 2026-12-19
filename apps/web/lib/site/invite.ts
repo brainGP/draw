@@ -1,6 +1,10 @@
 import type { Metadata } from "next";
 import { formatRoomCode, normalizeRoomCode } from "@/lib/rooms/codes";
 import { siteUrl } from "./url";
+import { DEFAULT_LOCALE, OG_LOCALES, type Locale } from "@/lib/i18n/config";
+import { format } from "@/lib/i18n/format";
+import { MESSAGES } from "@/lib/i18n/messages";
+import { localizePath } from "@/lib/i18n/paths";
 
 /** Only the code already present in the URL; never a room lookup or proof of availability. */
 export function previewRoomCode(raw: string | null | undefined): string | null {
@@ -8,17 +12,17 @@ export function previewRoomCode(raw: string | null | undefined): string | null {
   return normalizeRoomCode(raw);
 }
 
-export function inviteMetadata(raw: string): Metadata {
+/** The invite's title, text and preview image, in the reader's language. */
+export function inviteMetadata(raw: string, locale: Locale = DEFAULT_LOCALE): Metadata {
+  const t = MESSAGES[locale].invite;
   const code = previewRoomCode(raw);
   const display = code ? formatRoomCode(code) : null;
-  const title = display
-    ? `Room ${display} · CanvasTogether`
-    : "Drawing invitation · CanvasTogether";
-  const description = display
-    ? `You're invited to draw together. Room code: ${display}. Open the link and sign in to continue.`
-    : "Open your invitation link and sign in to continue. Room availability is checked after sign-in.";
+  const vars = { code: display ?? "" };
+  const title = format(display ? t.metaTitleCode : t.metaTitle, vars);
+  const description = format(display ? t.metaTextCode : t.metaText, vars);
   const image = code ? `/og/invite?code=${code}` : "/og/invite";
-  const url = new URL(code ? `/room/${code}` : "/draw-together", siteUrl()).toString();
+  const path = localizePath(code ? `/room/${code}` : "/draw-together", locale);
+  const url = new URL(path, siteUrl()).toString();
   return {
     title: { absolute: title },
     description,
@@ -27,6 +31,7 @@ export function inviteMetadata(raw: string): Metadata {
     openGraph: {
       type: "website",
       siteName: "CanvasTogether",
+      locale: OG_LOCALES[locale],
       title,
       description,
       url,
@@ -35,9 +40,7 @@ export function inviteMetadata(raw: string): Metadata {
           url: image,
           width: 1200,
           height: 630,
-          alt: display
-            ? `Drawing invitation — room ${display}`
-            : "CanvasTogether drawing invitation",
+          alt: format(display ? t.imageAltCode : t.imageAlt, vars),
         },
       ],
     },

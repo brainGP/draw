@@ -7,6 +7,18 @@ import { FieldError, Input, Label } from "@/components/ui/field";
 import { NAME_MAX } from "@/lib/projects/constants";
 import { projectName, type ProjectDTO } from "@/lib/projects/schemas";
 import { Spinner } from "@/components/ui/spinner";
+import { useMessages } from "@/lib/i18n/client";
+import { format } from "@/lib/i18n/format";
+import type { Messages } from "@/lib/i18n/messages";
+
+/** Why a name is refused, in the reader's language (the schema's own messages are English). */
+export function nameError(name: string, t: Messages["projects"]): string | null {
+  if (projectName.safeParse(name).success) return null;
+  const trimmed = name.trim();
+  if (!trimmed) return t.nameRequired;
+  if (trimmed.length > NAME_MAX) return format(t.nameTooLong, { max: NAME_MAX });
+  return t.nameInvalid;
+}
 
 export function RenameDialog({
   project,
@@ -17,9 +29,10 @@ export function RenameDialog({
   onClose: () => void;
   onRename: (id: string, name: string) => Promise<void>;
 }) {
+  const t = useMessages();
   return (
     <Dialog open={Boolean(project)} onOpenChange={(o) => !o && onClose()}>
-      <DialogContent title="Rename canvas">
+      <DialogContent title={t.projects.renameTitle}>
         {project && (
           <RenameForm key={project.id} project={project} onClose={onClose} onRename={onRename} />
         )}
@@ -38,10 +51,11 @@ function RenameForm({
   onRename: (id: string, name: string) => Promise<void>;
 }) {
   const id = useId();
+  const t = useMessages();
   const [name, setName] = useState(project.name);
   const [busy, setBusy] = useState(false);
   const parsed = projectName.safeParse(name);
-  const error = parsed.success ? null : parsed.error.issues[0]?.message;
+  const error = nameError(name, t.projects);
   const unchanged = parsed.success && parsed.data === project.name;
 
   return (
@@ -61,7 +75,7 @@ function RenameForm({
       className="space-y-4"
     >
       <div>
-        <Label htmlFor={id}>Name</Label>
+        <Label htmlFor={id}>{t.projects.name}</Label>
         <Input
           id={id}
           value={name}
@@ -76,11 +90,11 @@ function RenameForm({
       </div>
       <div className="flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
         <Button type="button" variant="ghost" onClick={onClose}>
-          Cancel
+          {t.common.cancel}
         </Button>
         <Button type="submit" disabled={!parsed.success || busy}>
           {busy && <Spinner size={16} />}
-          Save
+          {t.common.save}
         </Button>
       </div>
     </form>
@@ -106,12 +120,13 @@ export function ConfirmDialog({
   onConfirm: () => void;
   onClose: () => void;
 }) {
+  const t = useMessages();
   return (
     <Dialog open={open} onOpenChange={(o) => !o && onClose()}>
       <DialogContent title={title} description={description}>
         <div className="flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
           <Button type="button" variant="ghost" onClick={onClose} autoFocus>
-            Cancel
+            {t.common.cancel}
           </Button>
           <Button
             type="button"

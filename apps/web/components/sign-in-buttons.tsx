@@ -7,6 +7,8 @@ import { AppleMark, FacebookMark, GoogleMark } from "@/components/provider-marks
 import { Spinner } from "@/components/ui/spinner";
 import { PROVIDER_LABEL, PROVIDER_ORIGINS, type SignInProvider } from "@/lib/auth/providers";
 import { cn } from "@/lib/utils";
+import { useMessages } from "@/lib/i18n/client";
+import { format } from "@/lib/i18n/format";
 
 const MARK: Record<SignInProvider, ReactNode> = {
   google: <GoogleMark />,
@@ -30,17 +32,17 @@ function safeDestination(url: string, provider: SignInProvider): string {
 /**
  * "Continue with Google / Facebook / Apple": one button per provider this deployment has
  * keys for. The first is the main (Midnight) button, the rest are secondary. With
- * `verb="Connect"` (Profile) the same flow links another provider to the signed-in account.
+ * `verb="connect"` (Profile) the same flow links another provider to the signed-in account.
  */
 export function SignInButtons({
   providers,
   callbackUrl,
-  verb = "Continue with",
+  verb = "continueWith",
   className,
 }: {
   providers: readonly SignInProvider[];
   callbackUrl: string;
-  verb?: string;
+  verb?: "continueWith" | "connect";
   className?: string;
 }) {
   useEffect(() => {
@@ -75,9 +77,10 @@ function ProviderButton({
 }: {
   provider: SignInProvider;
   callbackUrl: string;
-  verb: string;
+  verb: "continueWith" | "connect";
   primary: boolean;
 }) {
+  const t = useMessages();
   const [state, formAction, pending] = useActionState(startSignIn, null);
 
   useEffect(() => {
@@ -110,7 +113,7 @@ function ProviderButton({
             {MARK[provider]}
           </span>
         )}
-        {busy ? `Opening ${label}…` : `${verb} ${label}`}
+        {format(busy ? t.login.opening : t.login[verb], { provider: label })}
       </Button>
     </form>
   );

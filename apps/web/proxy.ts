@@ -1,27 +1,66 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { isProtectedPath, SESSION_COOKIES } from "@/lib/auth/redirects";
 import { devPagesEnabled } from "@/lib/dev-pages";
+import { LOCALE_COOKIE, LOCALE_COOKIE_MAX_AGE } from "@/lib/i18n/config";
+import { pickLocale } from "@/lib/i18n/negotiate";
+import { isUnprefixedPath, localizePath, splitLocale } from "@/lib/i18n/paths";
 
 /**
- * Optimistic route guard: redirects to /login when no session cookie is present.
- * It does NOT validate the session (that needs the database); every protected
- * page and route handler re-checks the session itself via `requireUser()`.
+ * Every page lives under /<locale>/ (app/[locale]). This proxy:
+ *
+ * 1. Sends addresses without a language (`/`, old links like `/canvas/abc`, `/login`, Auth.js's
+ *    redirects) to the visitor's language: the remembered choice, else the browser's
+ *    Accept-Language, else English. A temporary redirect, since the target depends on the
+ *    visitor.
+ * 2. Remembers the language of a prefixed address (a shared /mn/… link) for next time.
+ * 3. Guards signed-in pages optimistically: no session cookie → /<locale>/login. It does NOT
+ *    validate the session (that needs the database); every protected page and route handler
+ *    re-checks it via `requireUser()`.
+ *
+ * The API, link previews (/og), Next internals and files never reach it (see `config`).
  */
 export function proxy(request: NextRequest) {
   const { pathname, search } = request.nextUrl;
+  const { locale, path } = splitLocale(pathname);
+
   // Developer pages (capability probe, later the perf harness) get a real 404 status before
   // anything renders. The page re-checks too, but a streamed page can only show 404 UI with 200.
-  if (isDevPath(pathname)) {
-    return devPagesEnabled() ? NextResponse.next() : new NextResponse("Not Found", { status: 404 });
+  if (isDevPath(path) && !devPagesEnabled()) {
+    return new NextResponse("Not Found", { status: 404 });
   }
-  if (!isProtectedPath(pathname)) return NextResponse.next();
 
-  const hasSessionCookie = SESSION_COOKIES.some((name) => request.cookies.has(name));
-  if (hasSessionCookie) return NextResponse.next();
+  // Never language-prefixed (the matcher already skips these; this keeps the function safe).
+  if (!locale && isUnprefixedPath(pathname)) return NextResponse.next();
 
-  const login = new URL("/login", request.url);
-  login.searchParams.set("callbackUrl", pathname + search);
-  return NextResponse.redirect(login);
+  if (!locale) {
+    const preferred = pickLocale(
+      request.cookies.get(LOCALE_COOKIE)?.value,
+      request.headers.get("accept-language"),
+    );
+    const url = request.nextUrl.clone();
+    url.pathname = localizePath(pathname, preferred);
+    const res = NextResponse.redirect(url);
+    res.headers.set("Vary", "Cookie, Accept-Language");
+    return res;
+  }
+
+  let res: NextResponse;
+  const signedOut = !SESSION_COOKIES.some((name) => request.cookies.has(name));
+  if (isProtectedPath(path) && signedOut) {
+    const login = new URL(localizePath("/login", locale), request.url);
+    login.searchParams.set("callbackUrl", pathname + search);
+    res = NextResponse.redirect(login);
+  } else {
+    res = NextResponse.next();
+  }
+  if (request.cookies.get(LOCALE_COOKIE)?.value !== locale) {
+    res.cookies.set(LOCALE_COOKIE, locale, {
+      path: "/",
+      maxAge: LOCALE_COOKIE_MAX_AGE,
+      sameSite: "lax",
+    });
+  }
+  return res;
 }
 
 export function isDevPath(pathname: string): boolean {
@@ -29,5 +68,9 @@ export function isDevPath(pathname: string): boolean {
 }
 
 export const config = {
-  matcher: ["/lobby/:path*", "/settings/:path*", "/canvas/:path*", "/dev/:path*"],
+  matcher: [
+    // Every page path: not the API, link previews, Next internals, metadata images, or files
+    // (anything with an extension: /sitemap.xml, /robots.txt, /icon.svg, /manifest.webmanifest).
+    "/((?!api/|api$|og/|_next/|_vercel/|__nextjs|\\.well-known/|opengraph-image|twitter-image|apple-icon|icon|.*\\.[A-Za-z0-9]+$).*)",
+  ],
 };

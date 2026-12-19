@@ -176,7 +176,7 @@ test.describe("site", () => {
     ).toBeVisible();
     await expect(page.getByRole("link", { name: "Start or join a room" })).toHaveAttribute(
       "href",
-      "/canvas",
+      "/en/canvas",
     );
     await expect(page.locator('link[rel="canonical"]')).toHaveAttribute("href", /\/draw-together$/);
     await expect(page.locator('meta[name="robots"][content*="noindex"]')).toHaveCount(0);
@@ -246,7 +246,7 @@ test("when the app swallows the hand-off to Safari, the sheet shows the two taps
     const url = route.request().url().replace("https://draw.test", local.origin);
     route.fulfill({ response: await route.fetch({ url }) });
   });
-  await page.goto("https://draw.test/room/K7MQ2XDP");
+  await page.goto("https://draw.test/en/room/K7MQ2XDP");
   const sheet = page.getByTestId("open-in-browser");
   await expect(sheet).toHaveAttribute("data-mode", "handoff");
   // Like Instagram's browser, this one doesn't know x-safari-https: nothing happens.
@@ -257,7 +257,7 @@ test("when the app swallows the hand-off to Safari, the sheet shows the two taps
   await expect(sheet.getByTestId("open-in-browser-steps")).toContainText(
     "Open in external browser",
   );
-  await expect(page).toHaveURL("https://draw.test/room/K7MQ2XDP"); // still here, nothing broke
+  await expect(page).toHaveURL("https://draw.test/en/room/K7MQ2XDP"); // still here, nothing broke
   await ig.close();
 
   // Older iPhones (before iOS 17) can't be switched automatically: the steps come first.

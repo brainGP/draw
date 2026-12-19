@@ -3,7 +3,7 @@ import { expect, test } from "./fixtures";
 test.describe("canvases page workflows", () => {
   test("signed-out visitors are sent to sign-in", async ({ page }) => {
     await page.goto("/canvas");
-    await expect(page).toHaveURL(/\/login\?callbackUrl=%2Fcanvas/);
+    await expect(page).toHaveURL(/\/en\/login\?callbackUrl=%2Fen%2Fcanvas/);
     await expect(page.getByRole("button", { name: "Continue with Google" })).toBeVisible();
   });
 

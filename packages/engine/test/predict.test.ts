@@ -72,40 +72,49 @@ describe("InkPredictor", () => {
       }
     };
     run(20_000); // warm up the JIT
-    const session = new Session();
-    session.connect();
-    await session.post("HeapProfiler.enable");
-    await session.post("HeapProfiler.startSampling", {
-      samplingInterval: 64,
-      includeObjectsCollectedByMajorGC: true,
-      includeObjectsCollectedByMinorGC: true,
-    } as never);
-    const N = 50_000;
-    run(N);
-    const { profile } = (await session.post("HeapProfiler.stopSampling")) as {
-      profile: { head: Node };
-    };
-    session.disconnect();
     type Node = {
       callFrame: { url: string; functionName: string };
       selfSize: number;
       children: Node[];
     };
-    let bytes = 0;
-    const walk = (n: Node, ours: boolean) => {
-      const here =
-        ours ||
-        /\/src\/input\/predict/.test(n.callFrame.url) ||
-        // Optimized code inlines push()/extrapolate() into run(), so its frame counts too.
-        (n.callFrame.functionName === "run" && /predict\.test/.test(n.callFrame.url));
-      if (here) bytes += n.selfSize;
-      for (const c of n.children) walk(c, here);
+    const N = 50_000;
+    /** Bytes V8's sampling heap profiler attributes to the predictor over one run of N samples. */
+    const sampled = async () => {
+      const session = new Session();
+      session.connect();
+      await session.post("HeapProfiler.enable");
+      await session.post("HeapProfiler.startSampling", {
+        samplingInterval: 64,
+        includeObjectsCollectedByMajorGC: true,
+        includeObjectsCollectedByMinorGC: true,
+      } as never);
+      run(N);
+      const { profile } = (await session.post("HeapProfiler.stopSampling")) as {
+        profile: { head: Node };
+      };
+      session.disconnect();
+      let bytes = 0;
+      const walk = (n: Node, ours: boolean) => {
+        const here =
+          ours ||
+          /\/src\/input\/predict/.test(n.callFrame.url) ||
+          // Optimized code inlines push()/extrapolate() into run(), so its frame counts too.
+          (n.callFrame.functionName === "run" && /predict\.test/.test(n.callFrame.url));
+        if (here) bytes += n.selfSize;
+        for (const c of n.children) walk(c, here);
+      };
+      walk(profile.head, false);
+      return bytes;
     };
-    walk(profile.head, false);
-    // A real per-sample allocation boxes at least one 12-16 B object per sample (an array per
-    // sample measured about 3.2 MB here). A late JIT tier-up or deopt can still box a few
-    // numbers once (seen: 5.7 KB on a Mac), so allow under 1 byte per sample on average.
-    expect(bytes, `${bytes} B sampled over ${N} samples`).toBeLessThan(N);
+    // JIT tier-ups and deopts box numbers for a while in whichever window they land in: seen
+    // 0-6 KB here and up to ~97 KB in one window on a Mac. A real per-sample allocation shows in
+    // every window: an array per sample measured about 3.2 MB (64 B per sample). So take the
+    // quietest of three windows and allow under 10 B per sample (500 KB), well between the two.
+    const windows = [await sampled(), await sampled(), await sampled()];
+    const bytes = Math.min(...windows);
+    expect(bytes, `bytes sampled per ${N}-sample window: ${windows.join(", ")}`).toBeLessThan(
+      N * 10,
+    );
   });
 });
 

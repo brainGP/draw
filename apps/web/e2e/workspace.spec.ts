@@ -588,7 +588,7 @@ test.describe("local data (M7)", () => {
     await dialog
       .getByRole("button", { name: "Sign out and remove the copies on this device" })
       .click();
-    await expect(page).toHaveURL(/\/$/);
+    await expect(page).toHaveURL(/\/en$/);
     expect(await localDocs(page)).toEqual([]);
     // The session is gone too.
     await page.goto("/canvas");

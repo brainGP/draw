@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import Link from "next/link";
+import Link from "@/components/i18n/link";
 import { usePlanFeatures } from "@/lib/billing/use-features";
 import { Clapperboard, Download, RotateCcw, Share2 } from "lucide-react";
 import { Dialog, DialogContent } from "@/components/ui/dialog";

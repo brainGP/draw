@@ -1,6 +1,6 @@
 "use client";
 
-import Link from "next/link";
+import Link from "@/components/i18n/link";
 import {
   Copy,
   ExternalLink,
@@ -15,7 +15,9 @@ import { ContextMenu, DropdownMenu } from "radix-ui";
 import { UserAvatar } from "@/components/ui/avatar";
 import { formatDate, formatDimensions, timeAgo } from "@/lib/format";
 import type { ProjectDTO } from "@/lib/projects/schemas";
-import { MODE_LABEL, type RoomMode } from "@/lib/rooms/constants";
+import type { RoomMode } from "@/lib/rooms/constants";
+import { useCopy, type Copy as I18nCopy } from "@/lib/i18n/client";
+import { format, plural } from "@/lib/i18n/format";
 import { cn } from "@/lib/utils";
 import { iconButtonClasses } from "@/components/ui/icon-button";
 import { menuClasses } from "@/components/ui/menu";
@@ -138,6 +140,7 @@ function GroupPreview({
   className?: string;
   bare: boolean;
 }) {
+  const copy = useCopy();
   const members = project.group!;
   const shown = members.slice(0, 9);
   const ratio = project.canvasWidth / project.canvasHeight;
@@ -185,7 +188,7 @@ function GroupPreview({
             style={{
               backgroundColor: project.backgroundTransparent ? undefined : project.backgroundColor,
             }}
-            title={m.mine ? `${m.name} (you)` : m.name}
+            title={m.mine ? format(copy.t.projects.youSuffix, { name: m.name }) : m.name}
           >
             {m.thumbnailUrl && (
               // eslint-disable-next-line @next/next/no-img-element -- private API image
@@ -206,7 +209,7 @@ function GroupPreview({
         ))}
       </div>
       <span className="absolute top-2 left-2 rounded-full bg-paper px-2 py-0.5 text-[11px] font-bold">
-        {roomLabel(project) ?? "Side by side"} · {members.length}
+        {roomLabel(project, copy) ?? copy.t.modes["side-by-side"].title} · {members.length}
       </span>
     </div>
   );
@@ -229,36 +232,37 @@ export type MenuEntry =
 function menuEntries(
   project: ProjectDTO,
   onAction: (a: ProjectAction, p: ProjectDTO) => void,
+  { t }: I18nCopy,
 ): MenuEntry[] {
   if (project.deletedAt)
     return [
       {
         key: "restore",
-        label: "Restore",
+        label: t.projects.restore,
         icon: RotateCcw,
         onSelect: () => onAction("restore", project),
       },
       {
         key: "purge",
-        label: "Delete forever",
+        label: t.canvases.purge,
         icon: Trash2,
         danger: true,
         onSelect: () => onAction("purge", project),
       },
     ];
   const out: MenuEntry[] = [
-    { key: "open", label: "Open", icon: ExternalLink, href: `/canvas/${project.id}` },
+    { key: "open", label: t.canvases.open, icon: ExternalLink, href: `/canvas/${project.id}` },
   ];
   if (project.role !== "viewer")
     out.push({
       key: "rename",
-      label: "Rename",
+      label: t.common.rename,
       icon: Pencil,
       onSelect: () => onAction("rename", project),
     });
   out.push({
     key: "duplicate",
-    label: "Duplicate",
+    label: t.projects.duplicate,
     icon: Copy,
     onSelect: () => onAction("duplicate", project),
   });
@@ -267,7 +271,7 @@ function menuEntries(
       { key: "sep", separator: true },
       {
         key: "delete",
-        label: "Delete",
+        label: t.common.delete,
         icon: Trash2,
         danger: true,
         onSelect: () => onAction("delete", project),
@@ -397,10 +401,11 @@ export function ProjectMenu({
   onAction: (a: ProjectAction, p: ProjectDTO) => void;
   triggerClassName?: string;
 }) {
+  const copy = useCopy();
   return (
     <ActionsDropdown
-      label={`Actions for ${project.name}`}
-      entries={menuEntries(project, onAction)}
+      label={format(copy.t.projects.actionsFor, { name: project.name })}
+      entries={menuEntries(project, onAction, copy)}
       triggerClassName={triggerClassName}
     />
   );
@@ -416,11 +421,12 @@ export function ProjectContextMenu({
   onAction: (a: ProjectAction, p: ProjectDTO) => void;
   children: React.ReactNode;
 }) {
+  const copy = useCopy();
   return (
     <ActionsContextMenu
-      label={`Actions for ${project.name}`}
+      label={format(copy.t.projects.actionsFor, { name: project.name })}
       title={project.name}
-      entries={menuEntries(project, onAction)}
+      entries={menuEntries(project, onAction, copy)}
     >
       {children}
     </ActionsContextMenu>
@@ -431,17 +437,18 @@ export function ProjectContextMenu({
 
 /** How friends know someone: their username (as in rooms), else their account name. */
 /** Who shared it: by their room name for a room canvas, by their account name otherwise. */
-function ownerLabel(p: ProjectDTO) {
-  return p.roomId ? personName(p.owner) : (p.owner.name ?? "someone");
+function ownerLabel(p: ProjectDTO, c: I18nCopy) {
+  return p.roomId ? personName(p.owner, c) : (p.owner.name ?? c.t.projects.someone);
 }
 
-function personName(p: { username?: string | null; name: string | null } | null) {
-  return p?.username ?? p?.name ?? "someone";
+function personName(p: { username?: string | null; name: string | null } | null, c?: I18nCopy) {
+  return p?.username ?? p?.name ?? c?.t.projects.someone ?? "someone";
 }
 
 /** "Side by side", "Draw Battle"…: the kind of room a canvas came from, if any. */
-function roomLabel(p: ProjectDTO): string | null {
-  return p.roomMode ? (MODE_LABEL[p.roomMode as RoomMode] ?? "Room") : p.roomId ? "Room" : null;
+function roomLabel(p: ProjectDTO, { t }: I18nCopy): string | null {
+  const mode = p.roomMode ? t.modes[p.roomMode as RoomMode] : undefined;
+  return p.roomMode ? (mode?.title ?? t.projects.room) : p.roomId ? t.projects.room : null;
 }
 
 /**
@@ -457,19 +464,23 @@ function cardTitle(p: ProjectDTO) {
   return artist && (grouped || artist === personName(p.owner)) ? p.name.slice(0, cut) : p.name;
 }
 
-function editedLine(p: ProjectDTO) {
-  if (p.deletedAt) return `Deleted ${timeAgo(p.deletedAt)}`;
+/** "Edited 5 minutes ago by Ada"; `bare` (the list's "Last modified" column) drops "Edited". */
+function editedLine(p: ProjectDTO, c: I18nCopy, bare = false) {
+  const { t, locale } = c;
+  const ago = (iso: string) => timeAgo(iso, Date.now(), locale, t.projects.justNow);
+  if (p.deletedAt) return format(t.projects.deleted, { when: ago(p.deletedAt) });
   if (p.role !== "owner") {
     // Shared with you: whose it is comes first (a room: everyone in it).
-    const by =
-      p.group && p.group.length > 1 ? p.group.map((m) => m.name).join(", ") : ownerLabel(p);
-    return `By ${by} · ${timeAgo(p.updatedAt)}`;
+    const names =
+      p.group && p.group.length > 1 ? p.group.map((m) => m.name).join(", ") : ownerLabel(p, c);
+    return format(t.projects.by, { names, when: ago(p.updatedAt) });
   }
-  const who =
-    p.lastEditedBy && p.lastEditedBy.id !== p.owner.id
-      ? ` by ${p.lastEditedBy.name ?? "someone"}`
-      : "";
-  return `Edited ${timeAgo(p.updatedAt)}${who}`;
+  const when = ago(p.updatedAt);
+  if (p.lastEditedBy && p.lastEditedBy.id !== p.owner.id) {
+    const name = p.lastEditedBy.name ?? t.projects.someone;
+    return format(bare ? t.projects.whenBy : t.projects.editedBy, { when, name });
+  }
+  return bare ? when : format(t.projects.edited, { when });
 }
 
 /**
@@ -478,10 +489,11 @@ function editedLine(p: ProjectDTO) {
  * The words are in the tooltip and for screen readers.
  */
 function SharedBadge({ project }: { project: ProjectDTO }) {
+  const { t, locale } = useCopy();
   if (project.role === "owner") {
     if (project.collaboratorCount === 0) return null;
     const n = project.collaboratorCount;
-    const label = `Shared with ${n} ${n === 1 ? "person" : "people"}`;
+    const label = plural(locale, t.projects.sharedWith, n);
     return (
       <span
         role="img"
@@ -494,9 +506,9 @@ function SharedBadge({ project }: { project: ProjectDTO }) {
       </span>
     );
   }
-  const owner = project.owner.name ?? "someone";
+  const owner = project.owner.name ?? t.projects.someone;
   const edit = project.role === "editor";
-  const label = `${edit ? "Can edit" : "View only"} · shared by ${owner}`;
+  const label = format(edit ? t.projects.canEdit : t.projects.viewOnly, { name: owner });
   return (
     <span role="img" aria-label={label} title={label} className="relative ml-auto shrink-0">
       <UserAvatar
@@ -530,6 +542,7 @@ export function ProjectCard({
   /** Position in the list: cards pop in one after another. */
   index?: number;
 }) {
+  const copy = useCopy();
   const trashed = Boolean(project.deletedAt);
   const order = { "--i": index } as React.CSSProperties;
   const preview = (
@@ -556,7 +569,7 @@ export function ProjectCard({
           <Link
             href={`/canvas/${project.id}`}
             className="block outline-none"
-            aria-label={`Open ${project.name}`}
+            aria-label={format(copy.t.projects.openName, { name: project.name })}
           >
             {preview}
           </Link>
@@ -573,12 +586,12 @@ export function ProjectCard({
           <h3 className={headingClasses("section", "truncate")} title={project.name}>
             {cardTitle(project)}
           </h3>
-          <p className="mt-0.5 truncate text-[13px] text-dim">{editedLine(project)}</p>
+          <p className="mt-0.5 truncate text-[13px] text-dim">{editedLine(project, copy)}</p>
           <div className="mt-3 flex items-center gap-1.5">
             <span className="truncate rounded-full bg-daylight px-2.5 py-0.5 text-[12px] font-semibold tabular-nums">
               {/* Shared with you from a room: where it came from says more than its size. */}
-              {project.role !== "owner" && roomLabel(project)
-                ? `${roomLabel(project)} room`
+              {project.role !== "owner" && roomLabel(project, copy)
+                ? format(copy.t.projects.roomKind, { mode: roomLabel(project, copy) ?? "" })
                 : formatDimensions(project.canvasWidth, project.canvasHeight)}
             </span>
             <SharedBadge project={project} />
@@ -601,6 +614,7 @@ export function ProjectRow({
   /** Position in the list: cards pop in one after another. */
   index?: number;
 }) {
+  const copy = useCopy();
   const trashed = Boolean(project.deletedAt);
   const order = { "--i": index } as React.CSSProperties;
   return (
@@ -625,19 +639,21 @@ export function ProjectRow({
               {project.name}
             </Link>
           )}
-          <p className="truncate text-[12px] text-dim sm:hidden">{editedLine(project)}</p>
+          <p className="truncate text-[12px] text-dim sm:hidden">{editedLine(project, copy)}</p>
         </div>
         <span className="hidden w-36 truncate text-[13px] text-dim md:block">
-          {project.role === "owner" ? "You" : (project.owner.name ?? "Someone")}
+          {project.role === "owner"
+            ? copy.t.projects.you
+            : (project.owner.name ?? copy.t.projects.someoneCap)}
         </span>
         <span
           className="hidden w-40 truncate text-[13px] text-dim sm:block"
           title={project.updatedAt}
         >
-          {editedLine(project).replace(/^Edited /, "")}
+          {editedLine(project, copy, true)}
         </span>
         <span className="hidden w-28 text-[13px] text-dim lg:block">
-          {formatDate(project.createdAt)}
+          {formatDate(project.createdAt, copy.locale)}
         </span>
         <span className="hidden w-24 text-[13px] text-dim tabular-nums xl:block">
           {formatDimensions(project.canvasWidth, project.canvasHeight)}
