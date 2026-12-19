@@ -1,6 +1,7 @@
 import "server-only";
 import { createHmac, timingSafeEqual } from "node:crypto";
 import { Types } from "mongoose";
+import { connectDB } from "@/lib/db/connect";
 import type { PaidPlan } from "@/lib/billing/plans";
 import {
   recordSubscription,
@@ -12,6 +13,7 @@ import { User } from "@/models/User";
 import { Subscription } from "@/models/Subscription";
 import { finishPaddleCancellation, recoverCheckoutTransaction } from "./lifecycle";
 import { SUBSCRIPTION_ID } from "./api";
+import { checkoutAdmissionProblem } from "./admission";
 import type { PaddleConfig } from "./config";
 
 /**
@@ -215,6 +217,51 @@ export class RetryLater extends Error {
 
 export type HandleResult = { outcome: "applied" | "ignored"; reason?: string };
 
+/** Admission, subscription recording and consuming the reservation share one transaction. */
+async function recordAdmittedSubscription(
+  input: SubscriptionInput,
+  raw: unknown,
+  config: PaddleConfig,
+) {
+  if (input.source !== "provider") throw new Error("Provider subscription required");
+  const m = await connectDB();
+  return m.connection.transaction(async (session) => {
+    const existing = await Subscription.findOne({
+      provider: PADDLE_PROVIDER,
+      externalId: input.externalId,
+    })
+      .select({ userId: 1 })
+      .session(session)
+      .lean();
+    if (existing && !existing.userId.equals(input.userId))
+      throw new RetryLater("subscription account binding differs");
+    if (!existing) {
+      const user = await User.findById(input.userId)
+        .select({ billingCheckout: 1, billingDeletionRequested: 1 })
+        .session(session)
+        .lean();
+      if (!user) return null; // Existing handler confirms cancellation for deleted accounts.
+      // Deleting accounts are recorded revoked by recordSubscription, then canceled below.
+      if (!user.billingDeletionRequested) {
+        const problem = checkoutAdmissionProblem(raw, user.billingCheckout, input.plan, config);
+        if (problem) throw new RetryLater(problem);
+      }
+    }
+    // Existing, immutably bound rows keep their renewal/cancellation/legacy-price behavior.
+    const result = await recordSubscription(input, session);
+    const checkoutId = (raw as { custom_data?: { checkoutId?: unknown } } | null)?.custom_data
+      ?.checkoutId;
+    if (result && !existing && typeof checkoutId === "string") {
+      await User.updateOne(
+        { _id: input.userId, "billingCheckout.token": checkoutId },
+        { $set: { billingCheckout: null } },
+        { session },
+      );
+    }
+    return result;
+  });
+}
+
 const SUBSCRIPTION_EVENTS = new Set([
   "subscription.created",
   "subscription.activated",
@@ -249,7 +296,7 @@ export async function handlePaddleEvent(
   if (SUBSCRIPTION_EVENTS.has(type)) {
     const input = mapPaddleSubscription(event.data, eventAt, config);
     if ("skip" in input) return { outcome: "ignored", reason: input.skip };
-    const result = await recordSubscription(input);
+    const result = await recordAdmittedSubscription(input, event.data, config);
     if (!result) {
       // A late legacy checkout must not keep charging a now-deleted account.
       await finishPaddleCancellation(config, input.source === "provider" ? input.externalId : "");
@@ -273,12 +320,6 @@ export async function handlePaddleEvent(
       })
     ) {
       await finishPaddleCancellation(config, input.source === "provider" ? input.externalId : "");
-    }
-    if (typeof data.custom_data?.checkoutId === "string") {
-      await User.updateOne(
-        { _id: input.userId, "billingCheckout.token": data.custom_data.checkoutId },
-        { $set: { billingCheckout: null } },
-      );
     }
     return result.applied
       ? { outcome: "applied" }

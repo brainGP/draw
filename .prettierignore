@@ -3,6 +3,8 @@ node_modules
 package-lock.json
 apps/web/next-env.d.ts
 apps/web/AGENTS.md
+apps/admin/AGENTS.md
+apps/admin/next-env.d.ts
 docs
 packages/engine/src/render/shaders/index.generated.ts
 DESIGN.md

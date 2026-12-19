@@ -13,6 +13,7 @@
     "lint": "eslint",
     "typecheck": "next typegen && tsc --noEmit",
     "test": "vitest run",
+    "test:security": "vitest run --config vitest.security.config.mts",
     "test:load": "vitest run --config load/vitest.config.ts",
     "db:check": "node --env-file-if-exists=.env --env-file-if-exists=.env.local scripts/db-check.mjs",
     "db:indexes": "node --env-file-if-exists=.env --env-file-if-exists=.env.local scripts/db-indexes.mjs",

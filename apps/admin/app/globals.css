@@ -1,0 +1,5 @@
+/* Reuse the exact product palette, radii, typography tokens and focus behavior. */
+@import "../../web/app/globals.css";
+@source "../components";
+@source "../../web/components/ui";
+@source "./";

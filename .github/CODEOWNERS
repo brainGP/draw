@@ -1,0 +1,8 @@
+# Confirm this owner has write access; enforce review through repository rulesets separately.
+* @brainGP
+/.github/ @brainGP
+/apps/admin/ @brainGP
+/apps/web/lib/billing/ @brainGP
+/apps/web/app/api/billing/ @brainGP
+/apps/web/lib/auth/ @brainGP
+/package-lock.json @brainGP

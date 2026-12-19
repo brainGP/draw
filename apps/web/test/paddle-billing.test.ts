@@ -54,6 +54,29 @@ const ENV = {
 // Tests pass plain objects; ProcessEnv also requires NODE_ENV.
 const asEnv = (env: Record<string, string>) => env as unknown as NodeJS.ProcessEnv;
 const config = { productId: PRODUCT };
+const CHECKOUT_FIXTURE = "00000000-0000-4000-8000-000000000001";
+
+/** Explicit server-side purchase intent fixture; not client metadata treated as authority. */
+async function reservePurchase(userId: string) {
+  await User.updateOne(
+    { _id: userId, billingCheckout: null },
+    {
+      $set: {
+        billingCheckout: {
+          token: CHECKOUT_FIXTURE,
+          interval: "month",
+          environment: "sandbox",
+          transactionId: pid("txn", 1),
+        },
+      },
+    },
+  );
+}
+async function makeSubscriber(name: string) {
+  const userId = await makeUser(name);
+  await reservePurchase(userId);
+  return userId;
+}
 
 const DAY = 24 * 60 * 60 * 1000;
 const at = (ms: number) => new Date(Date.now() + ms);
@@ -64,13 +87,14 @@ function paddleSub(userId: string, over: Record<string, unknown> = {}) {
   return {
     id: pid("sub", 1),
     status: "active",
-    custom_data: { userId },
+    custom_data: { userId, checkoutId: CHECKOUT_FIXTURE },
     started_at: iso(at(-DAY)),
     current_billing_period: { starts_at: iso(at(-DAY)), ends_at: iso(at(29 * DAY)) },
     billing_cycle: { interval: "month", frequency: 1 },
     scheduled_change: null,
     items: [
       {
+        quantity: 1,
         status: "active",
         price: {
           id: pid("pri", 1),
@@ -302,10 +326,60 @@ const billingOf = async (id: string) =>
   (await User.findById(id).select({ billing: 1 }).lean())?.billing;
 
 describe("POST /api/billing/paddle/webhook", () => {
-  it("gives Pro on a new subscription, keeps it on renewal, and ends it as canceled", async () => {
+  it("refuses an unreserved new subscription without granting Pro or creating a row", async () => {
     const ada = await makeUser("Ada");
+    expect((await deliver("subscription.created", paddleSub(ada))).status).toBe(503);
+    expect(await Subscription.countDocuments({})).toBe(0);
+    expect((await billingOf(ada))?.plan ?? "free").toBe("free");
+    expect((await User.findById(ada).lean())?.billingCheckout).toBeNull();
+  });
+
+  it("keeps the server reservation intact when a new subscription has an unapproved price", async () => {
+    const ada = await makeSubscriber("Ada");
+    const sub = paddleSub(ada);
+    sub.items[0].price.id = pid("pri", 9);
+    expect((await deliver("subscription.created", sub)).status).toBe(503);
+    expect(await Subscription.countDocuments({})).toBe(0);
+    expect((await User.findById(ada).lean())?.billingCheckout?.token).toBe(CHECKOUT_FIXTURE);
+  });
+
+  it("rolls back both the grant and subscription if reservation consumption fails, then retries safely", async () => {
+    const ada = await makeSubscriber("Ada");
+    const original = User.updateOne.bind(User);
+    const fail = vi.spyOn(User, "updateOne").mockImplementation((filter, update, options) => {
+      if (!Array.isArray(update) && update?.$set?.billingCheckout === null && options?.session)
+        throw new Error("synthetic reservation-consumption failure");
+      return original(filter, update, options);
+    });
+    try {
+      expect((await deliver("subscription.created", paddleSub(ada))).status).toBe(500);
+    } finally {
+      fail.mockRestore();
+    }
+    expect(await Subscription.countDocuments({})).toBe(0);
+    expect((await billingOf(ada))?.plan ?? "free").toBe("free");
+    expect((await User.findById(ada).lean())?.billingCheckout?.token).toBe(CHECKOUT_FIXTURE);
+    expect((await deliver("subscription.created", paddleSub(ada))).status).toBe(200);
+    expect(await Subscription.countDocuments({})).toBe(1);
+    expect((await User.findById(ada).lean())?.billingCheckout).toBeNull();
+  });
+
+  it("lets only one concurrent new subscription consume a single purchase intent", async () => {
+    const ada = await makeSubscriber("Ada");
+    const results = await Promise.all([
+      deliver("subscription.created", paddleSub(ada)),
+      deliver("subscription.created", paddleSub(ada, { id: pid("sub", 2) })),
+    ]);
+    expect(results.map((result) => result.status).sort()).toEqual([200, 503]);
+    expect(await Subscription.countDocuments({ userId: ada })).toBe(1);
+    expect((await User.findById(ada).lean())?.billingCheckout).toBeNull();
+  });
+
+  it("gives Pro on a new subscription, keeps it on renewal, and ends it as canceled", async () => {
+    const ada = await makeSubscriber("Ada");
     const sub = paddleSub(ada);
     expect((await deliver("subscription.created", sub)).status).toBe(200);
+    expect((await User.findById(ada).lean())?.billingCheckout).toBeNull();
     expect(await billingOf(ada)).toEqual({
       plan: "pro_monthly",
       proUntil: new Date(sub.current_billing_period.ends_at),
@@ -329,7 +403,7 @@ describe("POST /api/billing/paddle/webhook", () => {
   });
 
   it("never lets an older event overwrite a newer one", async () => {
-    const ada = await makeUser("Ada");
+    const ada = await makeSubscriber("Ada");
     const canceledAt = at(-DAY / 2);
     await deliver(
       "subscription.canceled",
@@ -350,7 +424,7 @@ describe("POST /api/billing/paddle/webhook", () => {
   });
 
   it("revokes Pro on an approved full refund or chargeback, and keeps it revoked", async () => {
-    const ada = await makeUser("Ada");
+    const ada = await makeSubscriber("Ada");
     await deliver("subscription.created", paddleSub(ada), at(-DAY));
     const refund = {
       id: pid("adj", 1),
@@ -389,7 +463,7 @@ describe("POST /api/billing/paddle/webhook", () => {
   });
 
   it("answers 200 for unused events, and cancels late purchases for missing accounts", async () => {
-    const ada = await makeUser("Ada");
+    const ada = await makeSubscriber("Ada");
     fakePaddle({ [`/subscriptions/${pid("sub", 1)}`]: { id: pid("sub", 1), status: "canceled" } });
     expect(
       (await deliver("subscription.created", paddleSub(ada, { custom_data: {} }))).status,
@@ -403,7 +477,7 @@ describe("POST /api/billing/paddle/webhook", () => {
   });
 
   it("refuses a bad signature and answers 503 when Paddle isn't set up", async () => {
-    const ada = await makeUser("Ada");
+    const ada = await makeSubscriber("Ada");
     const res = await deliver("subscription.created", paddleSub(ada), new Date(), "x".repeat(24));
     expect(res.status).toBe(401);
     expect(await Subscription.countDocuments({})).toBe(0);
@@ -631,7 +705,7 @@ describe("durable purchase and cancellation lifecycle", () => {
   });
 
   it("durably revokes on refund before provider failure, then maintenance confirms cancellation", async () => {
-    const ada = await makeUser("Ada");
+    const ada = await makeSubscriber("Ada");
     await deliver("subscription.created", paddleSub(ada));
     const calls = fakePaddle({ [subPath]: { id: pid("sub", 1), status: "active" } });
     expect((await deliver("adjustment.updated", refund)).status).toBe(500);
@@ -664,6 +738,7 @@ describe("durable purchase and cancellation lifecycle", () => {
 
   it("preserves artwork and login on failed cancellation, fences purchases and permits deletion retry", async () => {
     const ada = await signIn("Ada");
+    await reservePurchase(ada);
     await deliver("subscription.created", paddleSub(ada));
     const project = await Project.create({
       ownerId: new Types.ObjectId(ada),
@@ -714,6 +789,7 @@ describe("durable purchase and cancellation lifecycle", () => {
 
   it("keeps provider management accessible after local revocation or expiry", async () => {
     const ada = await signIn("Ada");
+    await reservePurchase(ada);
     await deliver("subscription.created", paddleSub(ada));
     await Subscription.updateOne({ userId: ada }, { $set: { status: "revoked", endsAt: at(-1) } });
     fakePaddle({
@@ -774,6 +850,7 @@ describe("durable purchase and cancellation lifecycle", () => {
 
   it("does not accept a scheduled cancellation as terminal provider cancellation", async () => {
     const ada = await signIn("Ada");
+    await reservePurchase(ada);
     await deliver(
       "subscription.created",
       paddleSub(ada, { scheduled_change: { action: "cancel", effective_at: iso(at(DAY)) } }),
@@ -789,6 +866,7 @@ describe("durable purchase and cancellation lifecycle", () => {
   });
   it("acknowledges a refund on retained financial records after account deletion", async () => {
     const ada = await signIn("Ada");
+    await reservePurchase(ada);
     await deliver("subscription.created", paddleSub(ada));
     fakePaddle({ [subPath]: { id: pid("sub", 1), status: "canceled" } });
     await deleteAccount(ada);
@@ -800,6 +878,7 @@ describe("durable purchase and cancellation lifecycle", () => {
   });
   it("fails closed for malformed cancellation evidence", async () => {
     const ada = await signIn("Ada");
+    await reservePurchase(ada);
     await deliver("subscription.created", paddleSub(ada));
     await Subscription.collection.updateOne(
       { userId: new Types.ObjectId(ada) },

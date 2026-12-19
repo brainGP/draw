@@ -34,6 +34,7 @@ async function paddleFetch(
       },
       body: init.body === undefined ? undefined : JSON.stringify(init.body),
       signal: AbortSignal.timeout(TIMEOUT_MS),
+      redirect: "error",
       cache: "no-store",
     });
   } catch {
@@ -116,6 +117,7 @@ export function isPaddleLink(link: string): boolean {
       u.protocol === "https:" &&
       !u.username &&
       !u.password &&
+      !u.port &&
       (u.hostname === "paddle.com" || u.hostname.endsWith(".paddle.com"))
     );
   } catch {

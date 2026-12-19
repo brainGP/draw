@@ -1,0 +1,40 @@
+name: Security and admin checks
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+# No deployment credentials, write token, OIDC token or pull_request_target execution.
+permissions:
+  contents: read
+concurrency:
+  group: security-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+jobs:
+  service-free-security:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      CI: true
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "26"
+          package-manager-cache: false
+      - name: Reject credential patterns in source
+        run: env -u REALTIME_TICKET_SECRET npm run security:source
+      - name: Install locked dependencies without lifecycle scripts
+        run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Typecheck shared web and separate admin
+        run: env -u REALTIME_TICKET_SECRET npm run typecheck -w web -w @drawtogether/admin
+      - name: Lint
+        run: env -u REALTIME_TICKET_SECRET npm run lint -w web -w @drawtogether/admin
+      - name: Formatting
+        run: env -u REALTIME_TICKET_SECRET npm run format:check
+      - name: Service-free security regressions
+        run: env -u REALTIME_TICKET_SECRET npm run test:security
+      - name: Production dependency advisory gate
+        run: npm audit --omit=dev --audit-level=high

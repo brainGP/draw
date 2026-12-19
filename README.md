@@ -2,6 +2,12 @@
 
 Canonical domain: **https://canvastogether.com**. Deployment/domain verification is managed separately.
 
+Separate read-only admin application: [`apps/admin`](apps/admin/README.md), architecture and
+security boundaries in [Admin architecture](docs/ADMIN_ARCHITECTURE.md). Run locally with
+`npm run dev:admin` (port 3001); it has its own deployment, authentication and configuration.
+
+Security: [reporting](SECURITY.md), [GitHub/admin/payment hardening and remaining release gates](docs/SECURITY_HARDENING.md).
+
 Collaborative online digital art studio: pressure-sensitive painting, layers, and real-time multi-user canvases.
 
 > **Historical overview below:** the Phase 1–2 status and layout on this page predate the current drawing engine, HTTP/SSE sync and separate realtime service. For the C1/C2/C2-A stabilization scope, measured local validation and remaining release gaps, see [C2-A stabilization](docs/perf/C2A_STABILIZATION.md). Planning documents are not proof of deployed behavior.
