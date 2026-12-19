@@ -100,3 +100,49 @@ describe("public sitemap", () => {
     );
   });
 });
+
+describe("invitation links get a preview in every messenger", () => {
+  const ua = {
+    facebook: "facebookexternalhit/1.1 (+http://www.facebook.com/externalhit_uatext.php)",
+    telegram: "TelegramBot (like TwitterBot)",
+    kakao: "facebookexternalhit/1.1;kakaotalk-scrap/1.0;",
+    viber: "Viber",
+    imessage:
+      "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_11_1) AppleWebKit/601.2.4 (KHTML, like Gecko) Version/9.0.1 Safari/601.2.4 facebookexternalhit/1.1 Facebot Twitterbot/1.0",
+  };
+
+  it("serves /room/CODE in place (no redirect a preview fetcher could stop at)", async () => {
+    const { NextRequest } = await import("next/server");
+    const { proxy } = await import("@/proxy");
+    for (const [name, agent] of Object.entries(ua)) {
+      const res = proxy(
+        new NextRequest("https://canvastogether.com/room/K7MQ2XDP", {
+          headers: { "user-agent": agent, "accept-language": "mn-MN,mn;q=0.9" },
+        }),
+      );
+      expect(res.headers.get("location"), name).toBeNull();
+      expect(res.headers.get("x-middleware-rewrite"), name).toBe(
+        "https://canvastogether.com/mn/room/K7MQ2XDP",
+      );
+      expect(res.headers.get("vary"), name).toMatch(/Accept-Language/);
+    }
+    // Other old addresses still redirect, so the address bar shows the language.
+    const old = proxy(new NextRequest("https://canvastogether.com/canvas"));
+    expect(old.status).toBe(307);
+    expect(proxy(new NextRequest("https://canvastogether.com/room/K7MQ2XDP/x")).status).toBe(307);
+  });
+
+  it("sends preview fetchers the page's metadata up front, not streamed in later", async () => {
+    const { HTML_LIMITED_BOTS } = await import("@/lib/site/crawl");
+    for (const [name, agent] of Object.entries(ua))
+      expect(HTML_LIMITED_BOTS.test(agent), name).toBe(true);
+    expect(HTML_LIMITED_BOTS.test("Slackbot-LinkExpanding 1.0")).toBe(true);
+    expect(
+      HTML_LIMITED_BOTS.test(
+        "Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.1 Mobile/15E148 Safari/604.1",
+      ),
+    ).toBe(false);
+    const { default: nextConfig } = await import("../next.config");
+    expect(nextConfig.htmlLimitedBots).toBe(HTML_LIMITED_BOTS);
+  });
+});

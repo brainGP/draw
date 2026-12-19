@@ -37,7 +37,8 @@ const outfit = readFile(join(process.cwd(), "assets/fonts/Outfit-ExtraBold.ttf")
 
 /**
  * The share image (1200×630), in the home page's style: the bright sky hero, the big
- * headline and colourful brush strokes. Invitations display only a validated URL code;
+ * headline and colourful brush strokes, with the site's address under it (the preview's
+ * title already names the site, so the image doesn't repeat the wordmark). Invitations display only a validated URL code;
  * they never load artwork, names, participant details or room state.
  */
 export async function shareCard({
@@ -72,14 +73,13 @@ export async function shareCard({
           flexDirection: "column",
           alignItems: "center",
           color: C.midnight,
-          gap: 24,
+          gap: invitation ? 24 : 32,
           textAlign: "center",
         }}
       >
-        <span style={{ fontSize: invitation ? 36 : 64, letterSpacing: -2 }}>CanvasTogether</span>
         {invitation ? (
           <div style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 18 }}>
-            <span style={{ fontSize: 52, letterSpacing: -1 }}>You&apos;re invited to draw</span>
+            <span style={{ fontSize: 60, letterSpacing: -1 }}>You’re invited to draw</span>
             <span style={{ fontSize: 22, letterSpacing: 3 }}>
               {code ? "ROOM CODE" : "ROOM INVITATION"}
             </span>
@@ -104,7 +104,7 @@ export async function shareCard({
               display: "flex",
               flexDirection: "column",
               alignItems: "center",
-              fontSize: 108,
+              fontSize: 120,
               lineHeight: 1,
               letterSpacing: -4,
             }}
@@ -113,7 +113,7 @@ export async function shareCard({
             <span>together.</span>
           </span>
         )}
-        <span style={{ fontSize: 26 }}>canvastogether.com</span>
+        <span style={{ fontSize: 28 }}>canvastogether.com</span>
       </div>
     </div>,
     {

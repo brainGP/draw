@@ -39,7 +39,10 @@ export function proxy(request: NextRequest) {
     );
     const url = request.nextUrl.clone();
     url.pathname = localizePath(pathname, preferred);
-    const res = NextResponse.redirect(url);
+    // Room invitations are shared without a language (/room/CODE), so each friend reads them
+    // in theirs. They're served in place, not redirected: some link-preview fetchers stop at
+    // a redirect and show no preview at all.
+    const res = isInviteLink(pathname) ? NextResponse.rewrite(url) : NextResponse.redirect(url);
     res.headers.set("Vary", "Cookie, Accept-Language");
     return res;
   }
@@ -61,6 +64,11 @@ export function proxy(request: NextRequest) {
     });
   }
   return res;
+}
+
+/** A room invitation link as people share it: /room/CODE (no language, nothing after). */
+export function isInviteLink(pathname: string): boolean {
+  return /^\/room\/[^/]+\/?$/.test(pathname);
 }
 
 export function isDevPath(pathname: string): boolean {

@@ -1,6 +1,6 @@
 import type { NextConfig } from "next";
 import { realtimeOrigin, securityHeaders } from "./lib/security/headers";
-import { NOINDEX_PATHS } from "./lib/site/crawl";
+import { HTML_LIMITED_BOTS, NOINDEX_PATHS } from "./lib/site/crawl";
 import { LOCALE_PATTERN } from "./lib/i18n/config";
 
 // Pages live under /<locale>/… (app/[locale]); unprefixed addresses only redirect (proxy.ts).
@@ -25,6 +25,7 @@ if (devDistDir && !/^\.next\/[a-z0-9-]+$/.test(devDistDir)) {
   throw new Error("DRAWTOGETHER_DEV_DIST_DIR must name a dedicated .next/<name> directory");
 }
 const nextConfig: NextConfig = {
+  htmlLimitedBots: HTML_LIMITED_BOTS,
   distDir: devDistDir ?? ".next",
   cacheComponents: true,
   partialPrefetching: true,
