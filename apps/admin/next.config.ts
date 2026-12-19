@@ -5,6 +5,10 @@ const nextConfig: NextConfig = {
   cacheComponents: true,
   partialPrefetching: true,
   poweredByHeader: false,
+  // Room moderation reuses apps/web/lib/rooms/service, which bundles the canvas store (engine
+  // TypeScript source + Yjs). Same settings as apps/web: one shared Yjs runtime on the server.
+  transpilePackages: ["@drawtogether/engine"],
+  serverExternalPackages: ["yjs"],
   turbopack: {
     rules: { "*.css": { loaders: ["@tailwindcss/turbopack"], as: "*.css" } },
   },
