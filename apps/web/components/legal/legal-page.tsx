@@ -1,4 +1,5 @@
 import Link from "@/components/i18n/link";
+import { pageBar, pageWidth, readingWidth } from "@/components/ui/page-width";
 import type { ReactNode } from "react";
 import { BackHome } from "@/components/back-home";
 import { LanguageSwitcher } from "@/components/i18n/language-switcher";
@@ -34,11 +35,11 @@ export async function LegalPage({
   return (
     <PageTransition>
       <div className="flex min-h-dvh flex-col bg-daylight">
-        <header className="mx-auto flex h-20 w-full max-w-3xl items-center justify-between gap-3 px-5">
+        <header className={cn(pageBar, "flex h-20 items-center justify-between gap-3")}>
           <Brand />
           <BackHome />
         </header>
-        <main className="mx-auto w-full max-w-3xl flex-1 px-3 pb-12 sm:px-5">
+        <main className={cn(pageWidth, "flex-1 pb-12")}>
           {locale !== "en" && (
             <p
               role="note"
@@ -48,25 +49,30 @@ export async function LegalPage({
               {t.legal.englishOnly}
             </p>
           )}
-          <article lang="en" className={cardClasses({ className: "settle-in p-6 sm:p-10" })}>
-            <Eyebrow>{eyebrow}</Eyebrow>
-            <h1 className={headingClasses("page", "mt-2")}>{title}</h1>
-            <p className={textClasses({ size: "sm", className: "mt-2" })}>
-              Last updated {LEGAL_UPDATED}
-            </p>
-            <div className={textClasses({ size: "lg", tone: "fg", className: "mt-6" })}>
-              {intro}
-            </div>
-            <div
-              className={cn(
-                "mt-8 space-y-4 text-[15px] leading-relaxed text-fg",
-                "[&_h2]:mt-10 [&_h2]:font-display [&_h2]:text-xl [&_h2]:font-extrabold [&_h2]:tracking-tight",
-                "[&_h3]:mt-6 [&_h3]:font-bold",
-                "[&_ol]:list-decimal [&_ol]:space-y-2 [&_ol]:pl-5 [&_ul]:list-disc [&_ul]:space-y-1.5 [&_ul]:pl-5",
-                "[&_a]:font-semibold [&_a]:underline [&_a]:underline-offset-2",
-              )}
-            >
-              {children}
+          <article
+            lang="en"
+            className={cardClasses({ className: "settle-in p-6 sm:p-10 lg:p-14" })}
+          >
+            <div className={readingWidth}>
+              <Eyebrow>{eyebrow}</Eyebrow>
+              <h1 className={headingClasses("page", "mt-2")}>{title}</h1>
+              <p className={textClasses({ size: "sm", className: "mt-2" })}>
+                Last updated {LEGAL_UPDATED}
+              </p>
+              <div className={textClasses({ size: "lg", tone: "fg", className: "mt-6" })}>
+                {intro}
+              </div>
+              <div
+                className={cn(
+                  "mt-8 space-y-4 text-[15px] leading-relaxed text-fg",
+                  "[&_h2]:mt-10 [&_h2]:font-display [&_h2]:text-xl [&_h2]:font-extrabold [&_h2]:tracking-tight",
+                  "[&_h3]:mt-6 [&_h3]:font-bold",
+                  "[&_ol]:list-decimal [&_ol]:space-y-2 [&_ol]:pl-5 [&_ul]:list-disc [&_ul]:space-y-1.5 [&_ul]:pl-5",
+                  "[&_a]:font-semibold [&_a]:underline [&_a]:underline-offset-2",
+                )}
+              >
+                {children}
+              </div>
             </div>
           </article>
         </main>
@@ -87,7 +93,8 @@ export async function LegalFooter({
   return (
     <footer
       className={cn(
-        "mx-auto flex w-full max-w-3xl flex-wrap items-center justify-between gap-4 px-5 py-8 text-sm text-dim",
+        pageBar,
+        "flex flex-wrap items-center justify-between gap-4 py-8 text-sm text-dim",
         className,
       )}
     >

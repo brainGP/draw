@@ -1,4 +1,6 @@
 import { FREE_LIMITS } from "@/lib/billing/plans";
+import { pageBar, pageWidth } from "@/components/ui/page-width";
+import { cn } from "@/lib/utils";
 import { LEGAL_LINKS } from "@/lib/site/legal";
 import type { Metadata } from "next";
 import { publicPageMetadata } from "@/lib/site/page-metadata";
@@ -120,7 +122,7 @@ export default async function LandingPage({ params }: PageProps<"/[locale]">) {
             __html: JSON.stringify(jsonLd(locale, t)).replace(/</g, "\\u003c"),
           }}
         />
-        <header className="mx-auto flex h-20 w-full max-w-[1440px] items-center justify-between gap-2 px-3 sm:px-10">
+        <header className={cn(pageBar, "flex h-20 items-center justify-between gap-2")}>
           <Brand />
           <div className="flex items-center gap-3 sm:gap-5">
             <LanguageSwitcher compact className="text-sm text-dim" />
@@ -131,8 +133,8 @@ export default async function LandingPage({ params }: PageProps<"/[locale]">) {
         </header>
 
         <main className="flex-1">
-          <section className="px-3 sm:px-6">
-            <div className="relative mx-auto max-w-[1440px] overflow-hidden rounded-slab bg-sky px-6 pt-14 pb-16 sm:px-14 sm:pt-20 sm:pb-24 lg:px-20">
+          <section className={pageWidth}>
+            <div className="relative overflow-hidden rounded-slab bg-sky px-6 pt-14 pb-16 sm:px-14 sm:pt-20 sm:pb-24 lg:px-20">
               <StrokeMotif
                 brush
                 className="pointer-events-none absolute -right-24 -bottom-10 w-[min(70vw,760px)] opacity-95 max-sm:-right-32 max-sm:opacity-60"
@@ -186,7 +188,7 @@ export default async function LandingPage({ params }: PageProps<"/[locale]">) {
             </div>
           </section>
 
-          <section className="mx-auto max-w-[1440px] px-3 py-6 sm:px-6">
+          <section className={cn(pageWidth, "py-6")}>
             <ul className="grid gap-3 sm:grid-cols-2 sm:gap-4 lg:grid-cols-4">
               {features.map(({ key, icon: Icon, color }) => (
                 <li key={key} className={`reveal lift rounded-slab ${color} p-7 sm:p-8`}>
@@ -202,10 +204,7 @@ export default async function LandingPage({ params }: PageProps<"/[locale]">) {
             </ul>
           </section>
 
-          <section
-            className="mx-auto max-w-[1440px] px-3 pb-6 sm:px-6"
-            aria-labelledby="together-h"
-          >
+          <section className={cn(pageWidth, "pb-6")} aria-labelledby="together-h">
             <div className="reveal rounded-slab bg-midnight px-6 py-12 text-paper sm:px-14">
               <div className="flex flex-col gap-6 sm:flex-row sm:items-end sm:justify-between">
                 <div className="flex items-start gap-4">
@@ -243,7 +242,7 @@ export default async function LandingPage({ params }: PageProps<"/[locale]">) {
             </div>
           </section>
 
-          <section className="mx-auto max-w-[1440px] px-3 pb-6 sm:px-6" aria-labelledby="faq-h">
+          <section className={cn(pageWidth, "pb-6")} aria-labelledby="faq-h">
             <div className="reveal grid gap-8 rounded-slab bg-daylight px-6 py-12 sm:px-14 lg:grid-cols-[minmax(0,2fr)_minmax(0,3fr)]">
               <div>
                 <h2 id="faq-h" className={headingClasses("page")}>
@@ -271,7 +270,12 @@ export default async function LandingPage({ params }: PageProps<"/[locale]">) {
           </section>
         </main>
 
-        <footer className="mx-auto flex w-full max-w-[1440px] flex-wrap items-center justify-between gap-4 px-5 py-10 text-sm text-dim sm:px-10">
+        <footer
+          className={cn(
+            pageBar,
+            "flex flex-wrap items-center justify-between gap-4 py-10 text-sm text-dim",
+          )}
+        >
           <span>{t.landing.footer}</span>
           <nav aria-label={t.common.legalNav} className="flex flex-wrap gap-x-5 gap-y-2">
             {LEGAL_LINKS.map((l) => (

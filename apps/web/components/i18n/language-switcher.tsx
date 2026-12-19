@@ -114,6 +114,60 @@ function Menu({ className, path }: { className?: string; path: string }) {
   );
 }
 
+/**
+ * Every language as one segmented control, the current one filled in: for settings, where
+ * the choice should look like a control, not a row of words. Each option is a real link to
+ * this page in that language, so it also works before the page's script has loaded.
+ */
+export function LanguagePicker({ className }: { className?: string }) {
+  return (
+    <Suspense fallback={<Segments className={className} path="/" />}>
+      <CurrentSegments className={className} />
+    </Suspense>
+  );
+}
+
+function CurrentSegments({ className }: { className?: string }) {
+  return <Segments className={className} path={usePathname()} />;
+}
+
+function Segments({ className, path }: { className?: string; path: string }) {
+  const locale = useLocale();
+  const t = useMessages();
+  return (
+    <nav
+      aria-label={t.language.label}
+      className={cn("flex w-full rounded-full bg-elev p-1 sm:inline-flex sm:w-auto", className)}
+      data-testid="language-picker"
+    >
+      {LOCALES.map((l) => {
+        const current = l === locale;
+        return (
+          <a
+            key={l}
+            href={switchLocalePath(path, l)}
+            hrefLang={l}
+            lang={l}
+            aria-current={current ? "true" : undefined}
+            data-testid={`pick-locale-${l}`}
+            onClick={(e) => {
+              e.preventDefault();
+              if (!current) goToLocale(l);
+            }}
+            className={cn(
+              "flex h-10 min-w-0 flex-1 items-center justify-center gap-1.5 rounded-full px-3 text-sm font-semibold whitespace-nowrap transition-colors outline-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-midnight sm:flex-none sm:px-4",
+              current ? "bg-midnight text-paper" : "text-dim hover:bg-paper hover:text-fg",
+            )}
+          >
+            {current && <Check size={14} aria-hidden className="shrink-0 max-sm:hidden" />}
+            {LOCALE_NAMES[l]}
+          </a>
+        );
+      })}
+    </nav>
+  );
+}
+
 function Links({ className, path }: { className?: string; path: string }) {
   const locale = useLocale();
   const t = useMessages();

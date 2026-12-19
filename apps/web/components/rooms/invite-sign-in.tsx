@@ -1,4 +1,5 @@
 import Link from "@/components/i18n/link";
+import { pageBar } from "@/components/ui/page-width";
 import { SignInButtons } from "@/components/sign-in-buttons";
 import { enabledProviders } from "@/lib/auth/providers";
 import { BackHome } from "@/components/back-home";
@@ -21,7 +22,7 @@ export async function InviteSignIn({ code }: { code: string }) {
   const inviteCode = previewRoomCode(code);
   return (
     <main className="flex min-h-dvh flex-col bg-daylight">
-      <header className="mx-auto flex h-20 w-full max-w-[1440px] items-center justify-between gap-3 px-5 sm:px-10">
+      <header className={`${pageBar} flex h-20 items-center justify-between gap-3`}>
         <Brand />
         <BackHome />
       </header>

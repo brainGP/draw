@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import { pageBar, pageWidth } from "@/components/ui/page-width";
 import { publicPageMetadata } from "@/lib/site/page-metadata";
 import Link from "@/components/i18n/link";
 import { isLocale } from "@/lib/i18n/config";
@@ -29,11 +30,11 @@ export default async function DrawTogetherGuide() {
   const t = (await getMessages()).guide;
   return (
     <div className="flex min-h-dvh flex-col bg-daylight">
-      <header className="mx-auto flex h-20 w-full max-w-5xl items-center justify-between gap-4 px-5">
+      <header className={`${pageBar} flex h-20 items-center justify-between gap-4`}>
         <Brand />
         <BackHome />
       </header>
-      <main className="mx-auto w-full max-w-5xl flex-1 space-y-6 px-4 pb-12">
+      <main className={`${pageWidth} flex-1 space-y-6 pb-12`}>
         <Card className="bg-sky p-7 sm:p-12">
           <p className="text-sm font-semibold">{t.eyebrow}</p>
           <Heading as="h1" size="display" className="mt-4 max-w-2xl">

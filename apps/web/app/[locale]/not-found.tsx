@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import { pageBar } from "@/components/ui/page-width";
 import Link from "@/components/i18n/link";
 import { Brand } from "@/components/brand";
 import { LostArt } from "@/components/lost-art";
@@ -18,7 +19,7 @@ export default async function NotFound() {
   return (
     <PageTransition>
       <div className="flex min-h-dvh flex-col bg-daylight">
-        <header className="mx-auto flex h-20 w-full max-w-[1440px] items-center px-5 sm:px-10">
+        <header className={`${pageBar} flex h-20 items-center`}>
           <Brand />
         </header>
         <main className="flex flex-1 items-center justify-center px-4 pb-16">

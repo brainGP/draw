@@ -18,8 +18,8 @@ import { enabledProviders, isSignInProvider, PROVIDER_LABEL } from "@/lib/auth/p
 import { Types } from "mongoose";
 import { PageTransition } from "@/components/page-transition";
 import { PageBanner } from "@/components/page-banner";
-import { LanguageSwitcher } from "@/components/i18n/language-switcher";
-import { INTL_LOCALES, LOCALE_NAMES } from "@/lib/i18n/config";
+import { LanguagePicker } from "@/components/i18n/language-switcher";
+import { INTL_LOCALES } from "@/lib/i18n/config";
 import { getLocale, getMessages } from "@/lib/i18n/server";
 
 export async function generateMetadata(): Promise<Metadata> {
@@ -94,12 +94,8 @@ async function Profile() {
           <dt className="text-dim">{t.memberSince}</dt>
           <dd>{memberSince}</dd>
           <dt className="text-dim">{t.language}</dt>
-          <dd
-            data-testid="profile-language"
-            className="flex flex-wrap items-center gap-x-4 gap-y-1"
-          >
-            <span>{LOCALE_NAMES[locale]}</span>
-            <LanguageSwitcher className="text-dim" />
+          <dd data-testid="profile-language" className="col-span-2 min-w-0 sm:col-span-1">
+            <LanguagePicker />
           </dd>
         </dl>
         {connectable.length > 0 && (
@@ -124,7 +120,7 @@ async function Profile() {
           <DeleteAccount username={user.username} />
         </div>
       </section>
-      <LegalFooter className="max-w-none px-1" home={false} />
+      <LegalFooter className="max-w-none px-1 sm:px-1" home={false} />
     </>
   );
 }

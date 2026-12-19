@@ -83,3 +83,34 @@ test("legal pages say they are in English only on the Mongolian site", async ({ 
   await page.goto("/en/privacy");
   await expect(page.getByTestId("legal-english-only")).toHaveCount(0);
 });
+
+test("the header, content and footer share one width on public pages", async ({ page }) => {
+  await page.setViewportSize({ width: 1600, height: 900 });
+  for (const path of ["/en", "/en/draw-together", "/en/privacy"]) {
+    await page.goto(path);
+    const header = (await page.locator("header").first().boundingBox())!;
+    const footer = (await page.locator("footer").last().boundingBox())!;
+    expect([footer.x, footer.width], path).toEqual([header.x, header.width]);
+    if (path !== "/en") {
+      const main = (await page.locator("main").first().boundingBox())!;
+      expect([main.x, main.width], path).toEqual([header.x, header.width]);
+    }
+  }
+});
+
+test("profile shows the languages as one control, the current one selected", async ({
+  page,
+  makeUser,
+  signIn,
+}) => {
+  await signIn(page, await makeUser("Picker"));
+  await page.setViewportSize({ width: 375, height: 800 });
+  await page.goto("/mn/settings");
+  const picker = page.getByTestId("language-picker");
+  await expect(picker.getByTestId("pick-locale-mn")).toHaveAttribute("aria-current", "true");
+  const box = (await picker.boundingBox())!;
+  expect(box.x + box.width).toBeLessThanOrEqual(375);
+  await picker.getByTestId("pick-locale-ko").click();
+  await expect(page).toHaveURL((u) => u.pathname === "/ko/settings");
+  await expect(page.getByTestId("pick-locale-ko")).toHaveAttribute("aria-current", "true");
+});
