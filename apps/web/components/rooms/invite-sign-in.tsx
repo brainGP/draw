@@ -6,13 +6,15 @@ import { Brand } from "@/components/brand";
 import { ModeArt } from "./mode-art";
 import { headingClasses } from "@/components/ui/typography";
 import { cardClasses } from "@/components/ui/card";
+import { previewRoomCode } from "@/lib/site/invite";
+import { formatRoomCode } from "@/lib/rooms/codes";
 
 /**
  * /room/CODE for someone who isn't signed in (a friend opening the invite, or a link
- * preview bot). Shows nothing about the room itself: codes stay secret, and the room is
- * looked up only after sign-in.
+ * preview bot). Only the URL code is shown; the room is looked up only after sign-in.
  */
 export function InviteSignIn({ code }: { code: string }) {
+  const inviteCode = previewRoomCode(code);
   return (
     <main className="flex min-h-dvh flex-col bg-daylight">
       <header className="mx-auto flex h-20 w-full max-w-[1440px] items-center justify-between gap-3 px-5 sm:px-10">
@@ -37,8 +39,26 @@ export function InviteSignIn({ code }: { code: string }) {
             </p>
             <h1 className={headingClasses("page", "mt-3")}>Come draw together!</h1>
             <p className="mt-2 text-[15px] text-dim">
-              A friend invited you to a drawing room. Sign in and you&apos;ll go straight in.
+              Open this invitation with your account. Room availability and any joining requirements
+              are checked after sign-in.
             </p>
+            {inviteCode && (
+              <div className="mt-5 rounded-panel bg-daylight p-4 text-center">
+                <p className="text-xs font-semibold tracking-wider text-dim uppercase">Room code</p>
+                <p
+                  className="mt-1 font-mono text-2xl font-bold tracking-widest text-midnight"
+                  data-testid="invite-code"
+                >
+                  {formatRoomCode(inviteCode)}
+                </p>
+              </div>
+            )}
+            <Link
+              href="/draw-together"
+              className="mt-4 inline-block text-sm font-semibold underline underline-offset-4"
+            >
+              How invitations work
+            </Link>
             <SignInButtons
               providers={enabledProviders()}
               callbackUrl={`/room/${encodeURIComponent(code)}`}

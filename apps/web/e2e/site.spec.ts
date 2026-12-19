@@ -92,9 +92,7 @@ test.describe("export", () => {
 });
 
 test.describe("site", () => {
-  test("a signed-out invite link shows an invite card with a static preview", async ({
-    browser,
-  }) => {
+  test("a signed-out invite link shows its code without private room data", async ({ browser }) => {
     const ctx = await browser.newContext();
     const page = await ctx.newPage();
     const res = await page.goto("/room/K7MQ2XDP");
@@ -103,14 +101,16 @@ test.describe("site", () => {
     await expect(page.getByRole("heading", { name: "Come draw together!" })).toBeVisible();
     await expect(page.getByRole("button", { name: "Continue with Google" })).toBeVisible();
     const og = await page.locator('meta[property="og:image"]').getAttribute("content");
-    expect(og).toMatch(/\/og\/invite$/);
+    expect(og).toMatch(/\/og\/invite\?code=K7MQ2XDP$/);
     await expect(page.locator('meta[property="og:title"]')).toHaveAttribute(
       "content",
-      "You're invited to draw together",
+      "Room K7MQ-2XDP · CanvasTogether",
     );
-    const img = await page.request.get("/og/invite");
+    await expect(page.getByTestId("invite-code")).toHaveText("K7MQ-2XDP");
+    const img = await page.request.get("/og/invite?code=K7MQ2XDP");
     expect(img.status()).toBe(200);
     expect(img.headers()["content-type"]).toBe("image/png");
+    await expect(page.locator('meta[name="robots"]')).toHaveAttribute("content", /noindex/);
     await ctx.close();
   });
 
@@ -131,7 +131,14 @@ test.describe("site", () => {
     expect(robots).toContain("Disallow: /canvas");
     expect(robots).toContain("Disallow: /room/");
     expect(robots).toContain("Sitemap:");
-    expect(await (await request.get("/sitemap.xml")).text()).toContain("<urlset");
+    const sitemap = await (await request.get("/sitemap.xml")).text();
+    expect(sitemap).toContain("<urlset");
+    expect(sitemap).toContain("/draw-together");
+    expect(sitemap).toContain("/data-deletion");
+    const sitemapPaths = [...sitemap.matchAll(/<loc>([^<]+)<\/loc>/g)].map(
+      (match) => new URL(match[1]).pathname,
+    );
+    expect(sitemapPaths.join(" ")).not.toMatch(/\/room\/|\/canvas|\/login/);
     expect((await request.get("/opengraph-image")).headers()["content-type"]).toBe("image/png");
 
     await page.goto("/");
@@ -139,7 +146,7 @@ test.describe("site", () => {
     // Link preview bots get the metadata in <head>, once, with this server's address.
     for (const [path, image] of [
       ["/", "/opengraph-image"],
-      ["/room/K7MQ2XDP", "/og/invite"],
+      ["/room/K7MQ2XDP", "/og/invite?code=K7MQ2XDP"],
     ]) {
       const html = await (
         await request.get(path, { headers: { "user-agent": "facebookexternalhit/1.1" } })
@@ -154,6 +161,21 @@ test.describe("site", () => {
     );
     await expect(page.getByRole("heading", { name: "Draw together, live" })).toBeVisible();
     await expect(page.getByText("coming next")).toHaveCount(0);
+  });
+
+  test("public invitation guide explains joining without listing private room codes", async ({
+    page,
+  }) => {
+    await page.goto("/draw-together");
+    await expect(
+      page.getByRole("heading", { level: 1, name: "One link. Draw together." }),
+    ).toBeVisible();
+    await expect(page.getByRole("link", { name: "Start or join a room" })).toHaveAttribute(
+      "href",
+      "/canvas",
+    );
+    await expect(page.locator('link[rel="canonical"]')).toHaveAttribute("href", /\/draw-together$/);
+    await expect(page.locator('meta[name="robots"][content*="noindex"]')).toHaveCount(0);
   });
 
   test("room canvas size follows the mode's recommendation", async ({ page, makeUser, signIn }) => {

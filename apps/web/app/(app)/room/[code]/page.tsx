@@ -1,5 +1,6 @@
 import type { Metadata } from "next";
 import { Suspense } from "react";
+import { connection } from "next/server";
 import { RoomNotFound, RoomView } from "@/components/rooms/room-view";
 import { InviteSignIn } from "@/components/rooms/invite-sign-in";
 import { JoinRoomScreen } from "@/components/rooms/join-screen";
@@ -7,29 +8,16 @@ import { getCurrentUser } from "@/lib/auth/session";
 import { findRoomByCode } from "@/lib/rooms/service";
 import { PageTransition } from "@/components/page-transition";
 import { RoomSkeleton } from "@/components/rooms/room-skeleton";
+import { inviteMetadata } from "@/lib/site/invite";
 
-const INVITE_TITLE = "You're invited to draw together";
-const INVITE_TEXT =
-  "Open the link, sign in with Google, and draw with friends on CanvasTogether, live.";
-
-/** The same title and preview image for every room: link previews show no room data. */
-export const metadata: Metadata = {
-  title: INVITE_TITLE,
-  description: INVITE_TEXT,
-  openGraph: {
-    title: INVITE_TITLE,
-    description: INVITE_TEXT,
-    images: [
-      { url: "/og/invite", width: 1200, height: 630, alt: "CanvasTogether: draw online, together" },
-    ],
-  },
-  twitter: {
-    card: "summary_large_image",
-    title: INVITE_TITLE,
-    description: INVITE_TEXT,
-    images: ["/og/invite"],
-  },
-};
+/** The URL's code is public to the recipient; room names, owners and state remain private. */
+export async function generateMetadata({
+  params,
+}: Pick<PageProps<"/room/[code]">, "params">): Promise<Metadata> {
+  // A code belongs to this request, never a shared prerendered room title.
+  await connection();
+  return inviteMetadata((await params).code);
+}
 
 /** A draw-together room: join screen, waiting room, live drawing, then the gallery. */
 export default function RoomPage({ params }: PageProps<"/room/[code]">) {

@@ -1,6 +1,8 @@
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { ImageResponse } from "next/og";
+import { previewRoomCode } from "@/lib/site/invite";
+import { formatRoomCode } from "@/lib/rooms/codes";
 
 export const SHARE_SIZE = { width: 1200, height: 630 };
 
@@ -35,10 +37,14 @@ const outfit = readFile(join(process.cwd(), "assets/fonts/Outfit-ExtraBold.ttf")
 
 /**
  * The share image (1200×630), in the home page's style: the bright sky hero, the big
- * headline and the colourful brush strokes. One image for the site and for room invite
- * links (it shows no room data).
+ * headline and colourful brush strokes. Invitations display only a validated URL code;
+ * they never load artwork, names, participant details or room state.
  */
-export async function shareCard() {
+export async function shareCard({
+  inviteCode,
+  invitation = false,
+}: { inviteCode?: string | null; invitation?: boolean } = {}) {
+  const code = previewRoomCode(inviteCode);
   return new ImageResponse(
     <div
       style={{
@@ -65,15 +71,49 @@ export async function shareCard() {
           display: "flex",
           flexDirection: "column",
           alignItems: "center",
-          color: C.paper,
-          fontSize: 168,
-          lineHeight: 0.9,
-          letterSpacing: -7,
-          textShadow: "0 6px 0 rgba(16,16,20,0.18)",
+          color: C.midnight,
+          gap: 24,
+          textAlign: "center",
         }}
       >
-        <span>Draw online,</span>
-        <span>together.</span>
+        <span style={{ fontSize: invitation ? 36 : 64, letterSpacing: -2 }}>CanvasTogether</span>
+        {invitation ? (
+          <div style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 18 }}>
+            <span style={{ fontSize: 52, letterSpacing: -1 }}>You&apos;re invited to draw</span>
+            <span style={{ fontSize: 22, letterSpacing: 3 }}>
+              {code ? "ROOM CODE" : "ROOM INVITATION"}
+            </span>
+            <span
+              style={{
+                display: "flex",
+                justifyContent: "center",
+                minWidth: 570,
+                padding: "18px 28px",
+                borderRadius: 28,
+                background: C.paper,
+                fontSize: code ? 76 : 42,
+                letterSpacing: code ? 4 : 0,
+              }}
+            >
+              {code ? formatRoomCode(code) : "Open your invitation"}
+            </span>
+          </div>
+        ) : (
+          <span
+            style={{
+              display: "flex",
+              flexDirection: "column",
+              alignItems: "center",
+              fontSize: 108,
+              lineHeight: 1,
+              letterSpacing: -4,
+            }}
+          >
+            <span>Draw online,</span>
+            <span>together.</span>
+          </span>
+        )}
+        <span style={{ fontSize: 26 }}>canvastogether.com</span>
       </div>
     </div>,
     {

@@ -13,7 +13,11 @@ import { PageTransition } from "@/components/page-transition";
 import { headingClasses } from "@/components/ui/typography";
 import { cardClasses } from "@/components/ui/card";
 
-export const metadata: Metadata = { title: "Sign in", alternates: { canonical: "/login" } };
+export const metadata: Metadata = {
+  title: "Sign in",
+  alternates: { canonical: "/login" },
+  robots: { index: false, follow: false },
+};
 
 /** Auth.js error codes → user-facing messages (redirected here via pages.error). */
 const ERROR_MESSAGES: Record<string, string> = {

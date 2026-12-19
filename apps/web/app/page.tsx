@@ -159,6 +159,12 @@ export default function LandingPage() {
                 >
                   <PrimaryCta />
                 </Suspense>
+                <Link
+                  href="/draw-together"
+                  className={buttonClasses({ variant: "paper", size: "lg" })}
+                >
+                  How to draw together
+                </Link>
               </div>
             </div>
           </section>
